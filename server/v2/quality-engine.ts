@@ -153,10 +153,16 @@ function resolveEffectiveBackground(
       .sort((a, b) => a.zOrder - b.zOrder)
 
     for (const bgShape of behind) {
-      if (bgShape.fill.kind === 'none' || bgShape.fill.kind === 'inherited') continue
+      if (bgShape.fill.kind === 'none') continue
       const ov = intersectionArea(sBounds, effectiveBounds(bgShape))
       const ratio = ov / sArea
       if (ratio < 0.1) continue
+
+      if (bgShape.fill.kind === 'inherited') {
+        baseHex = null
+        baseUnresolvedReason = `Underlying shape "${bgShape.name}" has inherited/unknown fill`
+        continue
+      }
 
       if (ratio < 0.98) {
         // Shape spans across the edge of a colored shape behind it — background is non-uniform
@@ -344,14 +350,15 @@ export function lintDeckModel(
         }
       }
 
-      // background_cover (actual intersected canvas coverage + resolved opacity)
+      // background_cover (actual intersected canvas coverage + strict opacity check)
       const bgCoverSev = isEnabled('background_cover')
       const solidFill = extractSolidColor(sh.fill)
-      const isOpaqueSolidCover = Boolean(solidFill && solidFill.alpha >= 0.9)
+      const isOpaqueSolidCover = Boolean(solidFill && solidFill.alpha >= 0.999)
+      const isSemiOpaqueSolidCover = Boolean(solidFill && solidFill.alpha >= 0.5 && solidFill.alpha < 0.999)
       const isPotentialCover =
         hasGeom &&
         coveredRatio >= profile.backgroundCoverRatio &&
-        (isOpaqueSolidCover || sh.fill.kind === 'picture' || sh.fill.kind === 'gradient')
+        (isOpaqueSolidCover || isSemiOpaqueSolidCover || sh.fill.kind === 'picture' || sh.fill.kind === 'gradient')
       if (bgCoverSev && isPotentialCover && !isBlankLayout(slide)) {
         const confirmed = isOpaqueSolidCover && Math.abs(sh.rotationDeg % 90) < 0.5
         findings.push({

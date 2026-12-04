@@ -3,6 +3,7 @@ import {
   closeSync,
   constants,
   existsSync,
+  linkSync,
   lstatSync,
   openSync,
   readFileSync,
@@ -249,6 +250,9 @@ export async function patchPptxDeck(options: PatchDeckOptions): Promise<PatchDec
   }
 
   const beforeStat = statSync(sourceCanon)
+  if (beforeStat.size > 100 * 1024 * 1024) {
+    throw new Error(`PPTX_TOO_LARGE: "${filePath}" exceeds 100 MiB size limit`)
+  }
   const rawBytes = readFileSync(sourceCanon)
   const zip = await JSZip.loadAsync(rawBytes)
   await validateZipLimits(zip)
@@ -394,9 +398,24 @@ export async function patchPptxDeck(options: PatchDeckOptions): Promise<PatchDec
           `SOURCE_MODIFIED_CONCURRENTLY: "${filePath}" changed immediately before rename. Aborted without overwriting.`,
         )
       }
+      renameSync(tmpPath, targetCanon)
+      createdTmp = false
+    } else if (!overwriteExisting) {
+      // P0-01: Atomic no-overwrite publish via linkSync (fails atomically with EEXIST on concurrent creation)
+      try {
+        linkSync(tmpPath, targetCanon)
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
+          throw new Error(`DESTINATION_EXISTS: Output file "${targetCanon}" already exists (atomic publish aborted).`)
+        }
+        throw err
+      }
+      rmSync(tmpPath, { force: true })
+      createdTmp = false
+    } else {
+      renameSync(tmpPath, targetCanon)
+      createdTmp = false
     }
-    renameSync(tmpPath, targetCanon)
-    createdTmp = false
   } finally {
     if (createdTmp) {
       rmSync(tmpPath, { force: true })

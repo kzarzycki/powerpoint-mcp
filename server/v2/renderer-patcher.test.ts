@@ -1,6 +1,7 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { deflateSync } from 'node:zlib'
 import { afterEach, describe, expect, it } from 'vitest'
 import { buildSyntheticPptx, extractDeckModelFromFile } from './offline-extractor.ts'
 import { extractBrandPackFromDeck, inspectLocalImage, patchPptxDeck } from './patcher.ts'
@@ -27,17 +28,34 @@ afterEach(() => {
   }
 })
 
-/** Build a minimal valid 1x1 PNG buffer (with signature + IHDR + IDAT + IEND). */
+function pngChunk(type: string, data: Buffer): Buffer {
+  const len = Buffer.alloc(4)
+  len.writeUInt32BE(data.length, 0)
+  const typeAndData = Buffer.concat([Buffer.from(type, 'ascii'), data])
+  let crc = 0xffffffff
+  for (let i = 0; i < typeAndData.length; i++) {
+    crc ^= typeAndData[i]!
+    for (let k = 0; k < 8; k++) {
+      crc = crc & 1 ? 0xedb88320 ^ (crc >>> 1) : crc >>> 1
+    }
+  }
+  const crcBuf = Buffer.alloc(4)
+  crcBuf.writeUInt32BE((crc ^ 0xffffffff) >>> 0, 0)
+  return Buffer.concat([len, typeAndData, crcBuf])
+}
+
+/** Build a real, CRC-32 + zlib-decodable PNG buffer of size width x height. */
 function makeMinimalValidPng(width = 1, height = 1): Buffer {
   const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
   const ihdrData = Buffer.alloc(13)
   ihdrData.writeUInt32BE(width, 0)
   ihdrData.writeUInt32BE(height, 4)
-  ihdrData[8] = 8
-  ihdrData[9] = 2
-  const ihdr = Buffer.concat([Buffer.from([0, 0, 0, 13]), Buffer.from('IHDR'), ihdrData, Buffer.alloc(4)])
-  const iend = Buffer.concat([Buffer.from([0, 0, 0, 0]), Buffer.from('IEND'), Buffer.alloc(4)])
-  return Buffer.concat([sig, ihdr, iend])
+  ihdrData[8] = 8 // bit depth
+  ihdrData[9] = 2 // RGB
+  // Raw scanlines: 1 filter byte + 3*width bytes per row
+  const rawScanlines = Buffer.alloc(height * (1 + width * 3))
+  const idatData = deflateSync(rawScanlines)
+  return Buffer.concat([sig, pngChunk('IHDR', ihdrData), pngChunk('IDAT', idatData), pngChunk('IEND', Buffer.alloc(0))])
 }
 
 /** Build a minimal valid lossless WebP (VP8L) buffer with given width & height. */
@@ -259,32 +277,36 @@ describe('v2 renderer, cache safety, hidden-slide mapping, and isolated theme in
     const deck = await extractDeckModelFromFile(pptxPath)
     const cacheDir = join(dir, 'cache')
 
-    // Corrupt PNG must throw INVALID_PNG_CAPTURE
+    // Corrupt PNG (including bad CRC / missing IDAT) must throw INVALID_PNG_CAPTURE
     await expect(
-      renderLiveSlides(deck, async () => Buffer.from('not-a-png').toString('base64'), { outDir: cacheDir }),
+      renderLiveSlides(deck, async () => Buffer.from('not-a-png').toString('base64'), {
+        outDir: cacheDir,
+        getCurrentRevision: () => deck.revision,
+      }),
     ).rejects.toThrow(/INVALID_PNG_CAPTURE/)
 
     // Revision change mid-capture must throw REVISION_CHANGED_DURING_RENDER
     let calls = 0
     await expect(
-      renderLiveSlides(deck, async () => makeMinimalValidPng(960, 540).toString('base64'), {
+      renderLiveSlides(deck, async () => makeMinimalValidPng(16, 9).toString('base64'), {
         outDir: cacheDir,
         getCurrentRevision: () => (calls++ === 0 ? deck.revision : 'mutated-rev'),
       }),
     ).rejects.toThrow(/REVISION_CHANGED_DURING_RENDER/)
 
     // Valid PNG succeeds and hits cache on second call
-    const r1 = await renderLiveSlides(deck, async () => makeMinimalValidPng(960, 540).toString('base64'), {
+    const r1 = await renderLiveSlides(deck, async () => makeMinimalValidPng(16, 9).toString('base64'), {
       outDir: cacheDir,
+      getCurrentRevision: () => deck.revision,
     })
     expect(r1[0]!.cached).toBe(false)
-    expect(r1[0]!.width).toBe(960)
+    expect(r1[0]!.width).toBe(16)
     const r2 = await renderLiveSlides(
       deck,
       async () => {
         throw new Error('Should not re-capture on cache hit')
       },
-      { outDir: cacheDir },
+      { outDir: cacheDir, getCurrentRevision: () => deck.revision },
     )
     expect(r2[0]!.cached).toBe(true)
   })

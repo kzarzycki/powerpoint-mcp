@@ -268,13 +268,13 @@ export class InProcessBridgeClient implements BridgeClient {
     presentationId?: string,
     timeoutMs?: number,
   ): Promise<{ data: unknown; presentationId: string; revision: number }> {
-    const target = this.pool.resolveTarget(presentationId)
-    const data = await this.pool.sendCommand(action, params, target.ws, timeoutMs)
-    return {
-      data,
-      presentationId: target.presentationId,
-      revision: this.coordinator.getRevision(target.presentationId),
-    }
+    return runPoolTransaction(this.pool, this.coordinator, {
+      action,
+      params,
+      ...(presentationId ? { presentationId } : {}),
+      mutating: false,
+      ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+    })
   }
 
   async executeTransaction(req: TransactionRequest): Promise<TransactionResult> {
@@ -286,7 +286,9 @@ export class InProcessBridgeClient implements BridgeClient {
   }
 
   async bumpRevision(presentationId: string): Promise<number> {
-    return this.coordinator.bumpRevision(presentationId)
+    return this.coordinator.withPresentationLock(presentationId, async () =>
+      this.coordinator.bumpRevision(presentationId),
+    )
   }
 
   withPresentationLock<T>(presentationId: string, fn: () => Promise<T>): Promise<T> {
@@ -572,13 +574,13 @@ async function handleIpcRequest(
     const cmdParams = (params.params ?? {}) as Record<string, unknown>
     const presentationId = typeof params.presentationId === 'string' ? params.presentationId : undefined
     const timeoutMs = typeof params.timeoutMs === 'number' ? params.timeoutMs : undefined
-    const target = options.pool.resolveTarget(presentationId)
-    const data = await options.pool.sendCommand(action, cmdParams, target.ws, timeoutMs)
-    return {
-      data,
-      presentationId: target.presentationId,
-      revision: coordinator.getRevision(target.presentationId),
-    }
+    return runPoolTransaction(options.pool, coordinator, {
+      action,
+      params: cmdParams,
+      ...(presentationId ? { presentationId } : {}),
+      mutating: false,
+      ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+    })
   }
 
   if (req.method === 'executeTransaction') {
@@ -602,7 +604,10 @@ async function handleIpcRequest(
 
   if (req.method === 'bumpRevision') {
     const presentationId = String(params.presentationId ?? '')
-    return { revision: coordinator.bumpRevision(presentationId) }
+    const revision = await coordinator.withPresentationLock(presentationId, async () =>
+      coordinator.bumpRevision(presentationId),
+    )
+    return { revision }
   }
 
   if (req.method === 'shutdown') {
@@ -841,6 +846,15 @@ export async function ensureDaemonRunning(options: {
         const info = await probeDaemon(socketPath, 300)
         if (info) return info
         await new Promise((r) => setTimeout(r, 100))
+      }
+      // Terminate slow-starting child before releasing the startup lock so a second
+      // starter cannot race a belatedly booting daemon on the same socket/port.
+      if (typeof child.pid === 'number' && child.pid > 0) {
+        try {
+          process.kill(child.pid, 'SIGTERM')
+        } catch {
+          // Process already exited
+        }
       }
       throw new Error(
         `DAEMON_START_TIMEOUT: Bridge daemon did not become ready at ${socketPath} within ${waitTimeoutMs}ms`,

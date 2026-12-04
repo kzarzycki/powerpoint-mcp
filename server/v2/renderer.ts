@@ -13,6 +13,7 @@ import {
   readFileSync,
   renameSync,
   rmSync,
+  statSync,
   utimesSync,
   writeFileSync,
   writeSync,
@@ -20,10 +21,11 @@ import {
 import { homedir, tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
+import { inflateSync } from 'node:zlib'
 import { DOMParser, XMLSerializer } from '@xmldom/xmldom'
 import JSZip from 'jszip'
 import type { DeckModel, SlideModel } from './deck-model.ts'
-import { extractDeckModelFromBuffer } from './offline-extractor.ts'
+import { extractDeckModelFromBuffer, parseOoxmlBool } from './offline-extractor.ts'
 
 const execFileAsync = promisify(execFile)
 
@@ -175,13 +177,32 @@ function touchLru(filePath: string): void {
   } catch {}
 }
 
+const PNG_CRC_TABLE: Uint32Array = (() => {
+  const table = new Uint32Array(256)
+  for (let n = 0; n < 256; n++) {
+    let c = n
+    for (let k = 0; k < 8; k++) {
+      c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
+    }
+    table[n] = c >>> 0
+  }
+  return table
+})()
+
+function crc32(buf: Buffer): number {
+  let c = 0xffffffff
+  for (let i = 0; i < buf.length; i++) {
+    c = PNG_CRC_TABLE[(c ^ buf[i]!) & 0xff]! ^ (c >>> 8)
+  }
+  return (c ^ 0xffffffff) >>> 0
+}
+
 /**
- * Strictly validate a PNG buffer: 8-byte PNG signature, valid IHDR chunk with positive
- * dimensions, intact chunk framing, and IEND terminator.
+ * Strictly validate a PNG buffer: 8-byte signature, valid IHDR with positive dimensions,
+ * CRC-32 verification of every chunk, decodable zlib-compressed IDAT pixel stream, and IEND.
  */
 export function isValidPngBuffer(buf: Buffer): boolean {
-  if (buf.length < 33 || !buf.subarray(0, 8).equals(PNG_MAGIC)) return false
-  // First chunk must be 13-byte IHDR
+  if (buf.length < 45 || !buf.subarray(0, 8).equals(PNG_MAGIC)) return false
   const ihdrLen = buf.readUInt32BE(8)
   if (ihdrLen !== 13 || buf.subarray(12, 16).toString('ascii') !== 'IHDR') return false
   const width = buf.readUInt32BE(16)
@@ -190,18 +211,36 @@ export function isValidPngBuffer(buf: Buffer): boolean {
 
   let offset = 8
   let sawIend = false
+  const idatChunks: Buffer[] = []
+
   while (offset + 12 <= buf.length) {
     const chunkLen = buf.readUInt32BE(offset)
     const chunkType = buf.subarray(offset + 4, offset + 8).toString('ascii')
-    const nextOffset = offset + 12 + chunkLen
-    if (nextOffset > buf.length) return false
-    if (chunkType === 'IEND') {
+    const dataStart = offset + 8
+    const dataEnd = dataStart + chunkLen
+    const crcEnd = dataEnd + 4
+    if (crcEnd > buf.length) return false
+
+    const expectedCrc = buf.readUInt32BE(dataEnd)
+    const actualCrc = crc32(buf.subarray(offset + 4, dataEnd))
+    if (actualCrc !== expectedCrc) return false
+
+    if (chunkType === 'IDAT') {
+      idatChunks.push(buf.subarray(dataStart, dataEnd))
+    } else if (chunkType === 'IEND') {
       sawIend = chunkLen === 0
       break
     }
-    offset = nextOffset
+    offset = crcEnd
   }
-  return sawIend
+
+  if (!sawIend || idatChunks.length === 0) return false
+  try {
+    const rawPixels = inflateSync(Buffer.concat(idatChunks))
+    return rawPixels.byteLength >= height // At least 1 filter byte per scanline
+  } catch {
+    return false
+  }
 }
 
 export function readPngDimensions(buf: Buffer): { width: number; height: number } {
@@ -382,7 +421,7 @@ async function buildAllVisibleSnapshotBuffer(snapshotBuf: Buffer, hasHiddenSlide
     const xml = await zip.file(path)!.async('string')
     const doc = parser.parseFromString(xml, 'text/xml')
     const sld = doc.getElementsByTagNameNS(NS_P, 'sld')[0]
-    if (sld && sld.getAttribute('show') === '0') {
+    if (sld && parseOoxmlBool(sld.getAttribute('show')) === false) {
       sld.removeAttribute('show')
       zip.file(path, serializer.serializeToString(doc))
     }
@@ -411,7 +450,11 @@ export async function renderOfflinePptx(
   const cacheDir = ensureSecureDir(options.outDir ?? defaultRenderCacheDir())
   if (options.clearCache) clearRenderCache(cacheDir)
 
-  // P1-18: Read immutable snapshot once and extract authoritative DeckModel from THAT snapshot
+  // P1-13 & P1-18: Bound compressed file size BEFORE reading immutable snapshot once
+  const srcStat = statSync(filePath)
+  if (srcStat.size > 100 * 1024 * 1024) {
+    throw new Error(`PPTX_TOO_LARGE: "${filePath}" exceeds 100 MiB size limit`)
+  }
   const snapshotBuf = readFileSync(filePath)
   const deck = await extractDeckModelFromBuffer(snapshotBuf, { filePath, source: 'file', strict: true })
   if (expectedDeck && expectedDeck.revision !== deck.revision) {
@@ -608,7 +651,7 @@ export async function renderOfflinePptx(
 export async function renderLiveSlides(
   deck: DeckModel,
   captureBase64: (slideNumber: number, width: number) => Promise<string>,
-  options: RenderOptions = {},
+  options: RenderOptions & { getCurrentRevision: () => Promise<string> | string },
 ): Promise<RenderResultItem[]> {
   const cacheDir = ensureSecureDir(options.outDir ?? defaultRenderCacheDir())
   if (options.clearCache) clearRenderCache(cacheDir)

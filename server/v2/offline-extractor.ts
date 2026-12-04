@@ -198,10 +198,17 @@ function parseColorMap(masterDoc: Document): Record<string, string> {
   return parseColorMapElement(clrMap, DEFAULT_COLOR_MAP)
 }
 
-function applyColorMapOverride(doc: Document | null, baseMap: Record<string, string>): Record<string, string> {
+function applyColorMapOverride(
+  doc: Document | null,
+  baseMap: Record<string, string>,
+  masterMap: Record<string, string>,
+): Record<string, string> {
   if (!doc) return baseMap
   const ovr = doc.getElementsByTagNameNS(NS_P, 'clrMapOvr')[0]
   if (!ovr) return baseMap
+  if (ovr.getElementsByTagNameNS(NS_A, 'masterClrMapping').length > 0) {
+    return { ...masterMap }
+  }
   const overrideMapping = ovr.getElementsByTagNameNS(NS_A, 'overrideClrMapping')[0]
   if (!overrideMapping) return baseMap
   return parseColorMapElement(overrideMapping, baseMap)
@@ -524,6 +531,7 @@ function parseLine(spPr: Element | undefined, theme: ResolvedTheme): ShapeModel[
 interface TextInheritanceContext {
   presDefaultTextStyle?: Element
   masterStyleEl?: Element
+  masterPhLstStyle?: Element
   layoutLstStyle?: Element
   shapeLstStyle?: Element
 }
@@ -572,10 +580,11 @@ function parseTextBody(
     const defRPr = pPr?.getElementsByTagNameNS(NS_A, 'defRPr')[0]
 
     // Full OOXML inheritance chain (least specific -> most specific):
-    // presentation defaultTextStyle -> master txStyles -> layout lstStyle -> shape lstStyle -> pPr/defRPr
+    // presentation defaultTextStyle -> master txStyles -> master ph lstStyle -> layout ph lstStyle -> shape lstStyle -> pPr/defRPr
     const inheritedForLevel = mergeTextStyles(
       extractLevelStyleFromContainer(inheritance.presDefaultTextStyle, level, theme),
       extractLevelStyleFromContainer(inheritance.masterStyleEl, level, theme),
+      extractLevelStyleFromContainer(inheritance.masterPhLstStyle, level, theme),
       extractLevelStyleFromContainer(inheritance.layoutLstStyle, level, theme),
       extractLevelStyleFromContainer(shapeLstStyle, level, theme),
       extractRunStyleProps(defRPr, theme),
@@ -1023,6 +1032,9 @@ export async function extractDeckModelFromZip(
 
     const mRels = await readRels(zip, mPath, parser)
     const themeRel = mRels.find((r) => r.type === REL_TYPE_THEME)
+    if (strict && themeRel && !zip.file(themeRel.target)) {
+      throw new Error(`Invalid PPTX package: missing theme part "${themeRel.target}" referenced by "${mPath}"`)
+    }
     const fallbackThemePath = Object.keys(zip.files).find((p) => /^ppt\/theme\/theme\d+\.xml$/.test(p))
     const themePath = themeRel?.target ?? fallbackThemePath
     if (themePath) masterThemePaths.set(mPath, themePath)
@@ -1101,6 +1113,11 @@ export async function extractDeckModelFromZip(
     const slideRels = await readRels(zip, entry.slidePath, parser)
     const layoutRel = slideRels.find((r) => r.type === REL_TYPE_LAYOUT)
     const layoutPartPath = layoutRel?.target
+    if (strict && layoutPartPath && !zip.file(layoutPartPath)) {
+      throw new Error(
+        `Invalid PPTX package: missing slideLayout part "${layoutPartPath}" referenced by "${entry.slidePath}"`,
+      )
+    }
     const layoutXml = layoutPartPath ? ((await zip.file(layoutPartPath)?.async('string')) ?? '') : ''
     const layoutDoc = layoutXml ? parser.parseFromString(layoutXml, 'text/xml') : null
     const layoutRoot = layoutDoc?.getElementsByTagNameNS(NS_P, 'sldLayout')[0]
@@ -1119,8 +1136,8 @@ export async function extractDeckModelFromZip(
     const masterDocEntry = masterPath ? masterDocs.get(masterPath) : undefined
 
     // Build effective slide color map: master clrMap -> layout clrMapOvr -> slide clrMapOvr
-    const layoutClrMap = applyColorMapOverride(layoutDoc, baseTheme.colorMap)
-    const effectiveClrMap = applyColorMapOverride(slideDoc, layoutClrMap)
+    const layoutClrMap = applyColorMapOverride(layoutDoc, baseTheme.colorMap, baseTheme.colorMap)
+    const effectiveClrMap = applyColorMapOverride(slideDoc, layoutClrMap, baseTheme.colorMap)
     const theme: ResolvedTheme = {
       ...baseTheme,
       colorMap: effectiveClrMap,
@@ -1208,7 +1225,8 @@ export async function extractDeckModelFromZip(
           const text = parseTextBody(txBody, theme, {
             presDefaultTextStyle,
             masterStyleEl,
-            layoutLstStyle: layoutPh?.lstStyle ?? masterPh?.lstStyle,
+            masterPhLstStyle: masterPh?.lstStyle,
+            layoutLstStyle: layoutPh?.lstStyle,
           })
 
           shapes.push({
@@ -1351,7 +1369,7 @@ export async function extractDeckModelFromZip(
       if (joined) notes = joined
     }
 
-    // Transitive composite content hash: dimensions + slide + layout + master + theme + rels + transitive assets
+    // Transitive composite content hash: presentation.xml (dims + defaultTextStyle) + slide + layout + master + theme + rels + transitive assets
     const depRoots = [
       entry.slidePath,
       ...(layoutPartPath ? [layoutPartPath] : []),
@@ -1359,7 +1377,7 @@ export async function extractDeckModelFromZip(
       ...(masterPath && masterThemePaths.get(masterPath) ? [masterThemePaths.get(masterPath)!] : []),
     ]
     const transitiveDeps = await collectTransitiveDependencies(zip, depRoots, parser)
-    const contentHash = sha256([`dim:${slideWidth}x${slideHeight}`, ...transitiveDeps])
+    const contentHash = sha256([`dim:${slideWidth}x${slideHeight}`, presXml, ...transitiveDeps])
 
     slides.push({
       slide: slideNumber,
