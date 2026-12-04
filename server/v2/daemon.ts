@@ -847,13 +847,28 @@ export async function ensureDaemonRunning(options: {
         if (info) return info
         await new Promise((r) => setTimeout(r, 100))
       }
-      // Terminate slow-starting child before releasing the startup lock so a second
-      // starter cannot race a belatedly booting daemon on the same socket/port.
+      // Terminate slow-starting child and wait for confirmed exit before releasing the
+      // startup lock so a second starter cannot race a belatedly booting daemon.
       if (typeof child.pid === 'number' && child.pid > 0) {
         try {
           process.kill(child.pid, 'SIGTERM')
         } catch {
           // Process already exited
+        }
+        const termDeadline = Date.now() + 1_500
+        while (Date.now() < termDeadline && isPidAlive(child.pid)) {
+          await new Promise((r) => setTimeout(r, 50))
+        }
+        if (isPidAlive(child.pid)) {
+          try {
+            process.kill(child.pid, 'SIGKILL')
+          } catch {
+            // Process already exited
+          }
+          const killDeadline = Date.now() + 1_500
+          while (Date.now() < killDeadline && isPidAlive(child.pid)) {
+            await new Promise((r) => setTimeout(r, 50))
+          }
         }
       }
       throw new Error(

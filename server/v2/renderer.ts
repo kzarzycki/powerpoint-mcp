@@ -197,9 +197,79 @@ function crc32(buf: Buffer): number {
   return (c ^ 0xffffffff) >>> 0
 }
 
+const MAX_PNG_RAW_BYTES = 128 * 1024 * 1024 // 128 MiB decoded pixel ceiling
+
+function computeExpectedPngRawLayout(
+  width: number,
+  height: number,
+  bitDepth: number,
+  colorType: number,
+  interlace: number,
+): { totalBytes: number; scanlineRowStarts: number[] } | null {
+  let channels = 0
+  if (colorType === 0) {
+    if (![1, 2, 4, 8, 16].includes(bitDepth)) return null
+    channels = 1
+  } else if (colorType === 2) {
+    if (![8, 16].includes(bitDepth)) return null
+    channels = 3
+  } else if (colorType === 3) {
+    if (![1, 2, 4, 8].includes(bitDepth)) return null
+    channels = 1
+  } else if (colorType === 4) {
+    if (![8, 16].includes(bitDepth)) return null
+    channels = 2
+  } else if (colorType === 6) {
+    if (![8, 16].includes(bitDepth)) return null
+    channels = 4
+  } else {
+    return null
+  }
+
+  const bitsPerPixel = channels * bitDepth
+  const rowStarts: number[] = []
+  let total = 0
+
+  if (interlace === 0) {
+    const rowBytes = 1 + Math.ceil((width * bitsPerPixel) / 8)
+    total = height * rowBytes
+    if (!Number.isSafeInteger(total) || total > MAX_PNG_RAW_BYTES) return null
+    for (let y = 0; y < height; y++) rowStarts.push(y * rowBytes)
+    return { totalBytes: total, scanlineRowStarts: rowStarts }
+  }
+
+  if (interlace === 1) {
+    // Adam7 interlace passes
+    const passes: Array<[number, number, number, number]> = [
+      [0, 0, 8, 8],
+      [4, 0, 8, 8],
+      [0, 4, 4, 8],
+      [2, 0, 4, 4],
+      [0, 2, 2, 4],
+      [1, 0, 2, 2],
+      [0, 1, 1, 2],
+    ]
+    for (const [x0, y0, dx, dy] of passes) {
+      if (width <= x0 || height <= y0) continue
+      const passW = Math.ceil((width - x0) / dx)
+      const passH = Math.ceil((height - y0) / dy)
+      const rowBytes = 1 + Math.ceil((passW * bitsPerPixel) / 8)
+      for (let y = 0; y < passH; y++) {
+        rowStarts.push(total)
+        total += rowBytes
+        if (total > MAX_PNG_RAW_BYTES) return null
+      }
+    }
+    return { totalBytes: total, scanlineRowStarts: rowStarts }
+  }
+
+  return null
+}
+
 /**
- * Strictly validate a PNG buffer: 8-byte signature, valid IHDR with positive dimensions,
- * CRC-32 verification of every chunk, decodable zlib-compressed IDAT pixel stream, and IEND.
+ * Strictly validate a PNG buffer: 8-byte signature, valid IHDR fields & dimensions,
+ * CRC-32 verification of every chunk, bounded zlib decompression matching exact
+ * scanline layout + valid filter bytes (0..4), and IEND.
  */
 export function isValidPngBuffer(buf: Buffer): boolean {
   if (buf.length < 45 || !buf.subarray(0, 8).equals(PNG_MAGIC)) return false
@@ -207,7 +277,15 @@ export function isValidPngBuffer(buf: Buffer): boolean {
   if (ihdrLen !== 13 || buf.subarray(12, 16).toString('ascii') !== 'IHDR') return false
   const width = buf.readUInt32BE(16)
   const height = buf.readUInt32BE(20)
+  const bitDepth = buf[24]!
+  const colorType = buf[25]!
+  const compressionMethod = buf[26]!
+  const filterMethod = buf[27]!
+  const interlaceMethod = buf[28]!
   if (width === 0 || height === 0 || width > 65_535 || height > 65_535) return false
+  if (compressionMethod !== 0 || filterMethod !== 0) return false
+  const expectedLayout = computeExpectedPngRawLayout(width, height, bitDepth, colorType, interlaceMethod)
+  if (!expectedLayout) return false
 
   let offset = 8
   let sawIend = false
@@ -236,8 +314,13 @@ export function isValidPngBuffer(buf: Buffer): boolean {
 
   if (!sawIend || idatChunks.length === 0) return false
   try {
-    const rawPixels = inflateSync(Buffer.concat(idatChunks))
-    return rawPixels.byteLength >= height // At least 1 filter byte per scanline
+    const rawPixels = inflateSync(Buffer.concat(idatChunks), { maxOutputLength: expectedLayout.totalBytes })
+    if (rawPixels.byteLength !== expectedLayout.totalBytes) return false
+    for (const rowOffset of expectedLayout.scanlineRowStarts) {
+      const filterByte = rawPixels[rowOffset]
+      if (filterByte === undefined || filterByte > 4) return false
+    }
+    return true
   } catch {
     return false
   }
@@ -678,7 +761,18 @@ export async function renderLiveSlides(
   const protectedPaths = new Set<string>()
   const results: RenderResultItem[] = []
 
+  if (typeof options.getCurrentRevision !== 'function') {
+    throw new Error('MISSING_REVISION_CALLBACK: renderLiveSlides requires getCurrentRevision')
+  }
+
   for (const slide of targetSlides) {
+    const revBefore = await options.getCurrentRevision()
+    if (revBefore !== deck.revision) {
+      throw new Error(
+        `REVISION_CHANGED_DURING_RENDER: Live deck revision changed before render (${deck.revision} -> ${revBefore})`,
+      )
+    }
+
     const cacheKey = computeRenderCacheKey({
       slideContentHash: slide.contentHash ?? `${deck.revision}-${slide.slide}`,
       rendererId: 'powerpoint-live',
@@ -697,14 +791,8 @@ export async function renderLiveSlides(
       buf = existing
       cached = true
     } else {
-      const revBefore = options.getCurrentRevision ? await options.getCurrentRevision() : deck.revision
-      if (revBefore !== deck.revision) {
-        throw new Error(
-          `REVISION_CHANGED_DURING_RENDER: Live deck revision changed before capture (${deck.revision} -> ${revBefore})`,
-        )
-      }
       const b64 = await captureBase64(slide.slide, width)
-      const revAfter = options.getCurrentRevision ? await options.getCurrentRevision() : deck.revision
+      const revAfter = await options.getCurrentRevision()
       if (revAfter !== deck.revision) {
         throw new Error(
           `REVISION_CHANGED_DURING_RENDER: Live deck revision changed during capture (${deck.revision} -> ${revAfter})`,

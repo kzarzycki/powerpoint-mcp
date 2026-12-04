@@ -154,9 +154,10 @@ function resolveEffectiveBackground(
 
     for (const bgShape of behind) {
       if (bgShape.fill.kind === 'none') continue
-      const ov = intersectionArea(sBounds, effectiveBounds(bgShape))
+      const bgBounds = effectiveBounds(bgShape)
+      const ov = intersectionArea(sBounds, bgBounds)
+      if (ov <= 0) continue
       const ratio = ov / sArea
-      if (ratio < 0.1) continue
 
       if (bgShape.fill.kind === 'inherited') {
         baseHex = null
@@ -164,7 +165,7 @@ function resolveEffectiveBackground(
         continue
       }
 
-      if (ratio < 0.98) {
+      if (ratio < 0.9999) {
         // Shape spans across the edge of a colored shape behind it — background is non-uniform
         baseHex = null
         baseUnresolvedReason = `Underlying shape "${bgShape.name}" partially overlaps text (${Math.round(ratio * 100)}%)`

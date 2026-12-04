@@ -1032,10 +1032,17 @@ export async function extractDeckModelFromZip(
 
     const mRels = await readRels(zip, mPath, parser)
     const themeRel = mRels.find((r) => r.type === REL_TYPE_THEME)
-    if (strict && themeRel && !zip.file(themeRel.target)) {
-      throw new Error(`Invalid PPTX package: missing theme part "${themeRel.target}" referenced by "${mPath}"`)
+    if (strict) {
+      if (!themeRel) {
+        throw new Error(`Invalid PPTX package: slideMaster "${mPath}" is missing required theme relationship`)
+      }
+      if (!zip.file(themeRel.target)) {
+        throw new Error(`Invalid PPTX package: missing theme part "${themeRel.target}" referenced by "${mPath}"`)
+      }
     }
-    const fallbackThemePath = Object.keys(zip.files).find((p) => /^ppt\/theme\/theme\d+\.xml$/.test(p))
+    const fallbackThemePath = strict
+      ? undefined
+      : Object.keys(zip.files).find((p) => /^ppt\/theme\/theme\d+\.xml$/.test(p))
     const themePath = themeRel?.target ?? fallbackThemePath
     if (themePath) masterThemePaths.set(mPath, themePath)
     const themeXml = themePath ? ((await zip.file(themePath)?.async('string')) ?? '') : ''
@@ -1113,10 +1120,15 @@ export async function extractDeckModelFromZip(
     const slideRels = await readRels(zip, entry.slidePath, parser)
     const layoutRel = slideRels.find((r) => r.type === REL_TYPE_LAYOUT)
     const layoutPartPath = layoutRel?.target
-    if (strict && layoutPartPath && !zip.file(layoutPartPath)) {
-      throw new Error(
-        `Invalid PPTX package: missing slideLayout part "${layoutPartPath}" referenced by "${entry.slidePath}"`,
-      )
+    if (strict) {
+      if (!layoutPartPath) {
+        throw new Error(`Invalid PPTX package: slide "${entry.slidePath}" is missing required slideLayout relationship`)
+      }
+      if (!zip.file(layoutPartPath)) {
+        throw new Error(
+          `Invalid PPTX package: missing slideLayout part "${layoutPartPath}" referenced by "${entry.slidePath}"`,
+        )
+      }
     }
     const layoutXml = layoutPartPath ? ((await zip.file(layoutPartPath)?.async('string')) ?? '') : ''
     const layoutDoc = layoutXml ? parser.parseFromString(layoutXml, 'text/xml') : null
@@ -1128,6 +1140,18 @@ export async function extractDeckModelFromZip(
     if (layoutPartPath) {
       const lRels = await readRels(zip, layoutPartPath, parser)
       const mRel = lRels.find((r) => r.type === REL_TYPE_MASTER)
+      if (strict) {
+        if (!mRel) {
+          throw new Error(
+            `Invalid PPTX package: slideLayout "${layoutPartPath}" is missing required slideMaster relationship`,
+          )
+        }
+        if (!zip.file(mRel.target)) {
+          throw new Error(
+            `Invalid PPTX package: missing slideMaster part "${mRel.target}" referenced by "${layoutPartPath}"`,
+          )
+        }
+      }
       if (mRel) masterPath = mRel.target
     }
     const masterIndex = (masterPath ? masterIndexByPath.get(masterPath) : undefined) ?? 0
