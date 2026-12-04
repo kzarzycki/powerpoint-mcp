@@ -59611,25 +59611,52 @@ async function extractLayoutsFromZip(zip) {
     if (!masterRelsFile) continue;
     const masterRelsXml = await masterRelsFile.async("string");
     const relsDoc = parser.parseFromString(masterRelsXml, "text/xml");
-    const layoutTargets = [];
+    const layoutTargetsByRid = /* @__PURE__ */ new Map();
     const rels = relsDoc.getElementsByTagNameNS(NS_RELS, "Relationship");
     for (let i = 0; i < rels.length; i++) {
       const rel = rels[i];
       if (rel.getAttribute("Type") === LAYOUT_TYPE) {
         const target = rel.getAttribute("Target") ?? "";
+        const rid = rel.getAttribute("Id");
         const resolved = target.replace("..", "ppt");
-        layoutTargets.push(resolved);
+        if (rid) layoutTargetsByRid.set(rid, resolved);
       }
     }
-    for (let i = 0; i < layoutTargets.length; i++) {
-      const layoutFile = zip.file(layoutTargets[i]);
+    const layoutEntries = [];
+    let hasLayoutIdList = false;
+    const masterPath = masterRelsPath.replace("/_rels/", "/").replace(/\.rels$/, "");
+    const masterFile = zip.file(masterPath);
+    if (masterFile) {
+      const masterDoc = parser.parseFromString(await masterFile.async("string"), "text/xml");
+      const sldLayoutIds = masterDoc.getElementsByTagNameNS(NS_P, "sldLayoutId");
+      if (sldLayoutIds.length > 0) {
+        hasLayoutIdList = true;
+        for (let i = 0; i < sldLayoutIds.length; i++) {
+          const rid = sldLayoutIds[i].getAttributeNS(NS_R, "id");
+          const target = rid ? layoutTargetsByRid.get(rid) : void 0;
+          if (target) layoutEntries.push({ layoutIndexInMaster: i, target });
+        }
+      }
+    }
+    if (!hasLayoutIdList) {
+      let relOrdinal = 0;
+      for (let i = 0; i < rels.length; i++) {
+        const rel = rels[i];
+        if (rel.getAttribute("Type") === LAYOUT_TYPE) {
+          const target = rel.getAttribute("Target") ?? "";
+          layoutEntries.push({ layoutIndexInMaster: relOrdinal++, target: target.replace("..", "ppt") });
+        }
+      }
+    }
+    for (const { layoutIndexInMaster, target } of layoutEntries) {
+      const layoutFile = zip.file(target);
       if (!layoutFile) continue;
       const layoutXml = await layoutFile.async("string");
       const doc = parser.parseFromString(layoutXml, "text/xml");
       const sldLayout = doc.getElementsByTagNameNS(NS_P, "sldLayout")[0];
       const layoutType = sldLayout?.getAttribute("type") ?? void 0;
       const cSld = doc.getElementsByTagNameNS(NS_P, "cSld")[0];
-      const name = cSld?.getAttribute("name") ?? `Layout ${i}`;
+      const name = cSld?.getAttribute("name") ?? `Layout ${layoutIndexInMaster}`;
       const placeholders = [];
       const shapes = doc.getElementsByTagNameNS(NS_P, "sp");
       for (let j = 0; j < shapes.length; j++) {
@@ -59644,7 +59671,7 @@ async function extractLayoutsFromZip(zip) {
         if (phType === "sldNum" || phType === "ftr" || phType === "dt" || phType === "hdr") continue;
         const info = { type: phType };
         const idxStr = ph.getAttribute("idx");
-        if (idxStr) info.idx = Number.parseInt(idxStr, 10);
+        info.idx = idxStr ? Number.parseInt(idxStr, 10) : 0;
         const szStr = ph.getAttribute("sz");
         if (szStr) info.sz = szStr;
         const cNvPr = nvSpPr.getElementsByTagNameNS(NS_P, "cNvPr")[0];
@@ -59677,7 +59704,7 @@ async function extractLayoutsFromZip(zip) {
       layouts.push({
         index: flatIndex,
         masterIndex,
-        layoutIndexInMaster: i,
+        layoutIndexInMaster,
         name,
         ...layoutType ? { type: layoutType } : {},
         placeholders
@@ -61409,7 +61436,7 @@ function registerSlideTools(server, pool2, getSessionId, getActiveSessionCount) 
         if (!cNvPr || !nvPr) continue;
         const phEl = nvPr.getElementsByTagNameNS(NS_P, "ph")[0];
         if (!phEl) continue;
-        const idx = phEl.getAttribute("idx");
+        const idx = phEl.getAttribute("idx") ?? "0";
         const id = cNvPr.getAttribute("id");
         if (idx && id) {
           shapeIdToIdx.set(id, idx);
