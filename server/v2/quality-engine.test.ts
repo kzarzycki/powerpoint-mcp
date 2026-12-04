@@ -6,6 +6,7 @@ import {
   applyDrawingMlTransforms,
   BoundsSchema,
   DEFAULT_THEME,
+  DeckModelSchema,
   resolveColorElement,
   wcagContrastRatio,
 } from './deck-model.ts'
@@ -418,11 +419,13 @@ describe('v2 closed-loop Tier-2 VerdictStore', () => {
 
   it('enforces cross-family review, revision binding, rubric completeness, and invalidation', () => {
     const store = new VerdictStore()
+    const b1 = store.issueReviewBundle('deck-1', 'rev-1', { authorModelFamily: 'gemini', totalSlides: 1 })
 
     // Rejects same-family review without waiver
     expect(() =>
       store.evaluateAndRecord('deck-1', 'rev-1', cleanTier1, {
         deckRevision: 'rev-1',
+        bundleId: b1.bundleId,
         authorModelFamily: 'gemini',
         reviewerModelFamily: 'gemini',
         allowSameFamilyWaiver: false,
@@ -434,6 +437,7 @@ describe('v2 closed-loop Tier-2 VerdictStore', () => {
     expect(() =>
       store.evaluateAndRecord('deck-1', 'rev-2', cleanTier1, {
         deckRevision: 'rev-1',
+        bundleId: b1.bundleId,
         authorModelFamily: 'gemini',
         reviewerModelFamily: 'openai',
         allowSameFamilyWaiver: false,
@@ -441,9 +445,10 @@ describe('v2 closed-loop Tier-2 VerdictStore', () => {
       }),
     ).toThrow(/STALE_REVISION/)
 
-    // Accepts valid cross-family verdict
+    // Accepts valid cross-family verdict bound to issued bundle
     const verdict = store.evaluateAndRecord('deck-1', 'rev-1', cleanTier1, {
       deckRevision: 'rev-1',
+      bundleId: b1.bundleId,
       authorModelFamily: 'gemini',
       reviewerModelFamily: 'openai',
       allowSameFamilyWaiver: false,
@@ -459,35 +464,101 @@ describe('v2 closed-loop Tier-2 VerdictStore', () => {
 
   it('fails the combined gate on a critical rubric criterion failure even if score >= threshold', () => {
     const store = new VerdictStore()
+    const b2 = store.issueReviewBundle('deck-2', 'rev-1', {
+      authorModelFamily: 'claude',
+      totalSlides: 1,
+      passThreshold: 0.5, // low numeric threshold — critical fail must STILL fail the gate!
+    })
     const criteria = allPassingCriteria().map((c) =>
       c.id === 'design_legibility' ? { ...c, passed: false, evidence: 'Text clipped on card 2' } : c,
     )
-    const verdict = store.evaluateAndRecord(
-      'deck-2',
-      'rev-1',
-      cleanTier1,
-      {
-        deckRevision: 'rev-1',
-        authorModelFamily: 'claude',
-        reviewerModelFamily: 'openai',
-        allowSameFamilyWaiver: false,
-        criteria,
-      },
-      0.5, // low numeric threshold — critical fail must STILL fail the gate!
-    )
+    const verdict = store.evaluateAndRecord('deck-2', 'rev-1', cleanTier1, {
+      deckRevision: 'rev-1',
+      bundleId: b2.bundleId,
+      authorModelFamily: 'claude',
+      reviewerModelFamily: 'openai',
+      allowSameFamilyWaiver: false,
+      criteria,
+    })
     expect(verdict.tier2Passed).toBe(false)
     expect(verdict.gateStatus).toBe('FAIL')
     expect(verdict.failedCriteria).toHaveLength(1)
     expect(verdict.failedCriteria[0]!.critical).toBe(true)
   })
 
-  it('enforces exact rubric membership, unknown-family waiver, tier1 revision match, and review bundle binding', () => {
+  it('enforces required bundleId, bound author/threshold, unknown-family waiver, and exact rubric membership (P1-B)', () => {
     const store = new VerdictStore()
+    const geminiBundle = store.issueReviewBundle('deck-3', 'rev-1', {
+      authorModelFamily: 'gemini',
+      totalSlides: 1,
+      passThreshold: 0.95,
+    })
+    const otherBundle = store.issueReviewBundle('deck-3', 'rev-1', {
+      authorModelFamily: 'other',
+      totalSlides: 1,
+    })
+
+    // Rejects submission without bundleId (cannot bypass issued bundle!)
+    expect(() =>
+      store.evaluateAndRecord('deck-3', 'rev-1', cleanTier1, {
+        deckRevision: 'rev-1',
+        authorModelFamily: 'gemini',
+        reviewerModelFamily: 'openai',
+        allowSameFamilyWaiver: false,
+        criteria: allPassingCriteria(),
+      } as unknown as Parameters<VerdictStore['evaluateAndRecord']>[3]),
+    ).toThrow()
+
+    // Rejects spoofing a known family when bundle was issued with 'other'
+    expect(() =>
+      store.evaluateAndRecord('deck-3', 'rev-1', cleanTier1, {
+        deckRevision: 'rev-1',
+        bundleId: otherBundle.bundleId,
+        authorModelFamily: 'gemini',
+        reviewerModelFamily: 'openai',
+        allowSameFamilyWaiver: false,
+        criteria: allPassingCriteria(),
+      }),
+    ).toThrow(/AUTHOR_FAMILY_MISMATCH/)
+
+    // Rejects 'other' provenance without explicit waiver even when bundle matches
+    expect(() =>
+      store.evaluateAndRecord('deck-3', 'rev-1', cleanTier1, {
+        deckRevision: 'rev-1',
+        bundleId: otherBundle.bundleId,
+        authorModelFamily: 'other',
+        reviewerModelFamily: 'openai',
+        allowSameFamilyWaiver: false,
+        criteria: allPassingCriteria(),
+      }),
+    ).toThrow(/SAME_FAMILY_REVIEW_REJECTED/)
+
+    // Enforces issued passThreshold (0.95) even if caller passes lower threshold (0.5) at submit time
+    const oneNonCritFail = allPassingCriteria().map((c) =>
+      c.id === 'coherence_style' ? { ...c, passed: false, evidence: 'Minor style drift' } : c,
+    )
+    const thresholdCheck = store.evaluateAndRecord(
+      'deck-3',
+      'rev-1',
+      cleanTier1,
+      {
+        deckRevision: 'rev-1',
+        bundleId: geminiBundle.bundleId,
+        authorModelFamily: 'gemini',
+        reviewerModelFamily: 'openai',
+        allowSameFamilyWaiver: false,
+        criteria: oneNonCritFail,
+      },
+      0.5, // ignored in favor of bundle's bound 0.95!
+    )
+    expect(thresholdCheck.passThreshold).toBe(0.95)
+    expect(thresholdCheck.gateStatus).toBe('FAIL')
 
     // Rejects unknown criterion ID
     expect(() =>
       store.evaluateAndRecord('deck-3', 'rev-1', cleanTier1, {
         deckRevision: 'rev-1',
+        bundleId: geminiBundle.bundleId,
         authorModelFamily: 'gemini',
         reviewerModelFamily: 'openai',
         allowSameFamilyWaiver: false,
@@ -500,6 +571,7 @@ describe('v2 closed-loop Tier-2 VerdictStore', () => {
     expect(() =>
       store.evaluateAndRecord('deck-3', 'rev-1', cleanTier1, {
         deckRevision: 'rev-1',
+        bundleId: geminiBundle.bundleId,
         authorModelFamily: 'gemini',
         reviewerModelFamily: 'openai',
         allowSameFamilyWaiver: false,
@@ -507,21 +579,11 @@ describe('v2 closed-loop Tier-2 VerdictStore', () => {
       }),
     ).toThrow(/DUPLICATE_RUBRIC_CRITERION/)
 
-    // Rejects 'other' provenance without waiver
-    expect(() =>
-      store.evaluateAndRecord('deck-3', 'rev-1', cleanTier1, {
-        deckRevision: 'rev-1',
-        authorModelFamily: 'other',
-        reviewerModelFamily: 'other',
-        allowSameFamilyWaiver: false,
-        criteria: allPassingCriteria(),
-      }),
-    ).toThrow(/SAME_FAMILY_REVIEW_REJECTED/)
-
     // Rejects mismatched Tier-1 report revision
     expect(() =>
       store.evaluateAndRecord('deck-3', 'rev-2', cleanTier1, {
         deckRevision: 'rev-2',
+        bundleId: geminiBundle.bundleId,
         authorModelFamily: 'gemini',
         reviewerModelFamily: 'openai',
         allowSameFamilyWaiver: false,
@@ -529,8 +591,7 @@ describe('v2 closed-loop Tier-2 VerdictStore', () => {
       }),
     ).toThrow(/STALE_TIER1_REPORT/)
 
-    // Enforces issued review bundle binding
-    const bundle = store.issueReviewBundle('deck-3', 'rev-1')
+    // Rejects wrong bundleId
     expect(() =>
       store.evaluateAndRecord('deck-3', 'rev-1', cleanTier1, {
         deckRevision: 'rev-1',
@@ -542,16 +603,99 @@ describe('v2 closed-loop Tier-2 VerdictStore', () => {
       }),
     ).toThrow(/INVALID_REVIEW_BUNDLE/)
 
+    // Accepts valid submission matching issued bundle
     const accepted = store.evaluateAndRecord('deck-3', 'rev-1', cleanTier1, {
       deckRevision: 'rev-1',
-      bundleId: bundle.bundleId,
+      bundleId: geminiBundle.bundleId,
       authorModelFamily: 'gemini',
       reviewerModelFamily: 'openai',
       allowSameFamilyWaiver: false,
       criteria: allPassingCriteria(),
     })
     expect(accepted.gateStatus).toBe('PASS')
-    expect(accepted.bundleId).toBe(bundle.bundleId)
+    expect(accepted.bundleId).toBe(geminiBundle.bundleId)
+  })
+
+  it('downgrades overlap, bounds, and margin findings to suspected when rotation or canvas dimensions are unresolved (P1-D)', () => {
+    const uncertainDeck = DeckModelSchema.parse({
+      source: 'live',
+      revision: 'live-r1',
+      slideWidth: 960,
+      slideHeight: 540,
+      canvasDimensionsResolved: false,
+      themeResolved: false,
+      themes: [{ ...DEFAULT_THEME }],
+      theme: { ...DEFAULT_THEME },
+      layouts: [],
+      slides: [
+        {
+          slide: 1,
+          id: 's-1',
+          layout: 'Blank',
+          background: { kind: 'unknown', reason: 'not reported' },
+          shapes: [
+            {
+              id: 'sh-1',
+              name: 'Box A',
+              type: 'shape',
+              bounds: { left: 10, top: 100, width: 200, height: 100 },
+              boundsResolved: true,
+              rotationDeg: 0,
+              rotationResolved: false,
+              zOrder: 0,
+              fill: { kind: 'solid', color: { status: 'resolved', hex: '#FFFFFF', alpha: 1 } },
+              text: {
+                fullText: 'Hello',
+                paragraphs: [
+                  {
+                    text: 'Hello',
+                    level: 0,
+                    runs: [{ text: 'Hello', fontSizePt: 18, color: { status: 'resolved', hex: '#000000', alpha: 1 } }],
+                  },
+                ],
+              },
+            },
+            {
+              id: 'sh-2',
+              name: 'Box B',
+              type: 'shape',
+              bounds: { left: 150, top: 120, width: 850, height: 100 },
+              boundsResolved: true,
+              rotationDeg: 0,
+              rotationResolved: false,
+              zOrder: 1,
+              fill: { kind: 'solid', color: { status: 'resolved', hex: '#FFFFFF', alpha: 1 } },
+              text: {
+                fullText: 'World',
+                paragraphs: [
+                  {
+                    text: 'World',
+                    level: 0,
+                    runs: [{ text: 'World', fontSizePt: 18, color: { status: 'resolved', hex: '#000000', alpha: 1 } }],
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    })
+
+    const rep = lintDeckModel(uncertainDeck)
+    const overlapFinding = rep.findings.find((f) => f.ruleId === 'overlap')
+    expect(overlapFinding).toBeDefined()
+    expect(overlapFinding?.confidence).toBe('suspected')
+
+    const boundsFindings = rep.findings.filter((f) => f.ruleId === 'bounds' && f.shapeIds.length > 0)
+    expect(boundsFindings.length).toBeGreaterThan(0)
+    for (const bf of boundsFindings) {
+      expect(bf.confidence).toBe('suspected')
+    }
+    expect(rep.findings.some((f) => f.ruleId === 'bounds' && f.confidence === 'unevaluated')).toBe(true)
+
+    const marginFinding = rep.findings.find((f) => f.ruleId === 'margin')
+    expect(marginFinding).toBeDefined()
+    expect(marginFinding?.confidence).toBe('suspected')
   })
 })
 

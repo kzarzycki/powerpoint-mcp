@@ -301,7 +301,66 @@ for (let i = 0; i < slides.items.length; i++) {
   });
 }
 
-return { slideWidth, slideHeight, layouts, slides: outSlides };
+let ooxmlBase64 = null;
+let ooxmlConsistent = false;
+if (typeof Office !== 'undefined' && Office?.context?.document && typeof Office.context.document.getFileAsync === 'function') {
+  try {
+    ooxmlBase64 = await new Promise(function(resolveOoxml, rejectOoxml) {
+      Office.context.document.getFileAsync(Office.FileType.Compressed, { sliceSize: 4194304 }, function(result) {
+        if (result.status !== Office.AsyncResultStatus.Succeeded) {
+          rejectOoxml(new Error(result.error?.message || 'getFileAsync failed'));
+          return;
+        }
+        var file = result.value;
+        var sliceCount = file.sliceCount;
+        var sliceData = [];
+        var totalSize = 0;
+        function nextSlice(idx) {
+          if (idx >= sliceCount) {
+            file.closeAsync();
+            var combined = new Uint8Array(totalSize);
+            var offset = 0;
+            for (var k = 0; k < sliceData.length; k++) {
+              var arr = new Uint8Array(sliceData[k]);
+              combined.set(arr, offset);
+              offset += arr.length;
+            }
+            var binary = '';
+            var chunk = 8192;
+            for (var j = 0; j < combined.length; j += chunk) {
+              binary += String.fromCharCode.apply(null, combined.subarray(j, Math.min(j + chunk, combined.length)));
+            }
+            resolveOoxml(btoa(binary));
+            return;
+          }
+          file.getSliceAsync(idx, function(sr) {
+            if (sr.status !== Office.AsyncResultStatus.Succeeded) {
+              file.closeAsync();
+              rejectOoxml(new Error(sr.error?.message || 'getSliceAsync failed'));
+              return;
+            }
+            sliceData.push(sr.value.data);
+            totalSize += sr.value.data.length;
+            nextSlice(idx + 1);
+          });
+        }
+        nextSlice(0);
+      });
+    });
+    // Verify slide list & ordering did not mutate while getFileAsync streamed slices
+    const verifySlides = pres.slides;
+    verifySlides.load('items');
+    await context.sync();
+    ooxmlConsistent =
+      verifySlides.items.length === outSlides.length &&
+      verifySlides.items.every((sl, idx) => String(sl.id || ('slide-' + (idx + 1))) === outSlides[idx].id);
+  } catch (_e) {
+    ooxmlBase64 = null;
+    ooxmlConsistent = false;
+  }
+}
+
+return { slideWidth, slideHeight, layouts, slides: outSlides, ooxmlBase64, ooxmlConsistent };
 `
 
 interface RawLiveShape {
@@ -335,6 +394,8 @@ interface RawLiveShape {
 interface RawLiveDeckPayload {
   slideWidth?: number | null
   slideHeight?: number | null
+  ooxmlBase64?: string | null
+  ooxmlConsistent?: boolean
   layouts?: Array<{
     index: number
     masterIndex: number
@@ -471,46 +532,54 @@ export async function readLiveDeckModel(
   const presentations = await bridge.listPresentations().catch(() => [])
   const match = presentations.find((p) => p.presentationId === res.presentationId)
 
-  // P1-08: Prefer hybrid live OOXML + Office.js extraction when the host supports getFileAsync,
-  // giving full-fidelity themes, placeholders, run-level typography, rotation, tables, charts,
-  // hidden flags, and speaker notes from the live in-memory presentation.
-  const exported = await exportLiveOoxmlBuffer(bridge, res.presentationId)
-  if (exported) {
+  // P1-08 & P1-C: Prefer atomic single-transaction hybrid live OOXML + Office.js extraction
+  // captured inside the SAME locked executeCode transaction so slide IDs, order, and revision
+  // are guaranteed consistent with the exported OOXML snapshot.
+  if (typeof payload.ooxmlBase64 === 'string' && payload.ooxmlBase64.length > 0 && payload.ooxmlConsistent !== false) {
     try {
-      const ooxmlDeck = await extractDeckModelFromBuffer(exported.buffer, {
+      const ooxmlDeck = await extractDeckModelFromBuffer(Buffer.from(payload.ooxmlBase64, 'base64'), {
         ...(match?.filePath ? { filePath: match.filePath } : {}),
         source: 'live',
         strict: true,
       })
       const officeSlides = payload.slides ?? []
-      const mergedSlides: SlideModel[] = ooxmlDeck.slides.map((s, idx) => ({
-        ...s,
-        // Preserve live Office.js slide.id so deck_edit / deck_exec slideId targeting matches host
-        id: officeSlides[idx]?.id ?? s.id,
-      }))
-      const mergedDeck = DeckModelSchema.parse({
-        ...ooxmlDeck,
-        source: 'live',
-        revision: revisionStr,
-        slides: mergedSlides,
-        themeResolved: true,
-      })
-      return {
-        deck: mergedDeck,
-        presentationId: res.presentationId,
-        revision: res.revision,
-        extractionMode: 'live-ooxml+officejs',
+      if (ooxmlDeck.slides.length === officeSlides.length) {
+        const mergedSlides: SlideModel[] = ooxmlDeck.slides.map((s, idx) => ({
+          ...s,
+          // Preserve live Office.js slide.id so deck_edit / deck_exec slideId targeting matches host
+          id: officeSlides[idx]?.id ?? s.id,
+          notesResolved: true,
+        }))
+        const mergedDeck = DeckModelSchema.parse({
+          ...ooxmlDeck,
+          source: 'live',
+          revision: revisionStr,
+          slides: mergedSlides,
+          canvasDimensionsResolved: true,
+          themeResolved: true,
+          placeholdersResolved: true,
+        })
+        return {
+          deck: mergedDeck,
+          presentationId: res.presentationId,
+          revision: res.revision,
+          extractionMode: 'live-ooxml+officejs',
+        }
       }
     } catch {
       // Fall through to honest Office.js-only extraction below
     }
   }
 
-  // Office.js-only fallback: NEVER fabricate defaults as confirmed facts (P1-07).
-  // Unknown backgrounds, themes, rotation, masterIndex, and hidden flags are explicitly
-  // marked unresolved so Tier-1 quality rules never emit confirmed findings from guesses.
-  const slideWidth = typeof payload.slideWidth === 'number' && payload.slideWidth > 0 ? payload.slideWidth : 960
-  const slideHeight = typeof payload.slideHeight === 'number' && payload.slideHeight > 0 ? payload.slideHeight : 540
+  // Office.js-only fallback: NEVER fabricate defaults as confirmed facts (P1-07, P1-D, P2-B).
+  // Unknown canvas dimensions, backgrounds, themes, rotation, masterIndex, hidden flags,
+  // notes, and layout placeholders are explicitly marked unresolved so quality rules never
+  // emit confirmed findings from guesses.
+  const widthKnown = typeof payload.slideWidth === 'number' && payload.slideWidth > 0
+  const heightKnown = typeof payload.slideHeight === 'number' && payload.slideHeight > 0
+  const canvasDimensionsResolved = widthKnown && heightKnown
+  const slideWidth = widthKnown ? payload.slideWidth! : 960
+  const slideHeight = heightKnown ? payload.slideHeight! : 540
 
   const layouts: LayoutModel[] = (payload.layouts ?? []).map((l) => ({
     index: l.index,
@@ -589,6 +658,7 @@ export async function readLiveDeckModel(
       hiddenResolved: false,
       background,
       shapes,
+      notesResolved: false,
       contentHash,
     }
   })
@@ -599,9 +669,11 @@ export async function readLiveDeckModel(
     revision: revisionStr,
     slideWidth,
     slideHeight,
+    canvasDimensionsResolved,
     themes: [{ ...DEFAULT_THEME }],
     theme: { ...DEFAULT_THEME },
     themeResolved: false,
+    placeholdersResolved: false,
     layouts,
     slides,
   })

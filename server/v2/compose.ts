@@ -121,6 +121,18 @@ export const ComposeSlideInputSchema = z.object({
   minFontSizePt: z.number().min(12).max(28).default(14),
   /** Optional unique plan-local slide reference token (e.g. "$created:0") for new slides. */
   slideRefId: z.string().min(1).max(64).optional(),
+  /** Optional existing shapes already on the target slide when composing onto an existing slide. */
+  existingShapes: z
+    .array(
+      z.object({
+        name: z.string(),
+        left: z.number(),
+        top: z.number(),
+        width: z.number().nonnegative(),
+        height: z.number().nonnegative(),
+      }),
+    )
+    .optional(),
 })
 export type ComposeSlideInput = z.input<typeof ComposeSlideInputSchema>
 
@@ -190,7 +202,13 @@ function roundRect(r: RectBounds): RectBounds {
  * 4. Text fits within its allocated box height (catches long-content overflow).
  * Throws `COMPOSE_LAYOUT_OVERFLOW` if any geometric constraint is violated.
  */
-function validateComposedLayout(boxes: TrackedBox[], slideWidth: number, slideHeight: number, margin: number): void {
+function validateComposedLayout(
+  boxes: TrackedBox[],
+  slideWidth: number,
+  slideHeight: number,
+  margin: number,
+  existingShapes: Array<{ name: string; left: number; top: number; width: number; height: number }> = [],
+): void {
   const containersByName = new Map<string, TrackedBox>()
   for (const b of boxes) {
     if (b.isContainer) containersByName.set(b.name, b)
@@ -249,6 +267,18 @@ function validateComposedLayout(boxes: TrackedBox[], slideWidth: number, slideHe
       if (ov > 1) {
         throw new Error(
           `COMPOSE_LAYOUT_OVERFLOW: "${a.name}" overlaps "${b.name}" by ${Math.round(ov)}pt² (non-overlapping layout violated)`,
+        )
+      }
+    }
+  }
+
+  for (const existing of existingShapes) {
+    if (existing.width <= 0 || existing.height <= 0) continue
+    for (const b of boxes) {
+      const ov = rectIntersectionArea(b.rect, existing)
+      if (ov > 1) {
+        throw new Error(
+          `COMPOSE_LAYOUT_OVERFLOW: Newly composed "${b.name}" overlaps existing slide shape "${existing.name}" by ${Math.round(ov)}pt². Compose onto a new/blank slide or clear overlapping shapes first.`,
         )
       }
     }
@@ -1046,6 +1076,40 @@ export function composeSlide(input: ComposeSlideInput): ComposedSlideResult {
       width: contentW,
       height: Math.max(minTableH, Math.min(availH, allRows.length * 42)),
     })
+    // Validate table cell dimensions & per-cell text fit (P1-E)
+    const colCount = headers.length
+    const cellW = rect.width / colCount
+    const cellH = rect.height / allRows.length
+    if (cellW < 40) {
+      throw new Error(
+        `COMPOSE_LAYOUT_OVERFLOW: Table with ${colCount} columns leaves only ${Math.round(cellW)}pt per column (min 40pt)`,
+      )
+    }
+    let tableFontSize = Math.max(floor, 14)
+    const cellsFitAt = (fs: number): { ok: boolean; row?: number; col?: number; needed?: number } => {
+      for (let rIdx = 0; rIdx < allRows.length; rIdx++) {
+        const row = allRows[rIdx]!
+        for (let cIdx = 0; cIdx < colCount; cIdx++) {
+          const cellText = row[cIdx] ?? ''
+          if (!cellText) continue
+          const needed = estimateWrappedTextHeight(cellText, cellW, fs)
+          if (needed > cellH * 1.02) {
+            return { ok: false, row: rIdx + 1, col: cIdx + 1, needed }
+          }
+        }
+      }
+      return { ok: true }
+    }
+    let fitCheck = cellsFitAt(tableFontSize)
+    while (!fitCheck.ok && tableFontSize > floor) {
+      tableFontSize -= 1
+      fitCheck = cellsFitAt(tableFontSize)
+    }
+    if (!fitCheck.ok) {
+      throw new Error(
+        `COMPOSE_LAYOUT_OVERFLOW: Table cell (${fitCheck.row},${fitCheck.col}) requires ~${fitCheck.needed}pt height at ${tableFontSize}pt, exceeding cell height ${Math.round(cellH)}pt (cell width ${Math.round(cellW)}pt)`,
+      )
+    }
     ops.push({
       op: 'addTable',
       ...slideRef,
@@ -1060,7 +1124,7 @@ export function composeSlide(input: ComposeSlideInput): ComposedSlideResult {
       ...rect,
       fillHex: palette.surface,
       text: allRows.map((r) => r.join('  |  ')).join('\n'),
-      fontSizePt: clampFontSize(14, floor, constraintsApplied, 'Data Table'),
+      fontSizePt: clampFontSize(tableFontSize, floor, constraintsApplied, 'Data Table'),
       fontColorHex: ensureAccessibleColor(palette.text, palette.surface, 4.5, constraintsApplied, 'Data Table'),
       ...(palette.fontBody ? { fontFamily: palette.fontBody } : {}),
     })
@@ -1119,8 +1183,8 @@ export function composeSlide(input: ComposeSlideInput): ComposedSlideResult {
     })
   }
 
-  // Run full geometric & text-fit constraint validation BEFORE returning plan
-  validateComposedLayout(trackedBoxes, W, H, M)
+  // Run full geometric, existing-shape non-overlap & text-fit constraint validation BEFORE returning plan
+  validateComposedLayout(trackedBoxes, W, H, M, parsed.existingShapes)
 
   const validatedOps = BatchPlanSchema.parse(ops)
   const syntheticSlide: SyntheticSlideSpec = {

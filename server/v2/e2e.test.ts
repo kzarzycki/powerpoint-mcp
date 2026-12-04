@@ -542,6 +542,20 @@ async function connectSimulatedAddin(
               sh.text = String(op.text)
               if (op.font) sh.font = { ...(sh.font ?? {}), ...(op.font as SimShape['font']) }
               completed.push({ index: i, op: op.op, shapeId: sh.id })
+            } else if (op.op === 'deleteSlide') {
+              const delTarget = findSlide(op.slide, op.slideId)
+              const delIdx = slides.findIndex((x) => x.id === delTarget.id)
+              if (delIdx >= 0) slides.splice(delIdx, 1)
+              completed.push({ index: i, op: op.op, deletedSlideId: delTarget.id })
+            } else if (op.op === 'reorderSlide') {
+              const moveTarget = findSlide(op.slide, op.slideId)
+              const fromIdx = slides.findIndex((x) => x.id === moveTarget.id)
+              const toIdx = Math.max(0, Math.min(slides.length - 1, Number(op.toPosition ?? 1) - 1))
+              if (fromIdx >= 0) {
+                const [moved] = slides.splice(fromIdx, 1)
+                slides.splice(toIdx, 0, moved!)
+              }
+              completed.push({ index: i, op: op.op, slideId: moveTarget.id })
             } else if (op.op === 'deleteShapes') {
               const s = findSlide(op.slide, op.slideId)
               const ids = (op.shapeIds ?? []) as string[]
@@ -648,6 +662,33 @@ describe('v2 E2E Suite 1: compose layout kernel, worker SDK, offline golden deck
     expect(chartComposed.ops.some((o) => o.op === 'setNotes')).toBe(true)
     expect(chartComposed.ops.some((o) => o.op === 'addShape')).toBe(false)
     expect(chartComposed.syntheticSlide.chart?.chartXml).toContain('<c:barChart>')
+
+    // P1-E: Table cell overflow -> MUST throw COMPOSE_LAYOUT_OVERFLOW
+    expect(() =>
+      composeSlide({
+        template: 'table',
+        content: {
+          title: 'Overflowing Table',
+          headers: ['Col 1', 'Col 2', 'Col 3', 'Col 4'],
+          rows: Array.from({ length: 8 }, (_, r) => [
+            `Row ${r + 1}`,
+            'Extremely verbose multi-sentence paragraph jammed into a narrow table cell that cannot possibly fit vertically.',
+            'More text',
+            'Even more text',
+          ]),
+        },
+      }),
+    ).toThrow(/COMPOSE_LAYOUT_OVERFLOW/)
+
+    // P1-E: Composing onto an existing slide with an overlapping shape -> MUST throw COMPOSE_LAYOUT_OVERFLOW
+    expect(() =>
+      composeSlide({
+        template: 'title',
+        slide: 1,
+        existingShapes: [{ name: 'Existing Banner', left: 48, top: 150, width: 800, height: 180 }],
+        content: { title: 'Colliding Title', subtitle: 'Would overlap existing banner' },
+      }),
+    ).toThrow(/COMPOSE_LAYOUT_OVERFLOW/)
   })
 
   it('compiles SDK scripts inside a terminable worker, preserves distinct per-slide refs, and traps getter loops (P1-05, P1-06)', async () => {
@@ -980,7 +1021,7 @@ describe('v2 E2E Suite 1: compose layout kernel, worker SDK, offline golden deck
       send: (raw: string) => {
         const msg = JSON.parse(raw) as { id: string; action: string; params: Record<string, unknown> }
         const code = String(msg.params.code ?? '')
-        if (code.includes('getFileAsync')) {
+        if (code.includes('getFileAsync') && !code.includes('outSlides')) {
           pool.handleResponse(msg.id, 'response', { supported: false })
           return
         }
@@ -1093,6 +1134,62 @@ describe('v2 E2E Suite 1: compose layout kernel, worker SDK, offline golden deck
     expect(parseToolJson(nsRes).code).toBe('COMMAND_NEVER_STARTED')
     expect((parseToolJson(nsRes).details as { safeToRetry: boolean }).safeToRetry).toBe(true)
 
+    // P1-G: Uncertain OOXML mutation failure preserves COMMAND_OUTCOME_UNKNOWN, safeToRetry: false,
+    // requiresFreshRead: true, AND reports the authoritative bumped revision!
+    let ooxmlRev = 4
+    const ooxmlUnknownBridge = Object.assign(Object.create(dropBridge) as object, {
+      async listPresentations() {
+        return [{ presentationId: 'ooxml-deck', filePath: null, revision: ooxmlRev }]
+      },
+      async getRevision() {
+        return ooxmlRev
+      },
+      async sendCommand(_action: string, params: Record<string, unknown>) {
+        const code = String(params.code ?? '')
+        if (code.includes('slides.items.map((s) => String(s.id))')) {
+          return { presentationId: 'ooxml-deck', revision: ooxmlRev, data: ['s-1'] }
+        }
+        // exportAsBase64 succeeds with a minimal valid single-slide zip
+        const minBuf = await buildSyntheticPptx({ slides: [{ shapes: [] }] })
+        return {
+          presentationId: 'ooxml-deck',
+          revision: ooxmlRev,
+          data: { slideId: 's-1', slideIndex: 0, base64: minBuf.toString('base64') },
+        }
+      },
+      async executeTransaction() {
+        ooxmlRev += 1 // daemon conservatively bumped revision on uncertain mutation!
+        throw new CommandOutcomeError('unknown', 'WebSocket dropped during OOXML reimport')
+      },
+    }) as unknown as BridgeClient
+    const oxServer = new McpServer({ name: 'ox-test', version: '2.0.0' })
+    registerV2Tools(oxServer, { bridge: ooxmlUnknownBridge, serverVersion: '2.0.0', transportMode: 'in-memory' })
+    const [oxC, oxS] = InMemoryTransport.createLinkedPair()
+    const oxClient = new Client({ name: 'ox-client', version: '1.0.0' })
+    await Promise.all([oxServer.connect(oxS), oxClient.connect(oxC)])
+    const oxRes = parseToolJson(
+      await oxClient.callTool({
+        name: 'deck_edit',
+        arguments: {
+          target: { presentationId: 'ooxml-deck' },
+          expectedRevision: 4,
+          skipLint: true,
+          ops: [{ op: 'setNotes', slide: 1, text: 'Uncertain notes write' }],
+        },
+      }),
+    )
+    expect(oxRes.ok).toBe(false)
+    expect(oxRes.errorCode).toBe('COMMAND_OUTCOME_UNKNOWN')
+    expect(oxRes.safeToRetry).toBe(false)
+    expect(oxRes.requiresFreshRead).toBe(true)
+    expect(oxRes.numericRevision).toBe(5)
+    expect((oxRes.failed as { code: string; safeToRetry: boolean; requiresFreshRead: boolean }).code).toBe(
+      'COMMAND_OUTCOME_UNKNOWN',
+    )
+    expect((oxRes.failed as { safeToRetry: boolean }).safeToRetry).toBe(false)
+    expect((oxRes.failed as { requiresFreshRead: boolean }).requiresFreshRead).toBe(true)
+
+    await oxClient.close()
     await dropClient.close()
     await nsClient.close()
   })
@@ -1282,6 +1379,104 @@ describe('v2 E2E Suite 2: real detached daemon, multi-client STDIO MCP & faithfu
       expect(foundRealChartXml).toBe(true)
       expect(foundRealNotesXml).toBe(true)
       expect(sim.slides[0]!.imagesInserted.length).toBe(1)
+
+      // P1-A: Stable numeric slide references across deleteSlide + OOXML setNotes + subsequent Office.js op!
+      // Snapshot current slide IDs: target slide 2 (`origSlide2Id`) MUST receive BOTH notes AND the textbox
+      // even after slide 1 is deleted in an earlier segment and slide 2 is reimported with a new ID!
+      expect(sim.slides.length).toBeGreaterThanOrEqual(3)
+      const origSlide1Id = sim.slides[0]!.id
+      const origSlide2ShapesBefore = sim.slides[1]!.shapes.length
+      const origSlide3Id = sim.slides[2]!.id
+      const origSlide3ShapesBefore = sim.slides[2]!.shapes.length
+      const stableRefRes = parseToolJson(
+        await client1.callTool({
+          name: 'deck_edit',
+          arguments: {
+            target: { presentationId: presId },
+            skipLint: true,
+            ops: [
+              { op: 'deleteSlide', slide: 1 },
+              { op: 'setNotes', slide: 2, text: 'Notes pinned to original Slide B' },
+              {
+                op: 'addTextBox',
+                slide: 2,
+                name: 'PinnedBoxOnSlideB',
+                text: 'Pinned to original Slide B after reimport',
+                left: 48,
+                top: 48,
+                width: 300,
+                height: 40,
+              },
+            ],
+          },
+        }),
+      )
+      expect(stableRefRes.ok).toBe(true)
+      expect(sim.slides.some((s) => s.id === origSlide1Id)).toBe(false)
+      // Original Slide B is now at index 0 (reimported with notes + PinnedBoxOnSlideB); original Slide C was NOT touched!
+      const slideB = sim.slides[0]!
+      expect(slideB.exportedZipBase64).toBeTruthy()
+      const slideBZip = await JSZip.loadAsync(slideB.exportedZipBase64!, { base64: true })
+      const slideBNotesXml = await slideBZip.file('ppt/notesSlides/notesSlide1.xml')!.async('string')
+      expect(slideBNotesXml).toContain('Notes pinned to original Slide B')
+      expect(slideB.shapes.some((sh) => sh.name === 'PinnedBoxOnSlideB')).toBe(true)
+      const slideC = sim.slides.find((s) => s.id === origSlide3Id)
+      expect(slideC).toBeDefined()
+      expect(slideC!.shapes.length).toBe(origSlide3ShapesBefore)
+      expect(slideC!.shapes.some((sh) => sh.name === 'PinnedBoxOnSlideB')).toBe(false)
+      void origSlide2ShapesBefore
+
+      // P2-C: Preparation failure on 2nd op in an undispatched segment accounts for BOTH op 0 and op 2 as unattempted!
+      const prepFailRes = parseToolJson(
+        await client1.callTool({
+          name: 'deck_edit',
+          arguments: {
+            target: { presentationId: presId },
+            skipLint: true,
+            ops: [
+              { op: 'addTextBox', slide: 1, text: 'Undispatched op 0', left: 48, top: 100, width: 200, height: 40 },
+              {
+                op: 'insertImage',
+                slide: 1,
+                source: join(runtimeDir, 'does-not-exist-image.png'),
+                sourceType: 'file',
+                left: 48,
+                top: 200,
+                width: 100,
+                height: 50,
+              },
+              { op: 'addSlide' },
+            ],
+          },
+        }),
+      )
+      expect(prepFailRes.ok).toBe(false)
+      expect((prepFailRes.completed as unknown[]).length).toBe(0)
+      expect((prepFailRes.failed as { publicOpIndex: number }).publicOpIndex).toBe(1)
+      const prepUnattemptedIndices = (prepFailRes.unattempted as Array<{ publicOpIndex: number }>).map(
+        (u) => u.publicOpIndex,
+      )
+      expect(prepUnattemptedIndices).toEqual([0, 2])
+
+      // P1-E (live): Composing onto an occupied existing slide fails closed with COMPOSE_LAYOUT_OVERFLOW!
+      const occupiedComposeRes = await client1.callTool({
+        name: 'deck_edit',
+        arguments: {
+          target: { presentationId: presId },
+          skipLint: true,
+          ops: [
+            {
+              op: 'compose',
+              slide: 1,
+              template: 'bullets',
+              content: { title: 'Colliding Compose', bullets: ['Overlaps PinnedBoxOnSlideB'] },
+            },
+          ],
+        },
+      })
+      expect(occupiedComposeRes.isError).toBe(true)
+      expect(parseToolJson(occupiedComposeRes).code).toBe('COMPOSE_LAYOUT_OVERFLOW')
+      expect(String(parseToolJson(occupiedComposeRes).message)).toContain('PinnedBoxOnSlideB')
 
       // P2-16: Mixed compose + failing surgical op maps publicOpIndex & partiallyCompletedPublicOpIndices
       const partialMix = parseToolJson(

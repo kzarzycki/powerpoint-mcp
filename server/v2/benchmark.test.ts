@@ -174,6 +174,30 @@ function attachMockLivePool(pool: ConnectionPool, pptxFilePath: string): { slide
 
       if (msg.action === 'executeCode') {
         const code = String(msg.params.code ?? '')
+        if (code.includes('outSlides')) {
+          pool.handleResponse(msg.id, 'response', {
+            slideWidth: 960,
+            slideHeight: 540,
+            layouts: [{ index: 0, masterIndex: 0, layoutIndexInMaster: 0, name: 'Blank' }],
+            slides: slides.map((s, idx) => ({
+              slide: idx + 1,
+              id: s.id,
+              layoutName: 'Blank',
+              bgColor: s.bgColor,
+              bgFillType: 'solid',
+              shapes: s.shapes.map((sh, z) => ({ ...sh, rotation: 0, zOrder: z })),
+            })),
+          })
+          return
+        }
+        if (code.includes('slides.items.map((s) => String(s.id))')) {
+          pool.handleResponse(
+            msg.id,
+            'response',
+            slides.map((s) => s.id),
+          )
+          return
+        }
         if (code.includes('getFileAsync')) {
           pool.handleResponse(msg.id, 'response', { supported: false })
           return
@@ -192,22 +216,6 @@ function attachMockLivePool(pool: ConnectionPool, pptxFilePath: string): { slide
         }
         if (code.includes('slideWidth') && !code.includes('outSlides')) {
           pool.handleResponse(msg.id, 'response', { slideWidth: 960, slideHeight: 540 })
-          return
-        }
-        if (code.includes('outSlides')) {
-          pool.handleResponse(msg.id, 'response', {
-            slideWidth: 960,
-            slideHeight: 540,
-            layouts: [{ index: 0, masterIndex: 0, layoutIndexInMaster: 0, name: 'Blank' }],
-            slides: slides.map((s, idx) => ({
-              slide: idx + 1,
-              id: s.id,
-              layoutName: 'Blank',
-              bgColor: s.bgColor,
-              bgFillType: 'solid',
-              shapes: s.shapes.map((sh, z) => ({ ...sh, rotation: 0, zOrder: z })),
-            })),
-          })
           return
         }
         // Legacy execute_code / inspect_slide / manage_slides / format_shapes / edit_text
@@ -344,34 +352,70 @@ describe('v2 measured token benchmark (executed v0.6 27-tool vs executed v2 7-to
         inlineImageCount: 0,
       }
 
+      // Shared canonical 10-slide outline + 3-slide revision executed by BOTH v0.6 and v2 (P2-D)
+      const sharedOutline = Array.from({ length: 10 }, (_, idx) => {
+        const n = idx + 1
+        if (n === 1) {
+          return {
+            kind: 'title' as const,
+            title: 'Benchmark Deck',
+            subtitle: 'Measured end-to-end execution',
+          }
+        }
+        if (n % 2 === 0) {
+          return {
+            kind: 'card-grid' as const,
+            title: `Slide ${n}: Architecture Pillar`,
+            cards: [
+              { title: 'Column A', body: `Concise detail for slide ${n} left card.` },
+              { title: 'Column B', body: `Concise detail for slide ${n} right card.` },
+            ],
+          }
+        }
+        return {
+          kind: 'bullets' as const,
+          title: `Slide ${n}: Key Outcomes`,
+          bullets: [`First concise outcome on slide ${n}`, `Second concise outcome on slide ${n}`],
+        }
+      })
+      const sharedRevisionTargets = [2, 3, 4] as const // 1-based slides 2, 3, 4 (0-based indices 1, 2, 3)
+
       await runTimedCall(legacyClient, 'list_presentations', {}, legacyStats)
       await runTimedCall(legacyClient, 'get_presentation_info', { presentationId: 'bench-deck' }, legacyStats)
 
-      // Build 10 slides in legacy style: execute_code to add slide + populate shapes + format_shapes + inspect_slide + screenshot_slide
-      for (let i = 1; i <= 10; i++) {
-        await runTimedCall(
-          legacyClient,
-          'execute_code',
-          {
-            presentationId: 'bench-deck',
-            code: `const s = context.presentation.slides.add(); await context.sync(); s.shapes.addTextBox("Slide ${i}: Architecture Pillar", { left: 48, top: 48, width: 864, height: 48 }); s.shapes.addTextBox("Detail bullet content for slide ${i}", { left: 48, top: 120, width: 864, height: 300 }); await context.sync();`,
-          },
-          legacyStats,
-        )
-        await runTimedCall(legacyClient, 'inspect_slide', { presentationId: 'bench-deck', slideIndex: i }, legacyStats)
-        await runTimedCall(
-          legacyClient,
-          'screenshot_slide',
-          { presentationId: 'bench-deck', slideIndex: i, width: 1280 },
-          legacyStats,
-        )
-      }
-      // 3-slide revision in legacy style: inspect + format + screenshot per slide
-      for (const sIdx of [1, 2, 3]) {
+      // Build the EXACT same 10-slide outline in legacy v0.6 style (manual shapes + inspect + screenshot per slide)
+      for (let i = 0; i < sharedOutline.length; i++) {
+        const spec = sharedOutline[i]!
+        const slideIdx0 = i + 1 // slide 0 is initial slide; new slides occupy indices 1..10
+        let code: string
+        if (spec.kind === 'title') {
+          code = `const s = context.presentation.slides.add(); await context.sync(); s.shapes.addTextBox(${JSON.stringify(spec.title)}, { left: 48, top: 180, width: 864, height: 64 }); s.shapes.addTextBox(${JSON.stringify(spec.subtitle)}, { left: 48, top: 260, width: 734, height: 48 }); await context.sync();`
+        } else if (spec.kind === 'card-grid') {
+          code = `const s = context.presentation.slides.add(); await context.sync(); s.shapes.addTextBox(${JSON.stringify(spec.title)}, { left: 48, top: 48, width: 864, height: 44 }); s.shapes.addGeometricShape("Rectangle", { left: 48, top: 120, width: 422, height: 220 }); s.shapes.addTextBox(${JSON.stringify(spec.cards[0]!.title)}, { left: 68, top: 140, width: 382, height: 28 }); s.shapes.addTextBox(${JSON.stringify(spec.cards[0]!.body)}, { left: 68, top: 176, width: 382, height: 120 }); s.shapes.addGeometricShape("Rectangle", { left: 490, top: 120, width: 422, height: 220 }); s.shapes.addTextBox(${JSON.stringify(spec.cards[1]!.title)}, { left: 510, top: 140, width: 382, height: 28 }); s.shapes.addTextBox(${JSON.stringify(spec.cards[1]!.body)}, { left: 510, top: 176, width: 382, height: 120 }); await context.sync();`
+        } else {
+          code = `const s = context.presentation.slides.add(); await context.sync(); s.shapes.addTextBox(${JSON.stringify(spec.title)}, { left: 48, top: 48, width: 864, height: 44 }); s.shapes.addTextBox(${JSON.stringify(spec.bullets.map((b) => `• ${b}`).join('\n'))}, { left: 48, top: 120, width: 864, height: 300 }); await context.sync();`
+        }
+        await runTimedCall(legacyClient, 'execute_code', { presentationId: 'bench-deck', code }, legacyStats)
         await runTimedCall(
           legacyClient,
           'inspect_slide',
-          { presentationId: 'bench-deck', slideIndex: sIdx },
+          { presentationId: 'bench-deck', slideIndex: slideIdx0 },
+          legacyStats,
+        )
+        await runTimedCall(
+          legacyClient,
+          'screenshot_slide',
+          { presentationId: 'bench-deck', slideIndex: slideIdx0, width: 1280 },
+          legacyStats,
+        )
+      }
+      // Same 3-slide revision targeting 1-based slides 2, 3, 4 (0-based indices 1, 2, 3)
+      for (const slideNum1 of sharedRevisionTargets) {
+        const sIdx0 = slideNum1 - 1
+        await runTimedCall(
+          legacyClient,
+          'inspect_slide',
+          { presentationId: 'bench-deck', slideIndex: sIdx0 },
           legacyStats,
         )
         await runTimedCall(
@@ -379,21 +423,21 @@ describe('v2 measured token benchmark (executed v0.6 27-tool vs executed v2 7-to
           'execute_code',
           {
             presentationId: 'bench-deck',
-            code: `const s = context.presentation.slides.items[${sIdx}]; s.shapes.items[0].textFrame.textRange.text = "Revised Slide ${sIdx}"; await context.sync();`,
+            code: `const s = context.presentation.slides.items[${sIdx0}]; s.shapes.items[0].textFrame.textRange.text = ${JSON.stringify(`Revised Slide ${slideNum1}`)}; await context.sync();`,
           },
           legacyStats,
         )
         await runTimedCall(
           legacyClient,
           'screenshot_slide',
-          { presentationId: 'bench-deck', slideIndex: sIdx, width: 1280 },
+          { presentationId: 'bench-deck', slideIndex: sIdx0, width: 1280 },
           legacyStats,
         )
       }
       await legacyClient.close()
 
       // ---------------------------------------------------------------------
-      // 2. Executed v2 7-tool workflow
+      // 2. Executed v2 7-tool workflow (EXACT same outline & revision targets)
       // ---------------------------------------------------------------------
       const v2Pool = new ConnectionPool()
       const v2State = attachMockLivePool(v2Pool, dummyPptx)
@@ -415,41 +459,29 @@ describe('v2 measured token benchmark (executed v0.6 27-tool vs executed v2 7-to
       await runTimedCall(v2Client, 'deck_read', { view: 'summary', target: { presentationId: 'bench-deck' } }, v2Stats)
       await runTimedCall(v2Client, 'deck_read', { view: 'sdk', query: 'layout' }, v2Stats)
 
-      // Build 10 slides in 2 batched deck_edit compose calls (5 slides each)
-      const makeComposeOp = (i: number) => ({
-        op: 'compose',
-        template: i === 1 ? 'title' : i % 2 === 0 ? 'card-grid' : 'bullets',
-        content:
-          i === 1
-            ? { title: 'Benchmark Deck', subtitle: 'Measured end-to-end execution' }
-            : i % 2 === 0
-              ? {
-                  title: `Slide ${i}: Architecture Pillar`,
-                  cards: [
-                    { title: 'Column A', body: `Concise detail for slide ${i} left card.` },
-                    { title: 'Column B', body: `Concise detail for slide ${i} right card.` },
-                  ],
-                }
-              : {
-                  title: `Slide ${i}: Key Outcomes`,
-                  bullets: [`First concise outcome on slide ${i}`, `Second concise outcome on slide ${i}`],
-                },
-      })
+      // Build the EXACT same 10-slide outline in 2 batched deck_edit compose calls (5 slides each)
+      const composeOps = sharedOutline.map((spec) =>
+        spec.kind === 'title'
+          ? { op: 'compose', template: 'title', content: { title: spec.title, subtitle: spec.subtitle } }
+          : spec.kind === 'card-grid'
+            ? { op: 'compose', template: 'card-grid', content: { title: spec.title, cards: spec.cards } }
+            : { op: 'compose', template: 'bullets', content: { title: spec.title, bullets: spec.bullets } },
+      )
       await runTimedCall(
         v2Client,
         'deck_edit',
-        { target: { presentationId: 'bench-deck' }, skipLint: true, ops: [1, 2, 3, 4, 5].map(makeComposeOp) },
+        { target: { presentationId: 'bench-deck' }, skipLint: true, ops: composeOps.slice(0, 5) },
         v2Stats,
       )
       await runTimedCall(
         v2Client,
         'deck_edit',
-        { target: { presentationId: 'bench-deck' }, skipLint: true, ops: [6, 7, 8, 9, 10].map(makeComposeOp) },
+        { target: { presentationId: 'bench-deck' }, skipLint: true, ops: composeOps.slice(5, 10) },
         v2Stats,
       )
 
-      // 3-slide surgical revision in ONE batched deck_edit call
-      const revisionOps = [2, 3, 4].map((slideNum) => ({
+      // Same 3-slide surgical revision targeting 1-based slides 2, 3, 4 in ONE batched deck_edit call
+      const revisionOps = sharedRevisionTargets.map((slideNum) => ({
         op: 'setText',
         slide: slideNum,
         shapeId: v2State.slides[slideNum - 1]!.shapes[0]!.id,
@@ -476,8 +508,9 @@ describe('v2 measured token benchmark (executed v0.6 27-tool vs executed v2 7-to
       )
       const checkJson = JSON.parse(
         (checkRes.content as Array<{ type: string; text?: string }>).find((c) => c.type === 'text')?.text ?? '{}',
-      ) as { visualReviewBundle?: { bundleId: string; deckRevision: string } }
+      ) as { visualReviewBundle?: { bundleId: string; deckRevision: string; images: unknown[] } }
       expect(checkJson.visualReviewBundle?.bundleId).toBeTruthy()
+      const externalReviewerImages = checkJson.visualReviewBundle?.images.length ?? 0
 
       await runTimedCall(
         v2Client,
@@ -502,7 +535,7 @@ describe('v2 measured token benchmark (executed v0.6 27-tool vs executed v2 7-to
       await v2Client.close()
 
       // ---------------------------------------------------------------------
-      // 3. Honest measured accounting
+      // 3. Honest measured accounting (separating measured bytes, author est., reviewer cost)
       // ---------------------------------------------------------------------
       const legacySchemaBytes = Buffer.byteLength(JSON.stringify(legacyList.tools), 'utf8')
       const v2SchemaBytes = Buffer.byteLength(JSON.stringify(v2List.tools), 'utf8')
@@ -517,27 +550,31 @@ describe('v2 measured token benchmark (executed v0.6 27-tool vs executed v2 7-to
       const v2AuthorTokens = estTokens(v2SchemaBytes) + estTokens(v2IoBytes) + v2Stats.inlineImageCount * 1_500
       const authorContextReductionPct =
         Math.round(((legacyAuthorTokens - v2AuthorTokens) / legacyAuthorTokens) * 1000) / 10
-      const textIoOnlyReductionPct =
+      const textPlusSchemaReductionPct =
         Math.round(
           ((legacySchemaBytes + legacyIoBytes - (v2SchemaBytes + v2IoBytes)) / (legacySchemaBytes + legacyIoBytes)) *
             1000,
         ) / 10
+      const externalReviewerEstImageTokens = externalReviewerImages * 1_500
 
       console.log(
         JSON.stringify({
-          benchmark: 'executed-v0.6-vs-v2',
+          benchmark: 'executed-equivalent-workload-v0.6-vs-v2',
           toolCount: { v06: legacyList.tools.length, v2: v2List.tools.length },
-          schemaBytes: { v06: legacySchemaBytes, v2: v2SchemaBytes, reductionPct: schemaReductionPct },
-          executedCalls: { v06: legacyStats.calls, v2: v2Stats.calls },
-          executedTextIoBytes: { v06: legacyIoBytes, v2: v2IoBytes },
+          measuredSchemaBytes: { v06: legacySchemaBytes, v2: v2SchemaBytes, reductionPct: schemaReductionPct },
+          measuredExecutedCalls: { v06: legacyStats.calls, v2: v2Stats.calls },
+          measuredExecutedTextIoBytes: { v06: legacyIoBytes, v2: v2IoBytes },
+          measuredTextPlusSchemaReductionPct: textPlusSchemaReductionPct,
           inlineImagesInAuthorContext: { v06: legacyStats.inlineImageCount, v2: v2Stats.inlineImageCount },
-          authorContextTokens: {
+          estimatedAuthorContextTokens: {
             v06: legacyAuthorTokens,
             v2: v2AuthorTokens,
             reductionPct: authorContextReductionPct,
           },
-          textPlusSchemaReductionPct: textIoOnlyReductionPct,
-          note: 'External cross-family reviewer inspects the 11 rendered PNG files out-of-band (file-first), not inside the authoring context.',
+          externalReviewerOutOfBandCost: {
+            renderedSlidePngs: externalReviewerImages,
+            estimatedImageTokens: externalReviewerEstImageTokens,
+          },
         }),
       )
 

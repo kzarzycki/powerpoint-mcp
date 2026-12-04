@@ -517,16 +517,27 @@ interface PlanExecutionOutcome {
   failed: Record<string, unknown> | null
   unattempted: Array<{ batchIndex: number; publicOpIndex: number; op: string }>
   partiallyCompletedPublicOpIndices: number[]
+  errorCode?: string
+  safeToRetry?: boolean
+  requiresFreshRead?: boolean
 }
 
 function isOoxmlOp(op: BatchOp): op is Extract<BatchOp, { op: 'setNotes' | 'insertChart' }> {
   return op.op === 'setNotes' || op.op === 'insertChart'
 }
 
+const LIVE_SLIDE_IDS_SNAPSHOT_CODE = `
+const slides = context.presentation.slides;
+slides.load('items');
+await context.sync();
+return slides.items.map((s) => String(s.id));
+`
+
 /**
  * Execute a validated plan of Office.js batch ops + OOXML ops (`setNotes`, `insertChart`)
- * with stable `$created:N` ref tracking, CAS revision threading, partial-failure reporting,
- * and exact `publicOpIndex` <-> `batchIndex` mapping (P1-03, P1-04, P1-05, P2-16).
+ * with stable 1-based numeric slide-ID snapshot across all segments, `$created:N` ref tracking,
+ * replacement-ID aliasing after OOXML reimport, CAS revision threading, structured outcome-unknown
+ * safety metadata, and exact `publicOpIndex` <-> `batchIndex` mapping.
  */
 async function executeValidatedPlan(params: {
   bridge: BridgeClient
@@ -537,41 +548,97 @@ async function executeValidatedPlan(params: {
 }): Promise<PlanExecutionOutcome> {
   const { bridge, ops, opIndexMap } = params
   const refIdToSlideId = new Map<string, string>()
+  const slideIdAliases = new Map<string, string>()
   let lastCreatedSlideId: string | null = null
   let activePresentationId = params.presentationId
   let currentExpectedRev = params.expectedRevision
   let latestRevision = params.expectedRevision ?? 0
+  let outcomeErrorCode: string | undefined
+  let outcomeSafeToRetry: boolean | undefined
+  let outcomeRequiresFreshRead: boolean | undefined
 
   const completed: Array<Record<string, unknown>> = []
   let failed: Record<string, unknown> | null = null
   const unattempted: Array<{ batchIndex: number; publicOpIndex: number; op: string }> = []
 
+  const followAlias = (id: string): string => {
+    let cur = id
+    const seen = new Set<string>()
+    while (slideIdAliases.has(cur) && !seen.has(cur)) {
+      seen.add(cur)
+      cur = slideIdAliases.get(cur)!
+    }
+    return cur
+  }
+
+  // P1-A: Capture ONE initial 1-based slide-ID snapshot before executing any segment whenever
+  // the plan uses numeric `slide` references, so deletions, reorders, and OOXML reimports in
+  // earlier segments never shift what later numeric `slide` references target.
+  let initialSlideIds: string[] | null = null
+  const hasNumericSlideRef = ops.some((op) => 'slide' in op && typeof op.slide === 'number')
+  if (hasNumericSlideRef) {
+    const snapRes = await bridge.sendCommand(
+      'executeCode',
+      { code: LIVE_SLIDE_IDS_SNAPSHOT_CODE },
+      activePresentationId,
+    )
+    activePresentationId = snapRes.presentationId
+    latestRevision = snapRes.revision
+    initialSlideIds = Array.isArray(snapRes.data) ? snapRes.data.map((id) => String(id)) : []
+  }
+
   const resolveOpSlideRef = <T extends Record<string, unknown>>(opObj: T): T => {
     const out: Record<string, unknown> = { ...opObj }
     if (typeof out.slideId === 'string') {
       if (out.slideId === '$lastCreated' && lastCreatedSlideId) {
-        out.slideId = lastCreatedSlideId
+        out.slideId = followAlias(lastCreatedSlideId)
       } else if (refIdToSlideId.has(out.slideId)) {
-        out.slideId = refIdToSlideId.get(out.slideId)!
+        out.slideId = followAlias(refIdToSlideId.get(out.slideId)!)
+      } else {
+        out.slideId = followAlias(out.slideId)
       }
+    } else if (typeof out.slide === 'number' && initialSlideIds !== null) {
+      const targetId = initialSlideIds[out.slide - 1]
+      if (!targetId) {
+        throw new Error(
+          `SLIDE_NOT_FOUND: Slide ${out.slide} is out of range (presentation had ${initialSlideIds.length} slides at operation start)`,
+        )
+      }
+      out.slideId = followAlias(targetId)
+      delete out.slide
     }
     if (typeof out.insertAfterSlideId === 'string') {
       if (out.insertAfterSlideId === '$lastCreated' && lastCreatedSlideId) {
-        out.insertAfterSlideId = lastCreatedSlideId
+        out.insertAfterSlideId = followAlias(lastCreatedSlideId)
       } else if (refIdToSlideId.has(out.insertAfterSlideId)) {
-        out.insertAfterSlideId = refIdToSlideId.get(out.insertAfterSlideId)!
+        out.insertAfterSlideId = followAlias(refIdToSlideId.get(out.insertAfterSlideId)!)
+      } else {
+        out.insertAfterSlideId = followAlias(out.insertAfterSlideId)
       }
     }
     return out as T
   }
 
-  const markRemainingUnattempted = (fromIdx: number) => {
-    for (let u = fromIdx; u < ops.length; u++) {
+  const markRangeUnattempted = (fromIdx: number, toExclusive: number) => {
+    for (let u = fromIdx; u < toExclusive; u++) {
       unattempted.push({
         batchIndex: u,
         publicOpIndex: opIndexMap[u] ?? u,
         op: ops[u]!.op,
       })
+    }
+  }
+
+  const markRemainingUnattempted = (fromIdx: number) => {
+    markRangeUnattempted(fromIdx, ops.length)
+  }
+
+  const refreshAuthoritativeRevision = async () => {
+    if (!activePresentationId) return
+    try {
+      latestRevision = await bridge.getRevision(activePresentationId)
+    } catch {
+      // Keep last known revision if bridge is unreachable
     }
   }
 
@@ -594,9 +661,9 @@ async function executeValidatedPlan(params: {
         }
       }
 
-      const resolved = resolveOpSlideRef(current)
       const origRefToken = typeof current.slideId === 'string' ? current.slideId : null
       try {
+        const resolved = resolveOpSlideRef(current)
         const ooxmlRes = await applyOoxmlOpOnLiveSlide(
           bridge,
           activePresentationId,
@@ -609,7 +676,10 @@ async function executeValidatedPlan(params: {
         )
         latestRevision = ooxmlRes.revision
         currentExpectedRev = ooxmlRes.revision
-        // Update ref mappings if the slide's ID changed after atomic reimport
+        // Update replacement-ID alias & symbolic ref mappings when reimport assigns a new slide ID
+        if (ooxmlRes.newSlideId && ooxmlRes.slideId && ooxmlRes.newSlideId !== ooxmlRes.slideId) {
+          slideIdAliases.set(ooxmlRes.slideId, ooxmlRes.newSlideId)
+        }
         if (origRefToken && (origRefToken === '$lastCreated' || origRefToken.startsWith('$created:'))) {
           refIdToSlideId.set(origRefToken, ooxmlRes.newSlideId)
           if (lastCreatedSlideId === ooxmlRes.slideId) lastCreatedSlideId = ooxmlRes.newSlideId
@@ -626,11 +696,24 @@ async function executeValidatedPlan(params: {
         })
         cursor++
       } catch (err) {
+        // P1-G: Preserve structured retry-safety metadata and fetch authoritative revision
+        const classified = classifyError(err)
+        await refreshAuthoritativeRevision()
+        const safeToRetry =
+          typeof classified.details?.safeToRetry === 'boolean' ? classified.details.safeToRetry : undefined
+        const requiresFreshRead =
+          typeof classified.details?.requiresFreshRead === 'boolean' ? classified.details.requiresFreshRead : undefined
+        outcomeErrorCode = classified.code
+        outcomeSafeToRetry = safeToRetry
+        outcomeRequiresFreshRead = requiresFreshRead
         failed = {
           batchIndex: cursor,
           publicOpIndex: opIndexMap[cursor] ?? cursor,
           op: current.op,
-          message: err instanceof Error ? err.message : String(err),
+          code: classified.code,
+          message: classified.message,
+          ...(safeToRetry !== undefined ? { safeToRetry } : {}),
+          ...(requiresFreshRead !== undefined ? { requiresFreshRead } : {}),
         }
         markRemainingUnattempted(cursor + 1)
         break
@@ -654,12 +737,19 @@ async function executeValidatedPlan(params: {
         const prepared = await prepareAddinBatchOp(resolveOpSlideRef(segOps[s]!))
         preparedSeg.push(prepared)
       } catch (prepErr) {
+        // P2-C: The entire segment was undispatched, so account for ops BOTH before and after globalIdx!
+        const classified = classifyError(prepErr)
+        outcomeErrorCode = classified.code
+        outcomeSafeToRetry = true
         failed = {
           batchIndex: globalIdx,
           publicOpIndex: opIndexMap[globalIdx] ?? globalIdx,
           op: segOps[s]!.op,
-          message: prepErr instanceof Error ? prepErr.message : String(prepErr),
+          code: classified.code,
+          message: classified.message,
+          safeToRetry: true,
         }
+        markRangeUnattempted(segStart, globalIdx)
         markRemainingUnattempted(globalIdx + 1)
         prepFailed = true
         break
@@ -667,13 +757,39 @@ async function executeValidatedPlan(params: {
     }
     if (prepFailed) break
 
-    const tx = await bridge.executeTransaction({
-      action: 'executeBatch',
-      params: { ops: preparedSeg },
-      ...(activePresentationId ? { presentationId: activePresentationId } : {}),
-      ...(currentExpectedRev !== undefined ? { expectedRevision: currentExpectedRev } : {}),
-      mutating: true,
-    })
+    let tx: Awaited<ReturnType<BridgeClient['executeTransaction']>>
+    try {
+      tx = await bridge.executeTransaction({
+        action: 'executeBatch',
+        params: { ops: preparedSeg },
+        ...(activePresentationId ? { presentationId: activePresentationId } : {}),
+        ...(currentExpectedRev !== undefined ? { expectedRevision: currentExpectedRev } : {}),
+        mutating: true,
+      })
+    } catch (txErr) {
+      // If nothing has completed yet, rethrow so caller receives a structured tool error directly.
+      // If earlier segments already completed, preserve completed ops + structured safety info + authoritative revision!
+      if (completed.length === 0) throw txErr
+      const classified = classifyError(txErr)
+      await refreshAuthoritativeRevision()
+      const safeToRetry = typeof classified.details?.safeToRetry === 'boolean' ? classified.details.safeToRetry : false
+      const requiresFreshRead =
+        typeof classified.details?.requiresFreshRead === 'boolean' ? classified.details.requiresFreshRead : true
+      outcomeErrorCode = classified.code
+      outcomeSafeToRetry = safeToRetry
+      outcomeRequiresFreshRead = requiresFreshRead
+      failed = {
+        batchIndex: segStart,
+        publicOpIndex: opIndexMap[segStart] ?? segStart,
+        op: segOps[0]!.op,
+        code: classified.code,
+        message: classified.message,
+        safeToRetry,
+        requiresFreshRead,
+      }
+      markRemainingUnattempted(segStart + 1)
+      break
+    }
     activePresentationId = tx.presentationId
     latestRevision = tx.revision
     currentExpectedRev = tx.revision
@@ -733,6 +849,9 @@ async function executeValidatedPlan(params: {
     failed,
     unattempted,
     partiallyCompletedPublicOpIndices,
+    ...(outcomeErrorCode ? { errorCode: outcomeErrorCode } : {}),
+    ...(outcomeSafeToRetry !== undefined ? { safeToRetry: outcomeSafeToRetry } : {}),
+    ...(outcomeRequiresFreshRead !== undefined ? { requiresFreshRead: outcomeRequiresFreshRead } : {}),
   }
 }
 
@@ -898,9 +1017,16 @@ export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptio
         }
 
         if (view === 'layouts') {
+          const placeholdersResolved = deck.placeholdersResolved !== false
           return jsonOk({
             source: deck.source,
             revision: deck.revision,
+            placeholdersResolved,
+            ...(!placeholdersResolved
+              ? {
+                  note: 'Office.js fallback does not expose layout placeholder catalogs; live OOXML export or offline .pptx read is required for placeholder geometry.',
+                }
+              : {}),
             layouts: deck.layouts,
           })
         }
@@ -920,13 +1046,21 @@ export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptio
         const selectedSlides = deck.slides.filter((s) => selectedSet.has(s.slide))
 
         if (view === 'notes') {
+          const anyUnresolved = selectedSlides.some((s) => s.notesResolved === false)
           return jsonOk({
             source: deck.source,
             revision: deck.revision,
+            notesResolved: !anyUnresolved,
+            ...(anyUnresolved
+              ? {
+                  note: 'Office.js fallback cannot read speaker notes; live OOXML export or offline .pptx read is required.',
+                }
+              : {}),
             notes: selectedSlides.map((s) => ({
               slide: s.slide,
               id: s.id,
-              notes: s.notes ?? '',
+              notesResolved: s.notesResolved !== false,
+              notes: s.notesResolved === false ? null : (s.notes ?? ''),
             })),
           })
         }
@@ -1067,11 +1201,24 @@ export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptio
 
         const expectedRevNum = parseExpectedLiveRevision(expectedRevision)
         const hasComposeOp = ops.some((raw) => raw.op === 'compose')
+        const hasComposeOnExistingSlide = ops.some((raw) => raw.op === 'compose' && typeof raw.slide === 'number')
 
-        // P1-02: Resolve actual target presentation canvas dimensions BEFORE compiling compose ops
+        // P1-02 & P1-E: Resolve actual target presentation canvas dimensions (and existing slide
+        // shapes when composing onto an existing slide) BEFORE compiling compose ops.
         let targetPresentationId = target?.presentationId
         let liveCanvas: { slideWidth: number; slideHeight: number } | null = null
-        if (hasComposeOp) {
+        let existingDeckForCompose: Awaited<ReturnType<typeof readLiveDeckModel>>['deck'] | null = null
+        if (hasComposeOnExistingSlide) {
+          const liveRead = await readLiveDeckModel(options.bridge, targetPresentationId)
+          targetPresentationId = liveRead.presentationId
+          existingDeckForCompose = liveRead.deck
+          if (liveRead.deck.canvasDimensionsResolved !== false) {
+            liveCanvas = { slideWidth: liveRead.deck.slideWidth, slideHeight: liveRead.deck.slideHeight }
+          } else {
+            const dims = await queryLiveCanvasDimensions(options.bridge, targetPresentationId)
+            liveCanvas = { slideWidth: dims.slideWidth, slideHeight: dims.slideHeight }
+          }
+        } else if (hasComposeOp) {
           const dims = await queryLiveCanvasDimensions(options.bridge, targetPresentationId)
           targetPresentationId = dims.presentationId
           liveCanvas = { slideWidth: dims.slideWidth, slideHeight: dims.slideHeight }
@@ -1095,12 +1242,28 @@ export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptio
           }
           if (opName === 'compose') {
             const { op: _ignored, ...composeArgs } = raw
-            // Enforce actual target canvas dimensions rather than caller-assumed defaults (P1-02)
+            let existingShapes:
+              | Array<{ name: string; left: number; top: number; width: number; height: number }>
+              | undefined
+            if (typeof composeArgs.slide === 'number' && existingDeckForCompose) {
+              const targetSlide = existingDeckForCompose.slides.find((s) => s.slide === composeArgs.slide)
+              if (targetSlide) {
+                existingShapes = targetSlide.shapes.map((sh) => ({
+                  name: sh.name,
+                  left: sh.bounds.left,
+                  top: sh.bounds.top,
+                  width: sh.bounds.width,
+                  height: sh.bounds.height,
+                }))
+              }
+            }
+            // Enforce actual target canvas dimensions and existing-shape non-overlap (P1-02, P1-E)
             const composed = composeSlide({
               ...(composeArgs as ComposeSlideInput),
               slideWidth: liveCanvas!.slideWidth,
               slideHeight: liveCanvas!.slideHeight,
               slideRefId: `$created:compose-${i}`,
+              ...(existingShapes && existingShapes.length > 0 ? { existingShapes } : {}),
             })
             for (const cOp of composed.ops) {
               expandedOps.push(cOp)
@@ -1166,6 +1329,9 @@ export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptio
           completed: outcome.completed,
           failed: outcome.failed,
           unattempted: outcome.unattempted,
+          ...(outcome.errorCode ? { errorCode: outcome.errorCode } : {}),
+          ...(outcome.safeToRetry !== undefined ? { safeToRetry: outcome.safeToRetry } : {}),
+          ...(outcome.requiresFreshRead !== undefined ? { requiresFreshRead: outcome.requiresFreshRead } : {}),
           ...(outcome.partiallyCompletedPublicOpIndices.length > 0
             ? { partiallyCompletedPublicOpIndices: outcome.partiallyCompletedPublicOpIndices }
             : {}),
@@ -1281,6 +1447,9 @@ export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptio
           completed: outcome.completed,
           failed: outcome.failed,
           unattempted: outcome.unattempted,
+          ...(outcome.errorCode ? { errorCode: outcome.errorCode } : {}),
+          ...(outcome.safeToRetry !== undefined ? { safeToRetry: outcome.safeToRetry } : {}),
+          ...(outcome.requiresFreshRead !== undefined ? { requiresFreshRead: outcome.requiresFreshRead } : {}),
         })
       } catch (err) {
         const e = classifyError(err)
@@ -1461,12 +1630,14 @@ export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptio
             const reviewedSlides =
               selectedNumbers ?? Array.from({ length: loaded.deck.slides.length }, (_, idx) => idx + 1)
 
-            // P1-09 & P1-10: Issue bundle via shared authoritative store binding author, slides, rubric
+            // P1-09, P1-10, P1-B: Issue bundle via shared authoritative store binding author, slides, rubric & pass threshold
             const issued = await options.bridge.issueReviewBundle(loaded.deckKey, loaded.deck.revision, {
               authorModelFamily: author,
               reviewedSlides,
               totalSlides: loaded.deck.slides.length,
               rubricIds: DEFAULT_VISUAL_RUBRIC.map((r) => r.id),
+              passThreshold: resolvedProfile.visualPassThreshold,
+              profileName: resolvedProfile.name,
             })
 
             visualReviewBundle = {
@@ -1478,7 +1649,8 @@ export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptio
               coverage: issued.wholeDeck ? 'whole-deck' : 'partial-slides',
               reviewedSlides: issued.reviewedSlides,
               totalSlides: issued.totalSlides,
-              passThreshold: resolvedProfile.visualPassThreshold,
+              passThreshold: issued.passThreshold,
+              ...(issued.profileName ? { profileName: issued.profileName } : {}),
               rubric: DEFAULT_VISUAL_RUBRIC,
               verdictSchema: VISUAL_VERDICT_JSON_SCHEMA,
               images: images.map(({ base64: _b64, ...meta }) => meta),

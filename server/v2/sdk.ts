@@ -696,6 +696,7 @@ export async function compileDeckSdkScript(script: string, options: CompileSdkOp
   const slideWidth = options.slideWidth ?? 960
   const slideHeight = options.slideHeight ?? 540
 
+  const compileStartedAt = Date.now()
   const workerOutcome = await new Promise<{ opsJson: string; resultJson: string | null }>((resolvePromise, reject) => {
     const worker = new Worker(SDK_WORKER_BOOTSTRAP, {
       eval: true,
@@ -754,13 +755,20 @@ export async function compileDeckSdkScript(script: string, options: CompileSdkOp
     })
   })
 
-  // Host receives ONLY plain JSON strings, then validates strictly against BatchPlanSchema
+  // Host receives ONLY strictly size-capped plain JSON strings (no script getters/proxies),
+  // validates against BatchPlanSchema, and enforces the overall wall-clock budget.
+  if (Buffer.byteLength(workerOutcome.opsJson, 'utf8') > MAX_SERIALIZED_PLAN_BYTES) {
+    throw new Error(`PLAN_TOO_LARGE: Serialized batch plan exceeds ${MAX_SERIALIZED_PLAN_BYTES} bytes`)
+  }
   if (workerOutcome.resultJson !== null && Buffer.byteLength(workerOutcome.resultJson, 'utf8') > maxResultBytes) {
     throw new Error(`RESULT_TOO_LARGE: Script return value exceeds ${maxResultBytes} bytes`)
   }
   const parsedOpsRaw = JSON.parse(workerOutcome.opsJson) as unknown
   const validatedOps = BatchPlanSchema.parse(parsedOpsRaw)
   const serializedResult = workerOutcome.resultJson !== null ? (JSON.parse(workerOutcome.resultJson) as unknown) : null
+  if (Date.now() - compileStartedAt > timeoutMs + 500) {
+    throw new Error(`SCRIPT_TIMEOUT: Total script compilation and validation exceeded ${timeoutMs}ms budget`)
+  }
 
   return {
     ops: validatedOps,

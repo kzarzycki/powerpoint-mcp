@@ -343,7 +343,14 @@ function executeBatch(ops, requestId) {
             !Office?.context?.document ||
             typeof Office.context.document.setSelectedDataAsync !== 'function'
           ) {
-            throw new Error('Office Common API setSelectedDataAsync(CoercionType.Image) is not supported on this host')
+            throw new Error(
+              'UNSUPPORTED_HOST: Office Common API setSelectedDataAsync(CoercionType.Image) is not supported on this host',
+            )
+          }
+          if (typeof Office.context.document.goToByIdAsync !== 'function') {
+            throw new Error(
+              'UNSUPPORTED_HOST: Office.context.document.goToByIdAsync is required to guarantee image insertion targets the requested slide',
+            )
           }
           const imgOpts = { coercionType: Office.CoercionType.Image }
           if (op.left !== undefined) imgOpts.imageLeft = op.left
@@ -351,23 +358,20 @@ function executeBatch(ops, requestId) {
           if (op.width !== undefined) imgOpts.imageWidth = op.width
           if (op.height !== undefined) imgOpts.imageHeight = op.height
           await new Promise((resolveImg, rejectImg) => {
-            const doInsert = () => {
+            Office.context.document.goToByIdAsync(imgTarget.index + 1, Office.GoToType.Index, (navRes) => {
+              if (navRes.status !== Office.AsyncResultStatus.Succeeded) {
+                rejectImg(
+                  new Error(
+                    `TARGET_SLIDE_NAVIGATION_FAILED: Could not activate target slide ${imgTarget.index + 1} (${imgTarget.slide.id}): ${navRes.error?.message || 'unknown error'}`,
+                  ),
+                )
+                return
+              }
               Office.context.document.setSelectedDataAsync(op.base64Data, imgOpts, (res) => {
                 if (res.status === Office.AsyncResultStatus.Succeeded) resolveImg()
                 else rejectImg(new Error(res.error?.message || 'setSelectedDataAsync failed'))
               })
-            }
-            if (typeof Office.context.document.goToByIdAsync === 'function') {
-              Office.context.document.goToByIdAsync(imgTarget.index + 1, Office.GoToType.Index, (navRes) => {
-                if (navRes.status !== Office.AsyncResultStatus.Succeeded) {
-                  rejectImg(new Error(`Navigation failed: ${navRes.error?.message || 'unknown error'}`))
-                  return
-                }
-                doInsert()
-              })
-            } else {
-              doInsert()
-            }
+            })
           })
           opResult.slideId = imgTarget.slide.id
           opResult.inserted = true

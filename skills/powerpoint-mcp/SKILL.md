@@ -5,19 +5,19 @@ description: Edit, inspect, render, and quality-gate live PowerPoint decks or lo
 
 # PowerPoint MCP v2
 
-Seven tools, 1-based slide numbers, and pure JSON responses. `deck_read`, `deck_edit`, `deck_exec`, `deck_render`, and `deck_check` accept `target: { presentationId }` for a live deck or `target: { filePath }` for a local `.pptx` file.
+Seven tools, 1-based slide numbers, and pure JSON responses. Target support is explicit per tool below (`live` = `{ presentationId }` via the PowerPoint add-in; `file` = `{ filePath }` for a local `.pptx`).
 
 ## Tools
 
-| Tool | Use when |
-|---|---|
-| `deck_status` | Verify bridge health (5 layers: server, daemon, add-in, PowerPoint, deck) and list open presentations. |
-| `deck_read` | Read `summary`, `slide`, `layouts`, `theme`, `notes`, `search` (substring or `regex: true`), `sdk` (`.d.ts` slices), or `xml` (`partPath`). |
-| `deck_edit` | Batch live edits (`compose`, `addSlide`, `duplicateSlide`, `deleteSlide`, `reorderSlide`, `addTextBox`, `addShape`, `addTable`, `setText`, `setStyle`, `setGeometry`, `deleteShapes`, `setBackground`, `setNotes`, `insertChart`, `insertImage`, `insertIcon`) with `expectedRevision` CAS and automatic Tier-1 lint. |
-| `deck_exec` | Compile a JS script against the `deck` SDK in a bounded worker (`deck_read(view: "sdk")`) and execute in minimal round-trips. |
-| `deck_render` | Render slides to cached PNGs (live `getImageAsBase64` or offline LibreOffice) with optional `annotate: true` shape-ID overlays. |
-| `deck_check` | Run Tier-1 deterministic lint, generate a cross-family visual review bundle (default on Tier-1 pass), and record `mode: "submitVerdict"` against the shared daemon store. |
-| `deck_assets` | `searchIcons`, `inspectImage`, `loadBrand`, `validateBrand`, `extractBrand`, or offline `patchDeck` (`hideSlide`, `unhideSlide`, `setThemeColors`, `setThemeFonts`). |
+| Tool | Targets | Use when |
+|---|---|---|
+| `deck_status` | bridge / daemon | Verify bridge health (5 layers: server, daemon, add-in, PowerPoint, deck) and list open presentations. |
+| `deck_read` | `live`, `file` | Read `summary`, `slide`, `layouts`, `theme`, `notes`, `search` (substring or `regex: true`), `sdk` (`.d.ts` slices), or `xml` (`partPath`). |
+| `deck_edit` | `live` | Batch live edits (`compose`, `addSlide`, `duplicateSlide`, `deleteSlide`, `reorderSlide`, `addTextBox`, `addShape`, `addTable`, `setText`, `setStyle`, `setGeometry`, `deleteShapes`, `setBackground`, `setNotes`, `insertChart`, `insertImage`, `insertIcon`) with `expectedRevision` CAS and automatic Tier-1 lint. |
+| `deck_exec` | `live` | Compile a JS script against the `deck` SDK in a bounded worker (`deck_read(view: "sdk")`) and execute in minimal round-trips. |
+| `deck_render` | `live`, `file` | Render slides to cached PNGs (live `getImageAsBase64` or offline LibreOffice) with optional `annotate: true` shape-ID overlays. |
+| `deck_check` | `live`, `file` | Run Tier-1 deterministic lint, generate a cross-family visual review bundle (default on Tier-1 pass), and record `mode: "submitVerdict"` against the shared daemon store. |
+| `deck_assets` | `file` / local | `searchIcons`, `inspectImage`, `loadBrand`, `validateBrand`, `extractBrand`, or offline `patchDeck` (`hideSlide`, `unhideSlide`, `setThemeColors`, `setThemeFonts`). |
 
 ## Workflow
 

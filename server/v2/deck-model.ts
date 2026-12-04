@@ -175,6 +175,7 @@ export const SlideModelSchema = z.object({
   background: ResolvedFillSchema,
   shapes: z.array(ShapeModelSchema),
   notes: z.string().optional(),
+  notesResolved: z.boolean().optional(),
   contentHash: z.string().optional(),
 })
 export type SlideModel = z.infer<typeof SlideModelSchema>
@@ -185,9 +186,11 @@ export const DeckModelSchema = z.object({
   revision: z.string(),
   slideWidth: z.number().positive(),
   slideHeight: z.number().positive(),
+  canvasDimensionsResolved: z.boolean().optional(),
   themes: z.array(ResolvedThemeSchema),
   theme: ResolvedThemeSchema,
   themeResolved: z.boolean().optional(),
+  placeholdersResolved: z.boolean().optional(),
   layouts: z.array(LayoutModelSchema),
   slides: z.array(SlideModelSchema),
 })

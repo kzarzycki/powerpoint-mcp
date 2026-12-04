@@ -429,4 +429,56 @@ describe('add-in getCapabilities & executeBatch', () => {
     expect(slideList[2]!.bgColor).toBe('#000000')
     expect(slideList[3]!.bgColor).toBe('#4472C4')
   })
+
+  it('insertImage fails closed with UNSUPPORTED_HOST when goToByIdAsync is unavailable (P1-F)', async () => {
+    const h = harness()
+    h.runTimer()
+    const sock = h.sockets[0]!
+    ;(h.context.WebSocket as unknown as { OPEN: number }).OPEN = 1
+    ;(sock as unknown as { readyState: number }).readyState = 1
+
+    const insertedCalls: unknown[] = []
+    h.context.Office = {
+      CoercionType: { Image: 'image' },
+      GoToType: { Index: 'index' },
+      AsyncResultStatus: { Succeeded: 'succeeded', Failed: 'failed' },
+      context: {
+        document: {
+          setSelectedDataAsync: (...args: unknown[]) => {
+            insertedCalls.push(args)
+          },
+          // Intentionally omit goToByIdAsync
+        },
+      },
+    }
+    const slideList = [{ id: 's-1', shapes: { items: [], load: () => undefined } }]
+    h.context.PowerPoint = {
+      run: async (fn: (ctx: unknown) => Promise<unknown>) =>
+        fn({
+          presentation: {
+            slides: { items: slideList, load: () => undefined },
+          },
+          sync: async () => undefined,
+        }),
+    }
+
+    sock.open()
+    sock.onmessage?.({
+      data: JSON.stringify({
+        type: 'command',
+        id: 'batch-img-no-nav',
+        action: 'executeBatch',
+        params: {
+          ops: [{ op: 'insertImage', slide: 1, base64Data: 'AAAA', left: 10, top: 10, width: 50, height: 50 }],
+        },
+      }),
+    })
+
+    await new Promise((r) => setTimeout(r, 20))
+    const reply = JSON.parse(sock.sent.at(-1)!)
+    expect(reply.type).toBe('response')
+    expect(reply.data.failed).not.toBeNull()
+    expect(String(reply.data.failed.message)).toContain('UNSUPPORTED_HOST')
+    expect(insertedCalls).toHaveLength(0)
+  })
 })

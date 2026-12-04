@@ -62245,6 +62245,7 @@ var SlideModelSchema = external_exports.object({
   background: ResolvedFillSchema,
   shapes: external_exports.array(ShapeModelSchema),
   notes: external_exports.string().optional(),
+  notesResolved: external_exports.boolean().optional(),
   contentHash: external_exports.string().optional()
 });
 var DeckModelSchema = external_exports.object({
@@ -62253,9 +62254,11 @@ var DeckModelSchema = external_exports.object({
   revision: external_exports.string(),
   slideWidth: external_exports.number().positive(),
   slideHeight: external_exports.number().positive(),
+  canvasDimensionsResolved: external_exports.boolean().optional(),
   themes: external_exports.array(ResolvedThemeSchema),
   theme: ResolvedThemeSchema,
   themeResolved: external_exports.boolean().optional(),
+  placeholdersResolved: external_exports.boolean().optional(),
   layouts: external_exports.array(LayoutModelSchema),
   slides: external_exports.array(SlideModelSchema)
 });
@@ -62742,8 +62745,20 @@ function lintDeckModel(deck, profileInput, options) {
     if (slide.background.kind === "solid" && slide.background.color.status === "resolved") {
       checkPaletteColor(slide.background.color.hex, null, `Slide ${slide.slide} background`);
     }
+    const canvasKnown = deck.canvasDimensionsResolved !== false;
+    if (!canvasKnown) {
+      findings.push({
+        ruleId: "bounds",
+        severity: "info",
+        confidence: "unevaluated",
+        slide: slide.slide,
+        shapeIds: [],
+        message: `Slide canvas dimensions (${deck.slideWidth}x${deck.slideHeight}pt) could not be resolved from the live host; bounds and margin findings are downgraded to suspected.`
+      });
+    }
     for (const sh of slide.shapes) {
       const geomKnown = sh.boundsResolved !== false;
+      const rotKnown = sh.rotationResolved !== false;
       const b = effectiveBounds(sh);
       const hasGeom = geomKnown && (b.width > 0 || b.height > 0);
       const coveredCanvasArea = geomKnown ? intersectionArea(b, slideCanvas) : 0;
@@ -62756,10 +62771,12 @@ function lintDeckModel(deck, profileInput, options) {
         if (b.left + b.width > deck.slideWidth + 1) edges.push(`right=${Math.round(b.left + b.width)}pt`);
         if (b.top + b.height > deck.slideHeight + 1) edges.push(`bottom=${Math.round(b.top + b.height)}pt`);
         if (edges.length > 0) {
+          const onlyTopLeft = edges.every((e) => e.startsWith("left=") || e.startsWith("top="));
+          const boundsConf = rotKnown && (canvasKnown || onlyTopLeft) ? "confirmed" : "suspected";
           findings.push({
             ruleId: "bounds",
             severity: boundsSev,
-            confidence: "confirmed",
+            confidence: boundsConf,
             slide: slide.slide,
             shapeIds: [sh.id],
             message: `Shape "${sh.name}" extends outside slide bounds (${edges.join(", ")})`,
@@ -62774,7 +62791,7 @@ function lintDeckModel(deck, profileInput, options) {
       const isSemiOpaqueSolidCover = Boolean(solidFill && solidFill.alpha >= 0.5 && solidFill.alpha < 0.999);
       const isPotentialCover = hasGeom && coveredRatio >= profile.backgroundCoverRatio && (isOpaqueSolidCover || isSemiOpaqueSolidCover || sh.fill.kind === "picture" || sh.fill.kind === "gradient");
       if (bgCoverSev && isPotentialCover && !isBlankLayout(slide)) {
-        const confirmed = isOpaqueSolidCover && Math.abs(sh.rotationDeg % 90) < 0.5;
+        const confirmed = canvasKnown && rotKnown && isOpaqueSolidCover && Math.abs(sh.rotationDeg % 90) < 0.5;
         findings.push({
           ruleId: "background_cover",
           severity: bgCoverSev,
@@ -62799,7 +62816,7 @@ function lintDeckModel(deck, profileInput, options) {
           findings.push({
             ruleId: "margin",
             severity: marginSev,
-            confidence: "confirmed",
+            confidence: canvasKnown && rotKnown ? "confirmed" : "suspected",
             slide: slide.slide,
             shapeIds: [sh.id],
             message: `Content shape "${sh.name}" is ${Math.round(minEdge)}pt from slide edge (min ${profile.minMarginPt}pt)`,
@@ -63109,13 +63126,14 @@ function lintDeckModel(deck, profileInput, options) {
             continue;
           }
           const rotated = Math.abs(a.rotationDeg) > 1 || Math.abs(b.rotationDeg) > 1;
+          const rotationUncertain = a.rotationResolved === false || b.rotationResolved === false;
           findings.push({
             ruleId: "overlap",
             severity: overlapSev,
-            confidence: rotated ? "suspected" : "confirmed",
+            confidence: rotated || rotationUncertain ? "suspected" : "confirmed",
             slide: slide.slide,
             shapeIds: [a.id, b.id],
-            message: `"${a.name}" and "${b.name}" overlap (${Math.round(ov)} sq pt)${rotated ? " [rotated AABB]" : ""}`,
+            message: `"${a.name}" and "${b.name}" overlap (${Math.round(ov)} sq pt)${rotated ? " [rotated AABB]" : rotationUncertain ? " [rotation unresolved]" : ""}`,
             measured: Math.round(ov)
           });
         }
@@ -63141,10 +63159,11 @@ function lintDeckModel(deck, profileInput, options) {
           const drift = dLeft >= profile.alignmentMinDriftPt && dLeft <= profile.alignmentMaxDriftPt ? { axis: "left", value: dLeft } : dTop >= profile.alignmentMinDriftPt && dTop <= profile.alignmentMaxDriftPt ? { axis: "top", value: dTop } : null;
           if (drift) {
             reportedPairs.add(pairKey);
+            const rotationUncertain = a.rotationResolved === false || b.rotationResolved === false;
             findings.push({
               ruleId: "alignment",
               severity: alignSev,
-              confidence: "confirmed",
+              confidence: rotationUncertain ? "suspected" : "confirmed",
               slide: slide.slide,
               shapeIds: [a.id, b.id],
               message: `"${a.name}" and "${b.name}" are near-aligned on ${drift.axis} (off by ${Math.round(drift.value * 10) / 10}pt)`,
@@ -63221,7 +63240,7 @@ var DEFAULT_VISUAL_RUBRIC = [
 var ModelFamilySchema = external_exports.enum(["claude", "gemini", "openai", "other"]);
 var VisualVerdictInputSchema = external_exports.object({
   deckRevision: external_exports.string().min(1),
-  bundleId: external_exports.string().min(1).optional(),
+  bundleId: external_exports.string().min(1),
   authorModelFamily: ModelFamilySchema,
   reviewerModelFamily: ModelFamilySchema,
   allowSameFamilyWaiver: external_exports.boolean().default(false),
@@ -63287,6 +63306,8 @@ var VerdictStore = class {
       totalSlides,
       wholeDeck: isWholeDeckCoverage(reviewedSlides, totalSlides),
       rubricIds,
+      passThreshold: opts.passThreshold ?? 0.85,
+      ...opts.profileName ? { profileName: opts.profileName } : {},
       issuedAt: (/* @__PURE__ */ new Date()).toISOString()
     };
     this.bundles.set(bundle.bundleId, bundle);
@@ -63304,21 +63325,18 @@ var VerdictStore = class {
         `STALE_TIER1_REPORT: Tier-1 report is for revision "${tier1Report.revision}", but current deck revision is "${currentRevision}".`
       );
     }
-    let issuedBundle;
-    if (parsed.bundleId !== void 0) {
-      const issued = this.bundles.get(parsed.bundleId);
-      if (!issued || issued.deckKey !== deckKey || issued.deckRevision !== currentRevision) {
-        throw new Error(
-          `INVALID_REVIEW_BUNDLE: bundleId "${parsed.bundleId}" does not match an active review bundle for revision "${currentRevision}".`
-        );
-      }
-      if (issued.authorModelFamily !== "other" && parsed.authorModelFamily !== issued.authorModelFamily) {
-        throw new Error(
-          `AUTHOR_FAMILY_MISMATCH: Submitted authorModelFamily "${parsed.authorModelFamily}" does not match issued bundle authorModelFamily "${issued.authorModelFamily}".`
-        );
-      }
-      issuedBundle = issued;
+    const issuedBundle = this.bundles.get(parsed.bundleId);
+    if (!issuedBundle || issuedBundle.deckKey !== deckKey || issuedBundle.deckRevision !== currentRevision) {
+      throw new Error(
+        `INVALID_REVIEW_BUNDLE: bundleId "${parsed.bundleId}" does not match an active review bundle for revision "${currentRevision}".`
+      );
     }
+    if (parsed.authorModelFamily !== issuedBundle.authorModelFamily) {
+      throw new Error(
+        `AUTHOR_FAMILY_MISMATCH: Submitted authorModelFamily "${parsed.authorModelFamily}" does not match issued bundle authorModelFamily "${issuedBundle.authorModelFamily}".`
+      );
+    }
+    const effectiveThreshold = issuedBundle.passThreshold ?? passThreshold;
     const unknownProvenance = parsed.authorModelFamily === "other" || parsed.reviewerModelFamily === "other";
     if ((parsed.authorModelFamily === parsed.reviewerModelFamily || unknownProvenance) && !parsed.allowSameFamilyWaiver) {
       throw new Error(
@@ -63361,16 +63379,16 @@ var VerdictStore = class {
       }
     }
     const score = Math.round(passedCount / rubricEntries.length * 1e3) / 1e3;
-    const tier2Passed = !criticalFail && score >= passThreshold;
+    const tier2Passed = !criticalFail && score >= effectiveThreshold;
     const tier1Passed = tier1Report.passed;
-    const totalSlides = issuedBundle ? issuedBundle.totalSlides : tier1Report.summary.slidesChecked;
-    const reviewedSlides = issuedBundle ? issuedBundle.reviewedSlides : Array.from({ length: totalSlides }, (_, i) => i + 1);
-    const wholeDeck = issuedBundle ? issuedBundle.wholeDeck : isWholeDeckCoverage(reviewedSlides, totalSlides);
+    const totalSlides = issuedBundle.totalSlides;
+    const reviewedSlides = issuedBundle.reviewedSlides;
+    const wholeDeck = issuedBundle.wholeDeck;
     const gateStatus = tier1Passed && tier2Passed ? "PASS" : "FAIL";
     const result = {
       gateStatus,
       deckRevision: currentRevision,
-      ...parsed.bundleId ? { bundleId: parsed.bundleId } : {},
+      bundleId: parsed.bundleId,
       tier1Passed,
       tier2Passed,
       coverage: wholeDeck ? "whole-deck" : "partial-slides",
@@ -63378,7 +63396,7 @@ var VerdictStore = class {
       totalSlides,
       wholeDeckPassed: gateStatus === "PASS" && wholeDeck,
       score,
-      passThreshold,
+      passThreshold: effectiveThreshold,
       authorModelFamily: parsed.authorModelFamily,
       reviewerModelFamily: parsed.reviewerModelFamily,
       failedCriteria,
@@ -65066,6 +65084,7 @@ async function compileDeckSdkScript(script, options = {}) {
   );
   const slideWidth = options.slideWidth ?? 960;
   const slideHeight = options.slideHeight ?? 540;
+  const compileStartedAt = Date.now();
   const workerOutcome = await new Promise((resolvePromise, reject) => {
     const worker = new import_node_worker_threads.Worker(SDK_WORKER_BOOTSTRAP, {
       eval: true,
@@ -65116,12 +65135,18 @@ async function compileDeckSdkScript(script, options = {}) {
       }
     });
   });
+  if (Buffer.byteLength(workerOutcome.opsJson, "utf8") > MAX_SERIALIZED_PLAN_BYTES) {
+    throw new Error(`PLAN_TOO_LARGE: Serialized batch plan exceeds ${MAX_SERIALIZED_PLAN_BYTES} bytes`);
+  }
   if (workerOutcome.resultJson !== null && Buffer.byteLength(workerOutcome.resultJson, "utf8") > maxResultBytes) {
     throw new Error(`RESULT_TOO_LARGE: Script return value exceeds ${maxResultBytes} bytes`);
   }
   const parsedOpsRaw = JSON.parse(workerOutcome.opsJson);
   const validatedOps = BatchPlanSchema.parse(parsedOpsRaw);
   const serializedResult = workerOutcome.resultJson !== null ? JSON.parse(workerOutcome.resultJson) : null;
+  if (Date.now() - compileStartedAt > timeoutMs + 500) {
+    throw new Error(`SCRIPT_TIMEOUT: Total script compilation and validation exceeded ${timeoutMs}ms budget`);
+  }
   return {
     ops: validatedOps,
     result: serializedResult,
@@ -65290,7 +65315,17 @@ var ComposeSlideInputSchema = external_exports.object({
   minMarginPt: external_exports.number().min(36).max(120).default(48),
   minFontSizePt: external_exports.number().min(12).max(28).default(14),
   /** Optional unique plan-local slide reference token (e.g. "$created:0") for new slides. */
-  slideRefId: external_exports.string().min(1).max(64).optional()
+  slideRefId: external_exports.string().min(1).max(64).optional(),
+  /** Optional existing shapes already on the target slide when composing onto an existing slide. */
+  existingShapes: external_exports.array(
+    external_exports.object({
+      name: external_exports.string(),
+      left: external_exports.number(),
+      top: external_exports.number(),
+      width: external_exports.number().nonnegative(),
+      height: external_exports.number().nonnegative()
+    })
+  ).optional()
 });
 function estimateWrappedTextHeight(text, widthPt, fontSizePt) {
   const availW = Math.max(8, widthPt - 14.4);
@@ -65316,7 +65351,7 @@ function roundRect(r) {
     height: Math.round(r.height * 100) / 100
   };
 }
-function validateComposedLayout(boxes, slideWidth, slideHeight, margin) {
+function validateComposedLayout(boxes, slideWidth, slideHeight, margin, existingShapes = []) {
   const containersByName = /* @__PURE__ */ new Map();
   for (const b of boxes) {
     if (b.isContainer) containersByName.set(b.name, b);
@@ -65363,6 +65398,17 @@ function validateComposedLayout(boxes, slideWidth, slideHeight, margin) {
       if (ov > 1) {
         throw new Error(
           `COMPOSE_LAYOUT_OVERFLOW: "${a.name}" overlaps "${b.name}" by ${Math.round(ov)}pt\xB2 (non-overlapping layout violated)`
+        );
+      }
+    }
+  }
+  for (const existing of existingShapes) {
+    if (existing.width <= 0 || existing.height <= 0) continue;
+    for (const b of boxes) {
+      const ov = rectIntersectionArea(b.rect, existing);
+      if (ov > 1) {
+        throw new Error(
+          `COMPOSE_LAYOUT_OVERFLOW: Newly composed "${b.name}" overlaps existing slide shape "${existing.name}" by ${Math.round(ov)}pt\xB2. Compose onto a new/blank slide or clear overlapping shapes first.`
         );
       }
     }
@@ -66046,6 +66092,39 @@ function composeSlide(input2) {
       width: contentW,
       height: Math.max(minTableH, Math.min(availH, allRows.length * 42))
     });
+    const colCount = headers.length;
+    const cellW = rect.width / colCount;
+    const cellH = rect.height / allRows.length;
+    if (cellW < 40) {
+      throw new Error(
+        `COMPOSE_LAYOUT_OVERFLOW: Table with ${colCount} columns leaves only ${Math.round(cellW)}pt per column (min 40pt)`
+      );
+    }
+    let tableFontSize = Math.max(floor, 14);
+    const cellsFitAt = (fs) => {
+      for (let rIdx = 0; rIdx < allRows.length; rIdx++) {
+        const row = allRows[rIdx];
+        for (let cIdx = 0; cIdx < colCount; cIdx++) {
+          const cellText = row[cIdx] ?? "";
+          if (!cellText) continue;
+          const needed = estimateWrappedTextHeight(cellText, cellW, fs);
+          if (needed > cellH * 1.02) {
+            return { ok: false, row: rIdx + 1, col: cIdx + 1, needed };
+          }
+        }
+      }
+      return { ok: true };
+    };
+    let fitCheck = cellsFitAt(tableFontSize);
+    while (!fitCheck.ok && tableFontSize > floor) {
+      tableFontSize -= 1;
+      fitCheck = cellsFitAt(tableFontSize);
+    }
+    if (!fitCheck.ok) {
+      throw new Error(
+        `COMPOSE_LAYOUT_OVERFLOW: Table cell (${fitCheck.row},${fitCheck.col}) requires ~${fitCheck.needed}pt height at ${tableFontSize}pt, exceeding cell height ${Math.round(cellH)}pt (cell width ${Math.round(cellW)}pt)`
+      );
+    }
     ops.push({
       op: "addTable",
       ...slideRef,
@@ -66060,7 +66139,7 @@ function composeSlide(input2) {
       ...rect,
       fillHex: palette.surface,
       text: allRows.map((r) => r.join("  |  ")).join("\n"),
-      fontSizePt: clampFontSize(14, floor, constraintsApplied, "Data Table"),
+      fontSizePt: clampFontSize(tableFontSize, floor, constraintsApplied, "Data Table"),
       fontColorHex: ensureAccessibleColor(palette.text, palette.surface, 4.5, constraintsApplied, "Data Table"),
       ...palette.fontBody ? { fontFamily: palette.fontBody } : {}
     });
@@ -66114,7 +66193,7 @@ function composeSlide(input2) {
       text: parsed.content.notes
     });
   }
-  validateComposedLayout(trackedBoxes, W, H, M);
+  validateComposedLayout(trackedBoxes, W, H, M, parsed.existingShapes);
   const validatedOps = BatchPlanSchema.parse(ops);
   const syntheticSlide = {
     backgroundHex: palette.background,
@@ -67617,7 +67696,66 @@ for (let i = 0; i < slides.items.length; i++) {
   });
 }
 
-return { slideWidth, slideHeight, layouts, slides: outSlides };
+let ooxmlBase64 = null;
+let ooxmlConsistent = false;
+if (typeof Office !== 'undefined' && Office?.context?.document && typeof Office.context.document.getFileAsync === 'function') {
+  try {
+    ooxmlBase64 = await new Promise(function(resolveOoxml, rejectOoxml) {
+      Office.context.document.getFileAsync(Office.FileType.Compressed, { sliceSize: 4194304 }, function(result) {
+        if (result.status !== Office.AsyncResultStatus.Succeeded) {
+          rejectOoxml(new Error(result.error?.message || 'getFileAsync failed'));
+          return;
+        }
+        var file = result.value;
+        var sliceCount = file.sliceCount;
+        var sliceData = [];
+        var totalSize = 0;
+        function nextSlice(idx) {
+          if (idx >= sliceCount) {
+            file.closeAsync();
+            var combined = new Uint8Array(totalSize);
+            var offset = 0;
+            for (var k = 0; k < sliceData.length; k++) {
+              var arr = new Uint8Array(sliceData[k]);
+              combined.set(arr, offset);
+              offset += arr.length;
+            }
+            var binary = '';
+            var chunk = 8192;
+            for (var j = 0; j < combined.length; j += chunk) {
+              binary += String.fromCharCode.apply(null, combined.subarray(j, Math.min(j + chunk, combined.length)));
+            }
+            resolveOoxml(btoa(binary));
+            return;
+          }
+          file.getSliceAsync(idx, function(sr) {
+            if (sr.status !== Office.AsyncResultStatus.Succeeded) {
+              file.closeAsync();
+              rejectOoxml(new Error(sr.error?.message || 'getSliceAsync failed'));
+              return;
+            }
+            sliceData.push(sr.value.data);
+            totalSize += sr.value.data.length;
+            nextSlice(idx + 1);
+          });
+        }
+        nextSlice(0);
+      });
+    });
+    // Verify slide list & ordering did not mutate while getFileAsync streamed slices
+    const verifySlides = pres.slides;
+    verifySlides.load('items');
+    await context.sync();
+    ooxmlConsistent =
+      verifySlides.items.length === outSlides.length &&
+      verifySlides.items.every((sl, idx) => String(sl.id || ('slide-' + (idx + 1))) === outSlides[idx].id);
+  } catch (_e) {
+    ooxmlBase64 = null;
+    ooxmlConsistent = false;
+  }
+}
+
+return { slideWidth, slideHeight, layouts, slides: outSlides, ooxmlBase64, ooxmlConsistent };
 `;
 function tryNormalizeHex(raw) {
   if (!raw || typeof raw !== "string") return null;
@@ -67701,38 +67839,45 @@ async function readLiveDeckModel(bridge, presentationId) {
   const revisionStr = `live-r${res.revision}`;
   const presentations = await bridge.listPresentations().catch(() => []);
   const match = presentations.find((p) => p.presentationId === res.presentationId);
-  const exported = await exportLiveOoxmlBuffer(bridge, res.presentationId);
-  if (exported) {
+  if (typeof payload.ooxmlBase64 === "string" && payload.ooxmlBase64.length > 0 && payload.ooxmlConsistent !== false) {
     try {
-      const ooxmlDeck = await extractDeckModelFromBuffer(exported.buffer, {
+      const ooxmlDeck = await extractDeckModelFromBuffer(Buffer.from(payload.ooxmlBase64, "base64"), {
         ...match?.filePath ? { filePath: match.filePath } : {},
         source: "live",
         strict: true
       });
       const officeSlides = payload.slides ?? [];
-      const mergedSlides = ooxmlDeck.slides.map((s, idx) => ({
-        ...s,
-        // Preserve live Office.js slide.id so deck_edit / deck_exec slideId targeting matches host
-        id: officeSlides[idx]?.id ?? s.id
-      }));
-      const mergedDeck = DeckModelSchema.parse({
-        ...ooxmlDeck,
-        source: "live",
-        revision: revisionStr,
-        slides: mergedSlides,
-        themeResolved: true
-      });
-      return {
-        deck: mergedDeck,
-        presentationId: res.presentationId,
-        revision: res.revision,
-        extractionMode: "live-ooxml+officejs"
-      };
+      if (ooxmlDeck.slides.length === officeSlides.length) {
+        const mergedSlides = ooxmlDeck.slides.map((s, idx) => ({
+          ...s,
+          // Preserve live Office.js slide.id so deck_edit / deck_exec slideId targeting matches host
+          id: officeSlides[idx]?.id ?? s.id,
+          notesResolved: true
+        }));
+        const mergedDeck = DeckModelSchema.parse({
+          ...ooxmlDeck,
+          source: "live",
+          revision: revisionStr,
+          slides: mergedSlides,
+          canvasDimensionsResolved: true,
+          themeResolved: true,
+          placeholdersResolved: true
+        });
+        return {
+          deck: mergedDeck,
+          presentationId: res.presentationId,
+          revision: res.revision,
+          extractionMode: "live-ooxml+officejs"
+        };
+      }
     } catch {
     }
   }
-  const slideWidth = typeof payload.slideWidth === "number" && payload.slideWidth > 0 ? payload.slideWidth : 960;
-  const slideHeight = typeof payload.slideHeight === "number" && payload.slideHeight > 0 ? payload.slideHeight : 540;
+  const widthKnown = typeof payload.slideWidth === "number" && payload.slideWidth > 0;
+  const heightKnown = typeof payload.slideHeight === "number" && payload.slideHeight > 0;
+  const canvasDimensionsResolved = widthKnown && heightKnown;
+  const slideWidth = widthKnown ? payload.slideWidth : 960;
+  const slideHeight = heightKnown ? payload.slideHeight : 540;
   const layouts = (payload.layouts ?? []).map((l) => ({
     index: l.index,
     masterIndex: l.masterIndex,
@@ -67794,6 +67939,7 @@ async function readLiveDeckModel(bridge, presentationId) {
       hiddenResolved: false,
       background,
       shapes,
+      notesResolved: false,
       contentHash
     };
   });
@@ -67803,9 +67949,11 @@ async function readLiveDeckModel(bridge, presentationId) {
     revision: revisionStr,
     slideWidth,
     slideHeight,
+    canvasDimensionsResolved,
     themes: [{ ...DEFAULT_THEME }],
     theme: { ...DEFAULT_THEME },
     themeResolved: false,
+    placeholdersResolved: false,
     layouts,
     slides
   });
@@ -69356,41 +69504,95 @@ async function applyOoxmlOpOnLiveSlide(bridge, presentationId, op, resolvedRef, 
 function isOoxmlOp(op) {
   return op.op === "setNotes" || op.op === "insertChart";
 }
+var LIVE_SLIDE_IDS_SNAPSHOT_CODE = `
+const slides = context.presentation.slides;
+slides.load('items');
+await context.sync();
+return slides.items.map((s) => String(s.id));
+`;
 async function executeValidatedPlan(params) {
   const { bridge, ops, opIndexMap } = params;
   const refIdToSlideId = /* @__PURE__ */ new Map();
+  const slideIdAliases = /* @__PURE__ */ new Map();
   let lastCreatedSlideId = null;
   let activePresentationId = params.presentationId;
   let currentExpectedRev = params.expectedRevision;
   let latestRevision = params.expectedRevision ?? 0;
+  let outcomeErrorCode;
+  let outcomeSafeToRetry;
+  let outcomeRequiresFreshRead;
   const completed = [];
   let failed = null;
   const unattempted = [];
+  const followAlias = (id) => {
+    let cur = id;
+    const seen = /* @__PURE__ */ new Set();
+    while (slideIdAliases.has(cur) && !seen.has(cur)) {
+      seen.add(cur);
+      cur = slideIdAliases.get(cur);
+    }
+    return cur;
+  };
+  let initialSlideIds = null;
+  const hasNumericSlideRef = ops.some((op) => "slide" in op && typeof op.slide === "number");
+  if (hasNumericSlideRef) {
+    const snapRes = await bridge.sendCommand(
+      "executeCode",
+      { code: LIVE_SLIDE_IDS_SNAPSHOT_CODE },
+      activePresentationId
+    );
+    activePresentationId = snapRes.presentationId;
+    latestRevision = snapRes.revision;
+    initialSlideIds = Array.isArray(snapRes.data) ? snapRes.data.map((id) => String(id)) : [];
+  }
   const resolveOpSlideRef = (opObj) => {
     const out = { ...opObj };
     if (typeof out.slideId === "string") {
       if (out.slideId === "$lastCreated" && lastCreatedSlideId) {
-        out.slideId = lastCreatedSlideId;
+        out.slideId = followAlias(lastCreatedSlideId);
       } else if (refIdToSlideId.has(out.slideId)) {
-        out.slideId = refIdToSlideId.get(out.slideId);
+        out.slideId = followAlias(refIdToSlideId.get(out.slideId));
+      } else {
+        out.slideId = followAlias(out.slideId);
       }
+    } else if (typeof out.slide === "number" && initialSlideIds !== null) {
+      const targetId = initialSlideIds[out.slide - 1];
+      if (!targetId) {
+        throw new Error(
+          `SLIDE_NOT_FOUND: Slide ${out.slide} is out of range (presentation had ${initialSlideIds.length} slides at operation start)`
+        );
+      }
+      out.slideId = followAlias(targetId);
+      delete out.slide;
     }
     if (typeof out.insertAfterSlideId === "string") {
       if (out.insertAfterSlideId === "$lastCreated" && lastCreatedSlideId) {
-        out.insertAfterSlideId = lastCreatedSlideId;
+        out.insertAfterSlideId = followAlias(lastCreatedSlideId);
       } else if (refIdToSlideId.has(out.insertAfterSlideId)) {
-        out.insertAfterSlideId = refIdToSlideId.get(out.insertAfterSlideId);
+        out.insertAfterSlideId = followAlias(refIdToSlideId.get(out.insertAfterSlideId));
+      } else {
+        out.insertAfterSlideId = followAlias(out.insertAfterSlideId);
       }
     }
     return out;
   };
-  const markRemainingUnattempted = (fromIdx) => {
-    for (let u = fromIdx; u < ops.length; u++) {
+  const markRangeUnattempted = (fromIdx, toExclusive) => {
+    for (let u = fromIdx; u < toExclusive; u++) {
       unattempted.push({
         batchIndex: u,
         publicOpIndex: opIndexMap[u] ?? u,
         op: ops[u].op
       });
+    }
+  };
+  const markRemainingUnattempted = (fromIdx) => {
+    markRangeUnattempted(fromIdx, ops.length);
+  };
+  const refreshAuthoritativeRevision = async () => {
+    if (!activePresentationId) return;
+    try {
+      latestRevision = await bridge.getRevision(activePresentationId);
+    } catch {
     }
   };
   let cursor = 0;
@@ -69409,9 +69611,9 @@ async function executeValidatedPlan(params) {
           );
         }
       }
-      const resolved = resolveOpSlideRef(current);
       const origRefToken = typeof current.slideId === "string" ? current.slideId : null;
       try {
+        const resolved = resolveOpSlideRef(current);
         const ooxmlRes = await applyOoxmlOpOnLiveSlide(
           bridge,
           activePresentationId,
@@ -69424,6 +69626,9 @@ async function executeValidatedPlan(params) {
         );
         latestRevision = ooxmlRes.revision;
         currentExpectedRev = ooxmlRes.revision;
+        if (ooxmlRes.newSlideId && ooxmlRes.slideId && ooxmlRes.newSlideId !== ooxmlRes.slideId) {
+          slideIdAliases.set(ooxmlRes.slideId, ooxmlRes.newSlideId);
+        }
         if (origRefToken && (origRefToken === "$lastCreated" || origRefToken.startsWith("$created:"))) {
           refIdToSlideId.set(origRefToken, ooxmlRes.newSlideId);
           if (lastCreatedSlideId === ooxmlRes.slideId) lastCreatedSlideId = ooxmlRes.newSlideId;
@@ -69440,11 +69645,21 @@ async function executeValidatedPlan(params) {
         });
         cursor++;
       } catch (err) {
+        const classified = classifyError(err);
+        await refreshAuthoritativeRevision();
+        const safeToRetry = typeof classified.details?.safeToRetry === "boolean" ? classified.details.safeToRetry : void 0;
+        const requiresFreshRead = typeof classified.details?.requiresFreshRead === "boolean" ? classified.details.requiresFreshRead : void 0;
+        outcomeErrorCode = classified.code;
+        outcomeSafeToRetry = safeToRetry;
+        outcomeRequiresFreshRead = requiresFreshRead;
         failed = {
           batchIndex: cursor,
           publicOpIndex: opIndexMap[cursor] ?? cursor,
           op: current.op,
-          message: err instanceof Error ? err.message : String(err)
+          code: classified.code,
+          message: classified.message,
+          ...safeToRetry !== void 0 ? { safeToRetry } : {},
+          ...requiresFreshRead !== void 0 ? { requiresFreshRead } : {}
         };
         markRemainingUnattempted(cursor + 1);
         break;
@@ -69464,25 +69679,54 @@ async function executeValidatedPlan(params) {
         const prepared = await prepareAddinBatchOp(resolveOpSlideRef(segOps[s]));
         preparedSeg.push(prepared);
       } catch (prepErr) {
+        const classified = classifyError(prepErr);
+        outcomeErrorCode = classified.code;
+        outcomeSafeToRetry = true;
         failed = {
           batchIndex: globalIdx,
           publicOpIndex: opIndexMap[globalIdx] ?? globalIdx,
           op: segOps[s].op,
-          message: prepErr instanceof Error ? prepErr.message : String(prepErr)
+          code: classified.code,
+          message: classified.message,
+          safeToRetry: true
         };
+        markRangeUnattempted(segStart, globalIdx);
         markRemainingUnattempted(globalIdx + 1);
         prepFailed = true;
         break;
       }
     }
     if (prepFailed) break;
-    const tx = await bridge.executeTransaction({
-      action: "executeBatch",
-      params: { ops: preparedSeg },
-      ...activePresentationId ? { presentationId: activePresentationId } : {},
-      ...currentExpectedRev !== void 0 ? { expectedRevision: currentExpectedRev } : {},
-      mutating: true
-    });
+    let tx;
+    try {
+      tx = await bridge.executeTransaction({
+        action: "executeBatch",
+        params: { ops: preparedSeg },
+        ...activePresentationId ? { presentationId: activePresentationId } : {},
+        ...currentExpectedRev !== void 0 ? { expectedRevision: currentExpectedRev } : {},
+        mutating: true
+      });
+    } catch (txErr) {
+      if (completed.length === 0) throw txErr;
+      const classified = classifyError(txErr);
+      await refreshAuthoritativeRevision();
+      const safeToRetry = typeof classified.details?.safeToRetry === "boolean" ? classified.details.safeToRetry : false;
+      const requiresFreshRead = typeof classified.details?.requiresFreshRead === "boolean" ? classified.details.requiresFreshRead : true;
+      outcomeErrorCode = classified.code;
+      outcomeSafeToRetry = safeToRetry;
+      outcomeRequiresFreshRead = requiresFreshRead;
+      failed = {
+        batchIndex: segStart,
+        publicOpIndex: opIndexMap[segStart] ?? segStart,
+        op: segOps[0].op,
+        code: classified.code,
+        message: classified.message,
+        safeToRetry,
+        requiresFreshRead
+      };
+      markRemainingUnattempted(segStart + 1);
+      break;
+    }
     activePresentationId = tx.presentationId;
     latestRevision = tx.revision;
     currentExpectedRev = tx.revision;
@@ -69529,7 +69773,10 @@ async function executeValidatedPlan(params) {
     completed,
     failed,
     unattempted,
-    partiallyCompletedPublicOpIndices
+    partiallyCompletedPublicOpIndices,
+    ...outcomeErrorCode ? { errorCode: outcomeErrorCode } : {},
+    ...outcomeSafeToRetry !== void 0 ? { safeToRetry: outcomeSafeToRetry } : {},
+    ...outcomeRequiresFreshRead !== void 0 ? { requiresFreshRead: outcomeRequiresFreshRead } : {}
   };
 }
 function registerV2Tools(server, options) {
@@ -69671,9 +69918,14 @@ function registerV2Tools(server, options) {
           });
         }
         if (view === "layouts") {
+          const placeholdersResolved = deck.placeholdersResolved !== false;
           return jsonOk({
             source: deck.source,
             revision: deck.revision,
+            placeholdersResolved,
+            ...!placeholdersResolved ? {
+              note: "Office.js fallback does not expose layout placeholder catalogs; live OOXML export or offline .pptx read is required for placeholder geometry."
+            } : {},
             layouts: deck.layouts
           });
         }
@@ -69690,13 +69942,19 @@ function registerV2Tools(server, options) {
         const selectedSet = new Set(selectedNumbers);
         const selectedSlides = deck.slides.filter((s) => selectedSet.has(s.slide));
         if (view === "notes") {
+          const anyUnresolved = selectedSlides.some((s) => s.notesResolved === false);
           return jsonOk({
             source: deck.source,
             revision: deck.revision,
+            notesResolved: !anyUnresolved,
+            ...anyUnresolved ? {
+              note: "Office.js fallback cannot read speaker notes; live OOXML export or offline .pptx read is required."
+            } : {},
             notes: selectedSlides.map((s) => ({
               slide: s.slide,
               id: s.id,
-              notes: s.notes ?? ""
+              notesResolved: s.notesResolved !== false,
+              notes: s.notesResolved === false ? null : s.notes ?? ""
             }))
           });
         }
@@ -69819,9 +70077,21 @@ function registerV2Tools(server, options) {
         }
         const expectedRevNum = parseExpectedLiveRevision(expectedRevision);
         const hasComposeOp = ops.some((raw) => raw.op === "compose");
+        const hasComposeOnExistingSlide = ops.some((raw) => raw.op === "compose" && typeof raw.slide === "number");
         let targetPresentationId = target?.presentationId;
         let liveCanvas = null;
-        if (hasComposeOp) {
+        let existingDeckForCompose = null;
+        if (hasComposeOnExistingSlide) {
+          const liveRead = await readLiveDeckModel(options.bridge, targetPresentationId);
+          targetPresentationId = liveRead.presentationId;
+          existingDeckForCompose = liveRead.deck;
+          if (liveRead.deck.canvasDimensionsResolved !== false) {
+            liveCanvas = { slideWidth: liveRead.deck.slideWidth, slideHeight: liveRead.deck.slideHeight };
+          } else {
+            const dims = await queryLiveCanvasDimensions(options.bridge, targetPresentationId);
+            liveCanvas = { slideWidth: dims.slideWidth, slideHeight: dims.slideHeight };
+          }
+        } else if (hasComposeOp) {
           const dims = await queryLiveCanvasDimensions(options.bridge, targetPresentationId);
           targetPresentationId = dims.presentationId;
           liveCanvas = { slideWidth: dims.slideWidth, slideHeight: dims.slideHeight };
@@ -69843,11 +70113,25 @@ function registerV2Tools(server, options) {
           }
           if (opName === "compose") {
             const { op: _ignored, ...composeArgs } = raw;
+            let existingShapes;
+            if (typeof composeArgs.slide === "number" && existingDeckForCompose) {
+              const targetSlide = existingDeckForCompose.slides.find((s) => s.slide === composeArgs.slide);
+              if (targetSlide) {
+                existingShapes = targetSlide.shapes.map((sh) => ({
+                  name: sh.name,
+                  left: sh.bounds.left,
+                  top: sh.bounds.top,
+                  width: sh.bounds.width,
+                  height: sh.bounds.height
+                }));
+              }
+            }
             const composed = composeSlide({
               ...composeArgs,
               slideWidth: liveCanvas.slideWidth,
               slideHeight: liveCanvas.slideHeight,
-              slideRefId: `$created:compose-${i}`
+              slideRefId: `$created:compose-${i}`,
+              ...existingShapes && existingShapes.length > 0 ? { existingShapes } : {}
             });
             for (const cOp of composed.ops) {
               expandedOps.push(cOp);
@@ -69906,6 +70190,9 @@ function registerV2Tools(server, options) {
           completed: outcome.completed,
           failed: outcome.failed,
           unattempted: outcome.unattempted,
+          ...outcome.errorCode ? { errorCode: outcome.errorCode } : {},
+          ...outcome.safeToRetry !== void 0 ? { safeToRetry: outcome.safeToRetry } : {},
+          ...outcome.requiresFreshRead !== void 0 ? { requiresFreshRead: outcome.requiresFreshRead } : {},
           ...outcome.partiallyCompletedPublicOpIndices.length > 0 ? { partiallyCompletedPublicOpIndices: outcome.partiallyCompletedPublicOpIndices } : {},
           ...constraintsApplied.length > 0 ? { constraintsApplied } : {},
           ...lintSummary ? { lintSummary } : {}
@@ -70007,7 +70294,10 @@ function registerV2Tools(server, options) {
           result: compiled.result,
           completed: outcome.completed,
           failed: outcome.failed,
-          unattempted: outcome.unattempted
+          unattempted: outcome.unattempted,
+          ...outcome.errorCode ? { errorCode: outcome.errorCode } : {},
+          ...outcome.safeToRetry !== void 0 ? { safeToRetry: outcome.safeToRetry } : {},
+          ...outcome.requiresFreshRead !== void 0 ? { requiresFreshRead: outcome.requiresFreshRead } : {}
         });
       } catch (err) {
         const e = classifyError(err);
@@ -70163,7 +70453,9 @@ function registerV2Tools(server, options) {
               authorModelFamily: author,
               reviewedSlides,
               totalSlides: loaded.deck.slides.length,
-              rubricIds: DEFAULT_VISUAL_RUBRIC.map((r) => r.id)
+              rubricIds: DEFAULT_VISUAL_RUBRIC.map((r) => r.id),
+              passThreshold: resolvedProfile.visualPassThreshold,
+              profileName: resolvedProfile.name
             });
             visualReviewBundle = {
               bundleId: issued.bundleId,
@@ -70174,7 +70466,8 @@ function registerV2Tools(server, options) {
               coverage: issued.wholeDeck ? "whole-deck" : "partial-slides",
               reviewedSlides: issued.reviewedSlides,
               totalSlides: issued.totalSlides,
-              passThreshold: resolvedProfile.visualPassThreshold,
+              passThreshold: issued.passThreshold,
+              ...issued.profileName ? { profileName: issued.profileName } : {},
               rubric: DEFAULT_VISUAL_RUBRIC,
               verdictSchema: VISUAL_VERDICT_JSON_SCHEMA,
               images: images.map(({ base64: _b64, ...meta3 }) => meta3)
