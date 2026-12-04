@@ -59622,36 +59622,41 @@ async function extractLayoutsFromZip(zip) {
         if (rid) layoutTargetsByRid.set(rid, resolved);
       }
     }
-    const layoutTargets = [];
+    const layoutEntries = [];
+    let hasLayoutIdList = false;
     const masterPath = masterRelsPath.replace("/_rels/", "/").replace(/\.rels$/, "");
     const masterFile = zip.file(masterPath);
     if (masterFile) {
       const masterDoc = parser.parseFromString(await masterFile.async("string"), "text/xml");
       const sldLayoutIds = masterDoc.getElementsByTagNameNS(NS_P, "sldLayoutId");
-      for (let i = 0; i < sldLayoutIds.length; i++) {
-        const rid = sldLayoutIds[i].getAttributeNS(NS_R, "id");
-        const target = rid ? layoutTargetsByRid.get(rid) : void 0;
-        if (target) layoutTargets.push(target);
+      if (sldLayoutIds.length > 0) {
+        hasLayoutIdList = true;
+        for (let i = 0; i < sldLayoutIds.length; i++) {
+          const rid = sldLayoutIds[i].getAttributeNS(NS_R, "id");
+          const target = rid ? layoutTargetsByRid.get(rid) : void 0;
+          if (target) layoutEntries.push({ layoutIndexInMaster: i, target });
+        }
       }
     }
-    if (layoutTargets.length === 0) {
+    if (!hasLayoutIdList) {
+      let relOrdinal = 0;
       for (let i = 0; i < rels.length; i++) {
         const rel = rels[i];
         if (rel.getAttribute("Type") === LAYOUT_TYPE) {
           const target = rel.getAttribute("Target") ?? "";
-          layoutTargets.push(target.replace("..", "ppt"));
+          layoutEntries.push({ layoutIndexInMaster: relOrdinal++, target: target.replace("..", "ppt") });
         }
       }
     }
-    for (let i = 0; i < layoutTargets.length; i++) {
-      const layoutFile = zip.file(layoutTargets[i]);
+    for (const { layoutIndexInMaster, target } of layoutEntries) {
+      const layoutFile = zip.file(target);
       if (!layoutFile) continue;
       const layoutXml = await layoutFile.async("string");
       const doc = parser.parseFromString(layoutXml, "text/xml");
       const sldLayout = doc.getElementsByTagNameNS(NS_P, "sldLayout")[0];
       const layoutType = sldLayout?.getAttribute("type") ?? void 0;
       const cSld = doc.getElementsByTagNameNS(NS_P, "cSld")[0];
-      const name = cSld?.getAttribute("name") ?? `Layout ${i}`;
+      const name = cSld?.getAttribute("name") ?? `Layout ${layoutIndexInMaster}`;
       const placeholders = [];
       const shapes = doc.getElementsByTagNameNS(NS_P, "sp");
       for (let j = 0; j < shapes.length; j++) {
@@ -59699,7 +59704,7 @@ async function extractLayoutsFromZip(zip) {
       layouts.push({
         index: flatIndex,
         masterIndex,
-        layoutIndexInMaster: i,
+        layoutIndexInMaster,
         name,
         ...layoutType ? { type: layoutType } : {},
         placeholders

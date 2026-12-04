@@ -300,6 +300,111 @@ describe('MCP Tools', () => {
       expect(parsed.placeholders[1].name).toBe('slide_body')
     })
 
+    it('maps and fills idx-less type-specific placeholders (CH06)', async () => {
+      const layoutXml = `<?xml version="1.0" encoding="UTF-8"?>
+        <p:sldLayout xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
+                     xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" type="title">
+          <p:cSld name="Title Slide">
+            <p:spTree>
+              <p:sp>
+                <p:nvSpPr>
+                  <p:cNvPr id="2" name="Title 1"/>
+                  <p:cNvSpPr/><p:nvPr><p:ph type="ctrTitle"/></p:nvPr>
+                </p:nvSpPr>
+                <p:spPr/>
+              </p:sp>
+              <p:sp>
+                <p:nvSpPr>
+                  <p:cNvPr id="3" name="Subtitle 2"/>
+                  <p:cNvSpPr/><p:nvPr><p:ph type="subTitle" idx="1"/></p:nvPr>
+                </p:nvSpPr>
+                <p:spPr/>
+              </p:sp>
+            </p:spTree>
+          </p:cSld>
+        </p:sldLayout>`
+      const masterRels = `<?xml version="1.0" encoding="UTF-8"?>
+        <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+          <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>
+        </Relationships>`
+      const pptxZip = new JSZip()
+      pptxZip.file('ppt/slideMasters/_rels/slideMaster1.xml.rels', masterRels)
+      pptxZip.file('ppt/slideLayouts/slideLayout1.xml', layoutXml)
+      const pptxBuffer = await pptxZip.generateAsync({ type: 'nodebuffer' })
+
+      const { readFileSync } = await import('node:fs')
+      vi.mocked(readFileSync).mockReturnValueOnce(pptxBuffer as never)
+
+      const ws = mockWs()
+      pool.add('test.pptx', { ws, ready: true, presentationId: 'test.pptx', filePath: '/path/test.pptx' })
+      const { client } = await setupMcpClient(pool)
+
+      const toolPromise = client.callTool({
+        name: 'add_slide',
+        arguments: {
+          layoutName: 'Title Slide',
+          placeholders: { 'Title 1': 'Quarterly Review', 'Subtitle 2': 'Q4 2026' },
+        },
+      })
+
+      const addJson = await waitForSend(ws, 0)
+      pool.handleResponse(addJson.id, 'response', {
+        slideIndex: 0,
+        slideId: 'slide-0',
+        slideCount: 1,
+        layoutName: 'Title Slide',
+        masterIndex: 0,
+        layoutIndexInMaster: 0,
+      })
+
+      const exportJson = await waitForSend(ws, 1)
+      const slideXml = `<?xml version="1.0" encoding="UTF-8"?>
+        <p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
+               xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+          <p:cSld><p:spTree>
+            <p:sp>
+              <p:nvSpPr>
+                <p:cNvPr id="100" name="Title 1"/>
+                <p:cNvSpPr/><p:nvPr><p:ph type="ctrTitle"/></p:nvPr>
+              </p:nvSpPr>
+              <p:spPr/>
+            </p:sp>
+            <p:sp>
+              <p:nvSpPr>
+                <p:cNvPr id="101" name="Subtitle 2"/>
+                <p:cNvSpPr/><p:nvPr><p:ph type="subTitle" idx="1"/></p:nvPr>
+              </p:nvSpPr>
+              <p:spPr/>
+            </p:sp>
+          </p:spTree></p:cSld>
+        </p:sld>`
+      const slideZip = new JSZip()
+      slideZip.file('ppt/slides/slide1.xml', slideXml)
+      const slideBase64 = await slideZip.generateAsync({ type: 'base64' })
+      pool.handleResponse(exportJson.id, 'response', {
+        base64: slideBase64,
+        slideId: 'slide-0',
+        prevSlideId: null,
+      })
+
+      const renameJson = await waitForSend(ws, 2)
+      const code = renameJson.params.code as string
+      expect(code).toContain('"100":"Title 1"')
+      expect(code).toContain('"100":"Quarterly Review"')
+      expect(code).toContain('"101":"Subtitle 2"')
+      expect(code).toContain('"101":"Q4 2026"')
+      pool.handleResponse(renameJson.id, 'response', [
+        { id: '100', name: 'Title 1', text: 'Quarterly Review' },
+        { id: '101', name: 'Subtitle 2', text: 'Q4 2026' },
+      ])
+
+      const result = await toolPromise
+      const parsed = JSON.parse((result.content as Array<{ text: string }>)[0].text)
+      expect(parsed.placeholders).toHaveLength(2)
+      expect(parsed.placeholders[0].text).toBe('Quarterly Review')
+      expect(parsed.warnings).toBeUndefined()
+    })
+
     it('warns about unknown placeholder names', async () => {
       const layoutXml = `<?xml version="1.0" encoding="UTF-8"?>
         <p:sldLayout xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"

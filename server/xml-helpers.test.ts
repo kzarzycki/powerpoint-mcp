@@ -654,6 +654,42 @@ describe('xml-helpers', () => {
       expect(layouts.map((l) => l.name)).toEqual(['Title Slide', 'Title and Content', 'Section Header'])
       expect(layouts.map((l) => l.layoutIndexInMaster)).toEqual([0, 1, 2])
     })
+
+    it('preserves sldLayoutIdLst ordinals when an intermediate relationship is unresolved', async () => {
+      const presXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst>
+</p:presentation>`
+      const presRels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="slideMasters/slideMaster1.xml"/>
+</Relationships>`
+      const masterXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:sldMaster xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/></p:spTree></p:cSld>
+  <p:sldLayoutIdLst>
+    <p:sldLayoutId id="2147483649" r:id="rId1"/>
+    <p:sldLayoutId id="2147483650" r:id="rIdMissing"/>
+    <p:sldLayoutId id="2147483651" r:id="rId3"/>
+  </p:sldLayoutIdLst>
+</p:sldMaster>`
+      const masterRels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout3.xml"/>
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>
+</Relationships>`
+      const zip = new JSZip()
+      zip.file('ppt/presentation.xml', presXml)
+      zip.file('ppt/_rels/presentation.xml.rels', presRels)
+      zip.file('ppt/slideMasters/slideMaster1.xml', masterXml)
+      zip.file('ppt/slideMasters/_rels/slideMaster1.xml.rels', masterRels)
+      zip.file('ppt/slideLayouts/slideLayout1.xml', makeLayoutXml({ name: 'Title Slide' }))
+      zip.file('ppt/slideLayouts/slideLayout3.xml', makeLayoutXml({ name: 'Section Header' }))
+
+      const layouts = await extractLayoutsFromZip(zip)
+      expect(layouts.map((l) => l.name)).toEqual(['Title Slide', 'Section Header'])
+      expect(layouts.map((l) => l.layoutIndexInMaster)).toEqual([0, 2])
+    })
   })
 
   describe('extractDeckText slide ordering', () => {

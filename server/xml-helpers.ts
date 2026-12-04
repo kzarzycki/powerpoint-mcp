@@ -509,33 +509,40 @@ export async function extractLayoutsFromZip(zip: JSZip): Promise<LayoutInfo[]> {
     // order Office.js's slideMasters[i].layouts enumerates, which add_slide's
     // identity lookup must match. PowerPoint writes master rels in a shuffled
     // (non-sequential) document order, so rels order is NOT a proxy for it.
-    // Fall back to rels document order when the master part is unavailable
-    // or carries no sldLayoutIdLst.
-    const layoutTargets: string[] = []
+    // Preserve each <p:sldLayoutId>'s original ordinal even if an intermediate
+    // relationship cannot be resolved, so later layouts keep their true
+    // layoutIndexInMaster. Fall back to rels document order ONLY when the
+    // master part is unavailable or carries no <p:sldLayoutIdLst> entries.
+    const layoutEntries: Array<{ layoutIndexInMaster: number; target: string }> = []
+    let hasLayoutIdList = false
     const masterPath = masterRelsPath.replace('/_rels/', '/').replace(/\.rels$/, '')
     const masterFile = zip.file(masterPath)
     if (masterFile) {
       const masterDoc = parser.parseFromString(await masterFile.async('string'), 'text/xml')
       const sldLayoutIds = masterDoc.getElementsByTagNameNS(NS_P, 'sldLayoutId')
-      for (let i = 0; i < sldLayoutIds.length; i++) {
-        const rid = sldLayoutIds[i]!.getAttributeNS(NS_R, 'id')
-        const target = rid ? layoutTargetsByRid.get(rid) : undefined
-        if (target) layoutTargets.push(target)
+      if (sldLayoutIds.length > 0) {
+        hasLayoutIdList = true
+        for (let i = 0; i < sldLayoutIds.length; i++) {
+          const rid = sldLayoutIds[i]!.getAttributeNS(NS_R, 'id')
+          const target = rid ? layoutTargetsByRid.get(rid) : undefined
+          if (target) layoutEntries.push({ layoutIndexInMaster: i, target })
+        }
       }
     }
-    if (layoutTargets.length === 0) {
+    if (!hasLayoutIdList) {
+      let relOrdinal = 0
       for (let i = 0; i < rels.length; i++) {
         const rel = rels[i]!
         if (rel.getAttribute('Type') === LAYOUT_TYPE) {
           const target = rel.getAttribute('Target') ?? ''
-          layoutTargets.push(target.replace('..', 'ppt'))
+          layoutEntries.push({ layoutIndexInMaster: relOrdinal++, target: target.replace('..', 'ppt') })
         }
       }
     }
 
     // Parse each layout XML for name, type, and placeholders
-    for (let i = 0; i < layoutTargets.length; i++) {
-      const layoutFile = zip.file(layoutTargets[i]!)
+    for (const { layoutIndexInMaster, target } of layoutEntries) {
+      const layoutFile = zip.file(target)
       if (!layoutFile) continue
       const layoutXml = await layoutFile.async('string')
       const doc = parser.parseFromString(layoutXml, 'text/xml')
@@ -546,7 +553,7 @@ export async function extractLayoutsFromZip(zip: JSZip): Promise<LayoutInfo[]> {
 
       // Name from <p:cSld name="...">
       const cSld = doc.getElementsByTagNameNS(NS_P, 'cSld')[0]
-      const name = cSld?.getAttribute('name') ?? `Layout ${i}`
+      const name = cSld?.getAttribute('name') ?? `Layout ${layoutIndexInMaster}`
 
       // Iterate shapes top-down, extract placeholder metadata
       const placeholders: PlaceholderInfo[] = []
@@ -609,7 +616,7 @@ export async function extractLayoutsFromZip(zip: JSZip): Promise<LayoutInfo[]> {
       layouts.push({
         index: flatIndex,
         masterIndex,
-        layoutIndexInMaster: i,
+        layoutIndexInMaster,
         name,
         ...(layoutType ? { type: layoutType } : {}),
         placeholders,
