@@ -16,6 +16,19 @@ import { WebSocketServer } from 'ws'
 import { ConnectionPool } from './bridge.ts'
 import { substituteManifestPort } from './manifest.ts'
 import { clearSessionWarnings, registerTools } from './tools.ts'
+import {
+  type BridgeClient,
+  DaemonBridgeClient,
+  defaultDaemonSocketPath,
+  ensureDaemonRunning,
+  InProcessBridgeClient,
+  PresentationCoordinator,
+  probeDaemon,
+  startDaemonIpcServer,
+  stopDaemon,
+} from './v2/daemon.ts'
+import { VerdictStore } from './v2/quality-engine.ts'
+import { registerV2Tools } from './v2/tools.ts'
 import { runVersionCheck } from './version-check.ts'
 
 // ---------------------------------------------------------------------------
@@ -50,12 +63,47 @@ const cliArgs = process.argv.slice(2)
 const enableStdio = cliArgs.includes('--stdio')
 const enableHttp = cliArgs.includes('--http')
 const enableBridge = cliArgs.includes('--bridge')
+const enableDaemon = cliArgs.includes('--daemon')
+const enableDaemonStatus = cliArgs.includes('--daemon-status')
+const enableDaemonStop = cliArgs.includes('--daemon-stop')
+const enableInProcess = cliArgs.includes('--in-process')
+const useLegacyTools = cliArgs.includes('--legacy-tools') || process.env.POWERPOINT_MCP_LEGACY_TOOLS === '1'
 
-// Default: --stdio if no flags given
-const noFlagsGiven = !enableStdio && !enableHttp && !enableBridge
-const stdioActive = enableStdio || noFlagsGiven
-const httpActive = enableHttp
-const bridgeActive = enableBridge
+const daemonControlMode = enableDaemonStatus || enableDaemonStop
+
+// Default: --stdio if no transport/daemon flags given
+const noFlagsGiven = !enableStdio && !enableHttp && !enableBridge && !enableDaemon && !daemonControlMode
+const stdioActive = !daemonControlMode && !enableDaemon && (enableStdio || noFlagsGiven)
+const httpActive = !daemonControlMode && !enableDaemon && enableHttp
+// Use shared detached daemon for pure STDIO + --bridge runs (unless --in-process or --legacy-tools)
+const useSharedDaemonClient = stdioActive && !httpActive && !enableInProcess && !useLegacyTools
+const bridgeActive = !daemonControlMode && (enableDaemon || (enableBridge && !useSharedDaemonClient))
+
+// Handle daemon lifecycle query/stop commands cleanly (without top-level await for CJS bundle compatibility)
+if (daemonControlMode) {
+  const socketPath = defaultDaemonSocketPath()
+  if (enableDaemonStatus) {
+    probeDaemon(socketPath, 1_500)
+      .then((info) => {
+        process.stdout.write(`${JSON.stringify({ running: Boolean(info), socketPath, daemon: info })}\n`)
+        process.exit(info ? 0 : 1)
+      })
+      .catch((err) => {
+        process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`)
+        process.exit(1)
+      })
+  } else {
+    stopDaemon(socketPath)
+      .then((stopped) => {
+        process.stdout.write(`${JSON.stringify({ stopped, socketPath })}\n`)
+        process.exit(0)
+      })
+      .catch((err) => {
+        process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`)
+        process.exit(1)
+      })
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Stderr redirect: when STDIO transport is active, all console output → stderr
@@ -166,7 +214,26 @@ function autoSideloadManifest(tls: boolean, port: number): void {
 // ---------------------------------------------------------------------------
 
 const pool = new ConnectionPool()
+const coordinator = new PresentationCoordinator()
+const sharedVerdictStore = new VerdictStore()
 const mcpHttpTransports = new Map<string, StreamableHTTPServerTransport>()
+
+const daemonSocketPath = defaultDaemonSocketPath()
+let activeBridgeClient: BridgeClient = useSharedDaemonClient
+  ? new DaemonBridgeClient(daemonSocketPath, PKG_VERSION)
+  : new InProcessBridgeClient(
+      pool,
+      {
+        pid: process.pid,
+        serverVersion: PKG_VERSION,
+        protocolVersion: 1,
+        bridgePort: BRIDGE_PORT,
+        bridgeTls,
+        socketPath: 'in-process',
+        connections: 0,
+      },
+      coordinator,
+    )
 
 // ---------------------------------------------------------------------------
 // Create an MCP server instance with tools registered
@@ -177,7 +244,16 @@ function createMcpServer(getSessionId: () => string | undefined, getActiveSessio
     name: 'powerpoint-mcp',
     version: PKG_VERSION,
   })
-  registerTools(mcpServer, pool, getSessionId, getActiveSessionCount)
+  if (useLegacyTools) {
+    registerTools(mcpServer, pool, getSessionId, getActiveSessionCount)
+  } else {
+    registerV2Tools(mcpServer, {
+      bridge: activeBridgeClient,
+      serverVersion: PKG_VERSION,
+      transportMode: stdioActive && httpActive ? 'stdio+http' : stdioActive ? 'stdio' : 'http',
+      verdictStore: sharedVerdictStore,
+    })
+  }
   return mcpServer
 }
 
@@ -507,6 +583,49 @@ if (bridgeActive) {
     console.error('Bridge server running')
     console.error(`  ${bridgeScheme.toUpperCase()}: ${bridgeScheme}://localhost:${BRIDGE_PORT}`)
     console.error(`  ${bridgeWsScheme.toUpperCase()}:  ${bridgeWsScheme}://localhost:${BRIDGE_PORT}`)
+
+    if (enableDaemon) {
+      let shuttingDown = false
+      let ipcHandle: Awaited<ReturnType<typeof startDaemonIpcServer>> | null = null
+      const shutdownDaemon = async () => {
+        if (shuttingDown) return
+        shuttingDown = true
+        console.error('Shutting down shared bridge daemon...')
+        try {
+          await ipcHandle?.close()
+        } catch {}
+        wss.close()
+        bridgeServer.close(() => process.exit(0))
+        setTimeout(() => process.exit(0), 1_500).unref()
+      }
+
+      startDaemonIpcServer({
+        pool,
+        coordinator,
+        serverVersion: PKG_VERSION,
+        bridgePort: BRIDGE_PORT,
+        bridgeTls,
+        socketPath: daemonSocketPath,
+        onShutdownRequested: () => {
+          void shutdownDaemon()
+        },
+      })
+        .then((handle) => {
+          ipcHandle = handle
+          console.error(`  Daemon IPC: ${handle.socketPath}`)
+        })
+        .catch((err) => {
+          console.error(`Error starting daemon IPC server: ${err instanceof Error ? err.message : String(err)}`)
+          process.exit(1)
+        })
+
+      process.once('SIGTERM', () => {
+        void shutdownDaemon()
+      })
+      process.once('SIGINT', () => {
+        void shutdownDaemon()
+      })
+    }
   })
 }
 
@@ -567,35 +686,62 @@ if (httpActive) {
 // ---------------------------------------------------------------------------
 
 if (stdioActive) {
-  const stdioTransport = new StdioServerTransport()
-  const stdioMcpServer = createMcpServer(
-    () => 'stdio',
-    () => 1,
-  )
-  stdioMcpServer.connect(stdioTransport).then(() => {
+  const startStdio = async () => {
+    if (useSharedDaemonClient && enableBridge) {
+      const entryScript = process.argv[1]
+      if (entryScript) {
+        try {
+          const info = await ensureDaemonRunning({
+            spawnCommand: process.execPath,
+            spawnArgs: [...process.execArgv, entryScript, '--daemon'],
+            env: {
+              ...process.env,
+              BRIDGE_PORT: String(BRIDGE_PORT),
+              BRIDGE_TLS: bridgeTls ? '1' : '0',
+            },
+            waitTimeoutMs: 8_000,
+          })
+          activeBridgeClient = new DaemonBridgeClient(info.socketPath, PKG_VERSION)
+          console.error(`Attached to shared bridge daemon (pid=${info.pid}, socket=${info.socketPath})`)
+        } catch (err) {
+          // Keep DaemonBridgeClient attached so deck_status can diagnose the exact failure layer
+          console.error(
+            `Warning: Could not auto-start shared bridge daemon: ${err instanceof Error ? err.message : String(err)}`,
+          )
+        }
+      }
+    }
+    const stdioTransport = new StdioServerTransport()
+    const stdioMcpServer = createMcpServer(
+      () => 'stdio',
+      () => 1,
+    )
+    await stdioMcpServer.connect(stdioTransport)
     console.error('MCP STDIO transport running')
-  })
+  }
+  void startStdio()
 }
 
 // ---------------------------------------------------------------------------
 // Version check (non-blocking, fire-and-forget)
 // ---------------------------------------------------------------------------
 
-runVersionCheck(PKG_VERSION)
+if (!daemonControlMode) {
+  runVersionCheck(PKG_VERSION)
 
-// ---------------------------------------------------------------------------
-// Startup summary
-// ---------------------------------------------------------------------------
+  const activeInterfaces = [
+    enableDaemon && 'Daemon',
+    stdioActive && 'STDIO',
+    httpActive && `HTTP(:${MCP_HTTP_PORT})`,
+    bridgeActive && `Bridge(:${BRIDGE_PORT})`,
+    useSharedDaemonClient && enableBridge && 'SharedDaemonClient',
+    useLegacyTools ? 'Tools:legacy-26' : 'Tools:v2-7',
+  ]
+    .filter(Boolean)
+    .join(' + ')
 
-const activeInterfaces = [
-  stdioActive && 'STDIO',
-  httpActive && `HTTP(:${MCP_HTTP_PORT})`,
-  bridgeActive && `Bridge(:${BRIDGE_PORT})`,
-]
-  .filter(Boolean)
-  .join(' + ')
-
-console.error(`powerpoint-mcp started [${activeInterfaces}]`)
-if (!bridgeActive) {
-  console.error('  Note: Bridge not active. Tools requiring the add-in will return errors.')
+  console.error(`powerpoint-mcp started [${activeInterfaces}]`)
+  if (!bridgeActive && !useSharedDaemonClient) {
+    console.error('  Note: Bridge not active. Tools requiring the add-in will return errors.')
+  }
 }
