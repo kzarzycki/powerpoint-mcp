@@ -15,6 +15,8 @@ jobs:
         with:
           node-version: '24'
           cache: 'npm'
+      - name: Install Ring-1 rendering dependencies (LibreOffice + poppler-utils)
+        run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends libreoffice-impress poppler-utils fonts-liberation
       - run: npm ci
       - name: Audit production dependencies
         run: npm audit --omit=dev --audit-level=high

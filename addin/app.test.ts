@@ -178,3 +178,181 @@ describe('add-in WebSocket ownership', () => {
     expect(h.sockets).toHaveLength(2)
   })
 })
+
+describe('add-in getCapabilities & executeBatch', () => {
+  it('probes PowerPointApi capability sets without calling PowerPoint.run', () => {
+    const h = harness()
+    h.runTimer()
+    const sock = h.sockets[0]!
+    // Mock WebSocket.OPEN constant
+    ;(h.context.WebSocket as unknown as { OPEN: number }).OPEN = 1
+    ;(sock as unknown as { readyState: number }).readyState = 1
+    sock.open()
+
+    sock.onmessage?.({ data: JSON.stringify({ type: 'command', id: 'cap-1', action: 'getCapabilities', params: {} }) })
+    const reply = JSON.parse(sock.sent.at(-1)!)
+    expect(reply.type).toBe('response')
+    expect(reply.id).toBe('cap-1')
+    expect(reply.data).toHaveProperty('PowerPointApi_1.8', false)
+    expect(reply.data).toHaveProperty('PowerPointApi_1.10', false)
+  })
+
+  it('executes a batch and reports completed, failed, and unattempted ops on partial failure', async () => {
+    const h = harness()
+    h.runTimer()
+    const sock = h.sockets[0]!
+    ;(h.context.WebSocket as unknown as { OPEN: number }).OPEN = 1
+    ;(sock as unknown as { readyState: number }).readyState = 1
+
+    const createdShapes: Array<{ id: string; name: string; text?: string; fillColor?: string }> = []
+    const fakeSlide = {
+      id: 's-1',
+      shapes: {
+        items: createdShapes,
+        load: () => undefined,
+        addTextBox: (text: string) => {
+          const sh = {
+            id: `sh-${createdShapes.length + 1}`,
+            name: 'TextBox',
+            text,
+            fill: {
+              setSolidColor: (c: string) => {
+                sh.fillColor = c
+              },
+            },
+            fillColor: '',
+            textFrame: { textRange: { text, font: {} } },
+            load: () => undefined,
+          }
+          createdShapes.push(sh)
+          return sh
+        },
+      },
+    }
+    h.context.PowerPoint = {
+      run: async (fn: (ctx: unknown) => Promise<unknown>) =>
+        fn({
+          presentation: {
+            slides: { items: [fakeSlide], load: () => undefined },
+          },
+          sync: async () => undefined,
+        }),
+    }
+
+    sock.open()
+    sock.onmessage?.({
+      data: JSON.stringify({
+        type: 'command',
+        id: 'batch-1',
+        action: 'executeBatch',
+        params: {
+          ops: [
+            { op: 'addTextBox', slide: 1, text: 'Hello', left: 48, top: 48, width: 300, height: 50, name: 'Title' },
+            { op: 'setText', slide: 1, shapeId: 'missing-id', text: 'Boom' },
+            { op: 'addTextBox', slide: 1, text: 'Never runs', left: 48, top: 120, width: 300, height: 50 },
+          ],
+        },
+      }),
+    })
+
+    await new Promise((r) => setTimeout(r, 20))
+    const reply = JSON.parse(sock.sent.at(-1)!)
+    expect(reply.type).toBe('response')
+    expect(reply.id).toBe('batch-1')
+    expect(reply.data.completed).toHaveLength(1)
+    expect(reply.data.completed[0].shapeId).toBe('sh-1')
+    expect(reply.data.failed.index).toBe(1)
+    expect(reply.data.failed.message).toContain('missing-id')
+    expect(reply.data.unattempted).toEqual([2])
+  })
+
+  it('resolves numeric slide references to stable slideIds across deleteSlide and pre-validates deleteShapes atomically', async () => {
+    const h = harness()
+    h.runTimer()
+    const sock = h.sockets[0]!
+    ;(h.context.WebSocket as unknown as { OPEN: number }).OPEN = 1
+    ;(sock as unknown as { readyState: number }).readyState = 1
+
+    const deletedShapeLog: string[] = []
+    const makeFakeSlide = (id: string, shapeIds: string[]) => {
+      const shapes = shapeIds.map((sid) => ({
+        id: sid,
+        name: `Shape ${sid}`,
+        textFrame: { textRange: { text: '', font: {} } },
+        delete: () => {
+          deletedShapeLog.push(`${id}:${sid}`)
+        },
+        load: () => undefined,
+      }))
+      const slide = {
+        id,
+        deleted: false,
+        delete: () => {
+          slide.deleted = true
+          const idx = slideList.indexOf(slide)
+          if (idx >= 0) slideList.splice(idx, 1)
+        },
+        shapes: {
+          items: shapes,
+          load: () => undefined,
+        },
+      }
+      return slide
+    }
+
+    const s1 = makeFakeSlide('s-1', ['sh-1'])
+    const s2 = makeFakeSlide('s-2', ['sh-2'])
+    const s3 = makeFakeSlide('s-3', ['sh-3'])
+    const slideList = [s1, s2, s3]
+
+    h.context.PowerPoint = {
+      run: async (fn: (ctx: unknown) => Promise<unknown>) =>
+        fn({
+          presentation: {
+            slides: { items: slideList, load: () => undefined },
+          },
+          sync: async () => undefined,
+        }),
+    }
+
+    sock.open()
+
+    // P1-06: Delete slide 1, then edit numeric slide 2 -> must still target original s-2 (NOT s-3!)
+    sock.onmessage?.({
+      data: JSON.stringify({
+        type: 'command',
+        id: 'batch-stable-id',
+        action: 'executeBatch',
+        params: {
+          ops: [
+            { op: 'deleteSlide', slide: 1 },
+            { op: 'setText', slide: 2, shapeId: 'sh-2', text: 'Updated S2' },
+          ],
+        },
+      }),
+    })
+    await new Promise((r) => setTimeout(r, 20))
+    const reply1 = JSON.parse(sock.sent.at(-1)!)
+    expect(reply1.type).toBe('response')
+    expect(reply1.data.failed).toBeNull()
+    expect(reply1.data.completed).toHaveLength(2)
+    expect(s2.shapes.items[0]!.textFrame.textRange.text).toBe('Updated S2')
+
+    // P1-07: deleteShapes with one valid and one missing shapeId must delete ZERO shapes
+    sock.onmessage?.({
+      data: JSON.stringify({
+        type: 'command',
+        id: 'batch-atomic-del',
+        action: 'executeBatch',
+        params: {
+          ops: [{ op: 'deleteShapes', slide: 1, shapeIds: ['sh-2', 'nonexistent'] }],
+        },
+      }),
+    })
+    await new Promise((r) => setTimeout(r, 20))
+    const reply2 = JSON.parse(sock.sent.at(-1)!)
+    expect(reply2.type).toBe('response')
+    expect(reply2.data.failed).not.toBeNull()
+    expect(deletedShapeLog).toEqual([])
+  })
+})
