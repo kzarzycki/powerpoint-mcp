@@ -151,9 +151,246 @@ function handleCommand(message) {
   if (message.action === 'executeCode') {
     commandQueue.push(() => executeCode(message.params.code, message.id))
     processQueue()
+  } else if (message.action === 'executeBatch') {
+    commandQueue.push(() => executeBatch(message.params.ops || [], message.id))
+    processQueue()
+  } else if (message.action === 'getCapabilities') {
+    handleGetCapabilities(message.id)
   } else {
     sendError(message.id, { message: `Unknown action: ${message.action}` })
   }
+}
+
+/* Probe Office.js PowerPointApi requirement sets (1.1..1.10) */
+function handleGetCapabilities(requestId) {
+  const sets = ['1.1', '1.2', '1.3', '1.4', '1.5', '1.6', '1.7', '1.8', '1.9', '1.10']
+  const caps = {}
+  for (let i = 0; i < sets.length; i++) {
+    const ver = sets[i]
+    try {
+      caps[`PowerPointApi_${ver}`] = Boolean(Office?.context?.requirements?.isSetSupported('PowerPointApi', ver))
+    } catch (_e) {
+      caps[`PowerPointApi_${ver}`] = false
+    }
+  }
+  try {
+    caps.SharedRuntime = Boolean(Office?.context?.requirements?.isSetSupported('SharedRuntime', '1.1'))
+  } catch (_e) {
+    caps.SharedRuntime = false
+  }
+  sendResponse(requestId, caps)
+}
+
+/* Trusted `pp` batch interpreter — executes a validated array of typed operations in one PowerPoint.run() */
+function executeBatch(ops, requestId) {
+  if (typeof PowerPoint === 'undefined') {
+    sendError(requestId, {
+      message: 'PowerPoint not available — running in standalone mode',
+      code: 'NotInOffice',
+    })
+    return Promise.resolve()
+  }
+
+  return PowerPoint.run(async (context) => {
+    const completed = []
+    let failed = null
+    const unattempted = []
+    const slides = context.presentation.slides
+
+    async function resolveSlide(slideOneBased, slideId) {
+      slides.load('items')
+      await context.sync()
+      if (slideId) {
+        for (let i = 0; i < slides.items.length; i++) {
+          if (slides.items[i].id === slideId) return { slide: slides.items[i], index: i }
+        }
+        throw new Error(`Slide id "${slideId}" not found`)
+      }
+      const idx = (slideOneBased || 1) - 1
+      if (idx < 0 || idx >= slides.items.length) {
+        throw new Error(`Slide ${slideOneBased} out of range (1..${slides.items.length})`)
+      }
+      return { slide: slides.items[idx], index: idx }
+    }
+
+    async function findShape(slide, shapeId) {
+      slide.shapes.load('items/id,items/name')
+      await context.sync()
+      for (let i = 0; i < slide.shapes.items.length; i++) {
+        if (slide.shapes.items[i].id === shapeId) return slide.shapes.items[i]
+      }
+      throw new Error(`Shape "${shapeId}" not found`)
+    }
+
+    function applyFont(fontObj, spec) {
+      if (!spec || !fontObj) return
+      if (spec.size !== undefined) fontObj.size = spec.size
+      if (spec.bold !== undefined) fontObj.bold = spec.bold
+      if (spec.italic !== undefined) fontObj.italic = spec.italic
+      if (spec.color) fontObj.color = spec.color
+      if (spec.name) fontObj.name = spec.name
+    }
+
+    for (let opIndex = 0; opIndex < ops.length; opIndex++) {
+      const op = ops[opIndex]
+      try {
+        const opResult = { index: opIndex, op: op.op }
+
+        if (op.op === 'addSlide') {
+          const addOpts = {}
+          if (op.layoutId) addOpts.layoutId = op.layoutId
+          if (op.slideMasterId) addOpts.slideMasterId = op.slideMasterId
+          slides.add(addOpts)
+          await context.sync()
+          slides.load('items')
+          await context.sync()
+          const created = slides.items[slides.items.length - 1]
+          if (typeof op.position === 'number') {
+            created.moveTo(Math.max(0, op.position - 1))
+            await context.sync()
+          }
+          opResult.slideId = created.id
+          opResult.slideCount = slides.items.length
+        } else if (op.op === 'deleteSlide') {
+          const delTarget = await resolveSlide(op.slide, op.slideId)
+          delTarget.slide.delete()
+          await context.sync()
+          opResult.deletedSlideId = delTarget.slide.id
+        } else if (op.op === 'reorderSlide') {
+          const moveTarget = await resolveSlide(op.slide, op.slideId)
+          moveTarget.slide.moveTo(Math.max(0, op.toPosition - 1))
+          await context.sync()
+          opResult.slideId = moveTarget.slide.id
+        } else if (op.op === 'addTextBox' || op.op === 'addShape') {
+          const target = await resolveSlide(op.slide, op.slideId)
+          let shape
+          if (op.op === 'addTextBox') {
+            shape = target.slide.shapes.addTextBox(op.text || '', {
+              left: op.left,
+              top: op.top,
+              width: op.width,
+              height: op.height,
+            })
+          } else {
+            shape = target.slide.shapes.addGeometricShape(op.geometry || 'Rectangle', {
+              left: op.left,
+              top: op.top,
+              width: op.width,
+              height: op.height,
+            })
+            if (op.text !== undefined) {
+              shape.textFrame.textRange.text = op.text
+            }
+          }
+          if (op.name) shape.name = op.name
+          if (op.fill) shape.fill.setSolidColor(op.fill)
+          if (shape.lineFormat) {
+            if (op.lineVisible !== undefined) shape.lineFormat.visible = op.lineVisible
+            if (op.lineColor) shape.lineFormat.color = op.lineColor
+            if (op.lineWeight !== undefined) shape.lineFormat.weight = op.lineWeight
+          }
+          if (op.font) {
+            applyFont(shape.textFrame.textRange.font, op.font)
+          }
+          shape.load('id,name')
+          await context.sync()
+          opResult.shapeId = shape.id
+          opResult.name = shape.name
+        } else if (op.op === 'addTable') {
+          const tblSlide = await resolveSlide(op.slide, op.slideId)
+          const tblShape = tblSlide.slide.shapes.addTable(op.rows, op.cols, {
+            left: op.left,
+            top: op.top,
+            width: op.width,
+            height: op.height,
+            values: op.values,
+          })
+          tblShape.load('id,name')
+          await context.sync()
+          opResult.shapeId = tblShape.id
+        } else if (op.op === 'setText') {
+          const stSlide = await resolveSlide(op.slide, op.slideId)
+          const stShape = await findShape(stSlide.slide, op.shapeId)
+          stShape.textFrame.textRange.text = op.text
+          if (op.font) {
+            applyFont(stShape.textFrame.textRange.font, op.font)
+          }
+          await context.sync()
+          opResult.shapeId = op.shapeId
+        } else if (op.op === 'setStyle') {
+          const sySlide = await resolveSlide(op.slide, op.slideId)
+          const syShape = await findShape(sySlide.slide, op.shapeId)
+          if (op.fill) syShape.fill.setSolidColor(op.fill)
+          if (syShape.lineFormat) {
+            if (op.lineVisible !== undefined) syShape.lineFormat.visible = op.lineVisible
+            if (op.lineColor) syShape.lineFormat.color = op.lineColor
+            if (op.lineWeight !== undefined) syShape.lineFormat.weight = op.lineWeight
+          }
+          if (op.font) {
+            const tf = syShape.getTextFrameOrNullObject()
+            await context.sync()
+            if (!tf.isNullObject) {
+              applyFont(tf.textRange.font, op.font)
+            }
+          }
+          await context.sync()
+          opResult.shapeId = op.shapeId
+        } else if (op.op === 'setGeometry') {
+          const gSlide = await resolveSlide(op.slide, op.slideId)
+          const gShape = await findShape(gSlide.slide, op.shapeId)
+          if (op.left !== undefined) gShape.left = op.left
+          if (op.top !== undefined) gShape.top = op.top
+          if (op.width !== undefined) gShape.width = op.width
+          if (op.height !== undefined) gShape.height = op.height
+          await context.sync()
+          opResult.shapeId = op.shapeId
+        } else if (op.op === 'deleteShapes') {
+          const dsSlide = await resolveSlide(op.slide, op.slideId)
+          const ids = op.shapeIds || []
+          for (let d = 0; d < ids.length; d++) {
+            const doomed = await findShape(dsSlide.slide, ids[d])
+            doomed.delete()
+          }
+          await context.sync()
+          opResult.deletedShapeIds = ids
+        } else if (op.op === 'setBackground') {
+          const bgSlide = await resolveSlide(op.slide, op.slideId)
+          if (bgSlide.slide.background?.fill) {
+            bgSlide.slide.background.fill.setSolidColor(op.color)
+            await context.sync()
+            opResult.color = op.color
+          } else {
+            throw new Error('PowerPointApi 1.10 slide.background.fill is not supported on this host')
+          }
+        } else {
+          throw new Error(`Unsupported batch operation: ${op.op}`)
+        }
+
+        completed.push(opResult)
+      } catch (opErr) {
+        failed = {
+          index: opIndex,
+          op: op.op,
+          message: opErr?.message ? opErr.message : String(opErr),
+        }
+        for (let rem = opIndex + 1; rem < ops.length; rem++) {
+          unattempted.push(rem)
+        }
+        break
+      }
+    }
+
+    return { completed: completed, failed: failed, unattempted: unattempted }
+  })
+    .then((result) => {
+      sendResponse(requestId, result)
+    })
+    .catch((error) => {
+      sendError(requestId, {
+        message: error.message || String(error),
+        code: error.code || 'BatchExecutionError',
+      })
+    })
 }
 
 /* Execute a code string inside PowerPoint.run() via AsyncFunction */

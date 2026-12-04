@@ -178,3 +178,91 @@ describe('add-in WebSocket ownership', () => {
     expect(h.sockets).toHaveLength(2)
   })
 })
+
+describe('add-in getCapabilities & executeBatch', () => {
+  it('probes PowerPointApi capability sets without calling PowerPoint.run', () => {
+    const h = harness()
+    h.runTimer()
+    const sock = h.sockets[0]!
+    // Mock WebSocket.OPEN constant
+    ;(h.context.WebSocket as unknown as { OPEN: number }).OPEN = 1
+    ;(sock as unknown as { readyState: number }).readyState = 1
+    sock.open()
+
+    sock.onmessage?.({ data: JSON.stringify({ type: 'command', id: 'cap-1', action: 'getCapabilities', params: {} }) })
+    const reply = JSON.parse(sock.sent.at(-1)!)
+    expect(reply.type).toBe('response')
+    expect(reply.id).toBe('cap-1')
+    expect(reply.data).toHaveProperty('PowerPointApi_1.8', false)
+    expect(reply.data).toHaveProperty('PowerPointApi_1.10', false)
+  })
+
+  it('executes a batch and reports completed, failed, and unattempted ops on partial failure', async () => {
+    const h = harness()
+    h.runTimer()
+    const sock = h.sockets[0]!
+    ;(h.context.WebSocket as unknown as { OPEN: number }).OPEN = 1
+    ;(sock as unknown as { readyState: number }).readyState = 1
+
+    const createdShapes: Array<{ id: string; name: string; text?: string; fillColor?: string }> = []
+    const fakeSlide = {
+      id: 's-1',
+      shapes: {
+        items: createdShapes,
+        load: () => undefined,
+        addTextBox: (text: string) => {
+          const sh = {
+            id: `sh-${createdShapes.length + 1}`,
+            name: 'TextBox',
+            text,
+            fill: {
+              setSolidColor: (c: string) => {
+                sh.fillColor = c
+              },
+            },
+            fillColor: '',
+            textFrame: { textRange: { text, font: {} } },
+            load: () => undefined,
+          }
+          createdShapes.push(sh)
+          return sh
+        },
+      },
+    }
+    h.context.PowerPoint = {
+      run: async (fn: (ctx: unknown) => Promise<unknown>) =>
+        fn({
+          presentation: {
+            slides: { items: [fakeSlide], load: () => undefined },
+          },
+          sync: async () => undefined,
+        }),
+    }
+
+    sock.open()
+    sock.onmessage?.({
+      data: JSON.stringify({
+        type: 'command',
+        id: 'batch-1',
+        action: 'executeBatch',
+        params: {
+          ops: [
+            { op: 'addTextBox', slide: 1, text: 'Hello', left: 48, top: 48, width: 300, height: 50, name: 'Title' },
+            { op: 'setText', slide: 1, shapeId: 'missing-id', text: 'Boom' },
+            { op: 'addTextBox', slide: 1, text: 'Never runs', left: 48, top: 120, width: 300, height: 50 },
+          ],
+        },
+      }),
+    })
+
+    await new Promise((r) => setTimeout(r, 20))
+    const reply = JSON.parse(sock.sent.at(-1)!)
+    expect(reply.type).toBe('response')
+    expect(reply.id).toBe('batch-1')
+    expect(reply.data.completed).toHaveLength(1)
+    expect(reply.data.completed[0].shapeId).toBe('sh-1')
+    expect(reply.data.failed.index).toBe(1)
+    expect(reply.data.failed.message).toContain('missing-id')
+    expect(reply.data.unattempted).toEqual([2])
+  })
+})
