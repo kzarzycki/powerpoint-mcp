@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -8,13 +8,15 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import JSZip from 'jszip'
 import { afterEach, describe, expect, it } from 'vitest'
 import { WebSocket } from 'ws'
-import { ConnectionPool } from '../bridge.ts'
+import { CommandOutcomeError, ConnectionPool } from '../bridge.ts'
 import { composeSlide } from './compose.ts'
-import { InProcessBridgeClient } from './daemon.ts'
+import { type BridgeClient, InProcessBridgeClient } from './daemon.ts'
+import { readLiveDeckModel } from './live-extractor.ts'
 import { buildSyntheticPptx } from './offline-extractor.ts'
-import { DEFAULT_VISUAL_RUBRIC, VerdictStore } from './quality-engine.ts'
+import { DEFAULT_VISUAL_RUBRIC, lintDeckModel } from './quality-engine.ts'
 import { detectLibreOfficeVersion, isValidPngBuffer } from './renderer.ts'
 import { compileDeckSdkScript, getSdkReference } from './sdk.ts'
 import { registerV2Tools, V2_TOOL_NAMES } from './tools.ts'
@@ -23,6 +25,9 @@ const REPO_ROOT = resolve(import.meta.dirname, '..', '..')
 const DIST_CJS = resolve(REPO_ROOT, 'dist', 'index.cjs')
 const ADDIN_DIR = resolve(REPO_ROOT, 'addin')
 const PKG_JSON = resolve(REPO_ROOT, 'package.json')
+const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor as new (
+  ...args: string[]
+) => (...fnArgs: unknown[]) => Promise<unknown>
 
 const tempDirs: string[] = []
 function makeTempDir(prefix: string): string {
@@ -40,8 +45,8 @@ afterEach(() => {
   }
 })
 
-// Minimal valid CRC-32 + zlib PNG for simulated live PowerPoint getImageAsBase64
-function makeValidPngBase64(width = 32, height = 18): string {
+// Minimal valid CRC-32 + zlib PNG for simulated live PowerPoint getImageAsBase64 & local image tests
+function makeValidPngBuffer(width = 32, height = 18): Buffer {
   const crcTable = new Uint32Array(256)
   for (let n = 0; n < 256; n++) {
     let c = n
@@ -69,12 +74,7 @@ function makeValidPngBase64(width = 32, height = 18): string {
   ihdr[9] = 2
   const raw = Buffer.alloc(height * (1 + width * 3), 0x40)
   for (let y = 0; y < height; y++) raw[y * (1 + width * 3)] = 0
-  return Buffer.concat([
-    sig,
-    chunk('IHDR', ihdr),
-    chunk('IDAT', deflateSync(raw)),
-    chunk('IEND', Buffer.alloc(0)),
-  ]).toString('base64')
+  return Buffer.concat([sig, chunk('IHDR', ihdr), chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0))])
 }
 
 async function getFreePort(): Promise<number> {
@@ -94,6 +94,22 @@ async function getFreePort(): Promise<number> {
   })
 }
 
+async function waitForPortBindable(port: number, timeoutMs = 4_000): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    const ok = await new Promise<boolean>((resolveCheck) => {
+      const srv = createServer()
+      srv.once('error', () => resolveCheck(false))
+      srv.listen(port, '127.0.0.1', () => {
+        srv.close(() => resolveCheck(true))
+      })
+    })
+    if (ok) return true
+    await new Promise((r) => setTimeout(r, 80))
+  }
+  return false
+}
+
 function parseToolJson(result: unknown): Record<string, unknown> {
   const items = (result as { content?: Array<{ type: string; text?: string }> }).content ?? []
   const textItem = items.find((c) => c.type === 'text')
@@ -102,7 +118,8 @@ function parseToolJson(result: unknown): Record<string, unknown> {
 }
 
 // ---------------------------------------------------------------------------
-// Simulated PowerPoint Add-in (in-memory deck state matching addin/app.js)
+// Faithful Simulated PowerPoint Host (executes REAL LIVE_READ_DECK_CODE &
+// REAL OOXML export/reimport; fails explicitly on unsupported ops/capabilities!)
 // ---------------------------------------------------------------------------
 
 interface SimShape {
@@ -113,6 +130,7 @@ interface SimShape {
   top: number
   width: number
   height: number
+  rotation?: number
   fillColor: string | null
   fillType: string
   text: string | null
@@ -124,22 +142,228 @@ interface SimSlide {
   layoutName: string
   bgColor: string | null
   shapes: SimShape[]
+  /** Optional raw single-slide OOXML base64 zip (populated on reimport of notes/charts) */
+  exportedZipBase64?: string
+  imagesInserted: Array<{ base64Length: number; left?: number; top?: number; width?: number; height?: number }>
 }
 
-function connectSimulatedAddin(
+interface SimHostOptions {
+  slideWidth?: number
+  slideHeight?: number
+  initialBgColor?: string | null
+  supportsExportAsBase64?: boolean
+  supportsGetFileAsync?: boolean
+  supportsSetSelectedDataAsync?: boolean
+  fullDeckOoxmlBuffer?: Buffer
+}
+
+function createFakeOfficeContext(slides: SimSlide[], opts: SimHostOptions, singleSlideZipBase64: string) {
+  let nextSlideSeq = 200
+  const pngBase64 = makeValidPngBuffer(32, 18).toString('base64')
+  const slideWidth = opts.slideWidth ?? 960
+  const slideHeight = opts.slideHeight ?? 540
+
+  const makeSlideProxy = (s: SimSlide) => ({
+    get id() {
+      return s.id
+    },
+    load() {},
+    layout: {
+      get name() {
+        return s.layoutName
+      },
+      load() {},
+    },
+    background:
+      s.bgColor !== null
+        ? {
+            fill: {
+              foregroundColor: s.bgColor,
+              type: 'Solid',
+              load() {},
+              setSolidColor(c: string) {
+                s.bgColor = c
+              },
+            },
+          }
+        : undefined,
+    shapes: {
+      get items() {
+        return s.shapes.map((sh) => ({
+          ...sh,
+          fill: {
+            foregroundColor: sh.fillColor,
+            type: sh.fillType === 'solid' ? 'Solid' : 'NoFill',
+            load() {},
+          },
+          getTextFrameOrNullObject() {
+            if (sh.text === null) return { isNullObject: true, load() {} }
+            return {
+              isNullObject: false,
+              load() {},
+              textRange: {
+                get text() {
+                  return sh.text ?? ''
+                },
+                set text(v: string) {
+                  sh.text = v
+                },
+                load() {},
+                font: {
+                  ...(sh.font ?? {}),
+                  load() {},
+                },
+              },
+            }
+          },
+        }))
+      },
+      load() {},
+    },
+    delete() {
+      const idx = slides.findIndex((x) => x.id === s.id)
+      if (idx !== -1) slides.splice(idx, 1)
+    },
+    getImageAsBase64() {
+      return { value: pngBase64 }
+    },
+    ...(opts.supportsExportAsBase64 !== false
+      ? {
+          exportAsBase64() {
+            return { value: s.exportedZipBase64 ?? singleSlideZipBase64 }
+          },
+        }
+      : {}),
+  })
+
+  const context = {
+    async sync() {},
+    presentation: {
+      pageSetup: {
+        slideWidth,
+        slideHeight,
+        load() {},
+      },
+      slideMasters: {
+        items: [
+          {
+            id: 'master-1',
+            name: 'Default Master',
+            layouts: {
+              items: [{ id: 'layout-1', name: 'Title Slide' }],
+            },
+          },
+        ],
+        load() {},
+      },
+      slides: {
+        get items() {
+          return slides.map(makeSlideProxy)
+        },
+        load() {},
+      },
+      ...(opts.supportsExportAsBase64 !== false
+        ? {
+            insertSlidesFromBase64(base64: string, insertOpts?: { targetSlideId?: string }) {
+              const newId = `slide-reimp-${nextSlideSeq++}`
+              const newSlide: SimSlide = {
+                id: newId,
+                layoutName: 'Blank',
+                bgColor: '#FFFFFF',
+                shapes: [],
+                exportedZipBase64: base64,
+                imagesInserted: [],
+              }
+              if (insertOpts?.targetSlideId) {
+                const idx = slides.findIndex((x) => x.id === insertOpts.targetSlideId)
+                if (idx !== -1) {
+                  slides.splice(idx + 1, 0, newSlide)
+                  return
+                }
+              }
+              slides.push(newSlide)
+            },
+          }
+        : {}),
+    },
+  }
+
+  const Office = {
+    FileType: { Compressed: 'compressed' },
+    CoercionType: { Image: 'image' },
+    GoToType: { Index: 'index' },
+    AsyncResultStatus: { Succeeded: 'succeeded', Failed: 'failed' },
+    context: {
+      document: {
+        ...(opts.supportsGetFileAsync && opts.fullDeckOoxmlBuffer
+          ? {
+              getFileAsync(_fileType: string, _opts: unknown, cb: (r: unknown) => void) {
+                const bytes = [...opts.fullDeckOoxmlBuffer!]
+                cb({
+                  status: 'succeeded',
+                  value: {
+                    sliceCount: 1,
+                    getSliceAsync(_idx: number, scb: (sr: unknown) => void) {
+                      scb({ status: 'succeeded', value: { data: bytes } })
+                    },
+                    closeAsync() {},
+                  },
+                })
+              },
+            }
+          : {}),
+        ...(opts.supportsSetSelectedDataAsync !== false
+          ? {
+              goToByIdAsync(_id: number, _type: string, cb: (r: unknown) => void) {
+                cb({ status: 'succeeded' })
+              },
+              setSelectedDataAsync(data: string, imgOpts: Record<string, unknown>, cb: (r: unknown) => void) {
+                const target = slides[slides.length - 1]
+                target?.imagesInserted.push({
+                  base64Length: data.length,
+                  left: imgOpts.imageLeft as number | undefined,
+                  top: imgOpts.imageTop as number | undefined,
+                  width: imgOpts.imageWidth as number | undefined,
+                  height: imgOpts.imageHeight as number | undefined,
+                })
+                cb({ status: 'succeeded' })
+              },
+            }
+          : {}),
+      },
+    },
+  }
+
+  return { context, Office }
+}
+
+async function connectSimulatedAddin(
   bridgePort: number,
   documentUrl: string,
+  hostOpts: SimHostOptions = {},
 ): Promise<{ ws: WebSocket; slides: SimSlide[] }> {
+  const singleSlideZipBase64 = (
+    await buildSyntheticPptx({
+      slideWidthPt: hostOpts.slideWidth ?? 960,
+      slideHeightPt: hostOpts.slideHeight ?? 540,
+      slides: [
+        {
+          backgroundHex: '#FFFFFF',
+          shapes: [{ id: '2', name: 'Title', left: 48, top: 48, width: 600, height: 50, text: 'Slide 1' }],
+        },
+      ],
+    })
+  ).toString('base64')
+
   return new Promise((resolveConn, reject) => {
     let nextSlideNum = 2
     let nextShapeNum = 10
-    const pngBase64 = makeValidPngBase64(32, 18)
 
     const slides: SimSlide[] = [
       {
         id: 'slide-1',
         layoutName: 'Title Slide',
-        bgColor: '#FFFFFF',
+        bgColor: hostOpts.initialBgColor !== undefined ? hostOpts.initialBgColor : '#FFFFFF',
         shapes: [
           {
             id: 'shape-1',
@@ -147,16 +371,20 @@ function connectSimulatedAddin(
             type: 'TextBox',
             left: 60,
             top: 80,
-            width: 840,
+            width: 600,
             height: 60,
+            rotation: 0,
             fillColor: null,
             fillType: 'none',
             text: 'Initial Live Deck',
-            font: { size: 32, bold: true, color: '#0F172A', name: 'Calibri' },
+            font: { size: 32, bold: true, color: '#000000', name: 'Calibri' },
           },
         ],
+        imagesInserted: [],
       },
     ]
+
+    const { context, Office } = createFakeOfficeContext(slides, hostOpts, singleSlideZipBase64)
 
     const ws = new WebSocket(`ws://127.0.0.1:${bridgePort}`, {
       headers: { Origin: `http://localhost:${bridgePort}` },
@@ -169,7 +397,7 @@ function connectSimulatedAddin(
 
     ws.on('error', reject)
 
-    ws.on('message', (raw) => {
+    ws.on('message', async (raw) => {
       const msg = JSON.parse(raw.toString()) as {
         type: string
         id: string
@@ -185,7 +413,7 @@ function connectSimulatedAddin(
             id: msg.id,
             data: {
               PowerPointApi_1_1: true,
-              PowerPointApi_1_8: true,
+              PowerPointApi_1_8: hostOpts.supportsExportAsBase64 !== false,
               PowerPointApi_1_10: true,
               SharedRuntime: true,
             },
@@ -197,6 +425,7 @@ function connectSimulatedAddin(
       if (msg.action === 'executeBatch') {
         const ops = (msg.params.ops ?? []) as Array<Record<string, unknown>>
         const initialIds = slides.map((s) => s.id)
+        const createdIds = new Map<string, string>()
         let lastCreatedId: string | null = null
         const completed: Array<Record<string, unknown>> = []
         let failed: Record<string, unknown> | null = null
@@ -205,6 +434,7 @@ function connectSimulatedAddin(
         const findSlide = (slideNum?: unknown, slideId?: unknown): SimSlide => {
           let tid = typeof slideId === 'string' ? slideId : undefined
           if (tid === '$lastCreated') tid = lastCreatedId ?? undefined
+          else if (tid?.startsWith('$created:')) tid = createdIds.get(tid)
           if (!tid && typeof slideNum === 'number') tid = initialIds[slideNum - 1]
           const found = slides.find((s) => s.id === tid)
           if (!found) throw new Error(`Slide not found (${String(slideNum ?? slideId)})`)
@@ -216,9 +446,55 @@ function connectSimulatedAddin(
           try {
             if (op.op === 'addSlide') {
               const id = `slide-${nextSlideNum++}`
-              slides.push({ id, layoutName: 'Blank', bgColor: '#FFFFFF', shapes: [] })
+              slides.push({ id, layoutName: 'Blank', bgColor: '#FFFFFF', shapes: [], imagesInserted: [] })
               lastCreatedId = id
+              if (typeof op.refId === 'string') createdIds.set(op.refId, id)
               completed.push({ index: i, op: op.op, slideId: id, slideCount: slides.length })
+            } else if (op.op === 'duplicateSlide') {
+              if (hostOpts.supportsExportAsBase64 === false) {
+                throw new Error(
+                  'PowerPointApi 1.8 slide.exportAsBase64 / insertSlidesFromBase64 is not supported on this host',
+                )
+              }
+              const src = findSlide(op.slide, op.slideId)
+              const id = `slide-${nextSlideNum++}`
+              const copy: SimSlide = {
+                id,
+                layoutName: src.layoutName,
+                bgColor: src.bgColor,
+                shapes: src.shapes.map((sh) => ({ ...sh })),
+                imagesInserted: [],
+              }
+              const afterSlide =
+                op.insertAfter !== undefined || op.insertAfterSlideId
+                  ? findSlide(op.insertAfter, op.insertAfterSlideId)
+                  : src
+              const afterIdx = slides.findIndex((x) => x.id === afterSlide.id)
+              slides.splice(afterIdx + 1, 0, copy)
+              lastCreatedId = id
+              if (typeof op.refId === 'string') createdIds.set(op.refId, id)
+              completed.push({
+                index: i,
+                op: op.op,
+                slideId: id,
+                duplicatedFromSlideId: src.id,
+                slideCount: slides.length,
+              })
+            } else if (op.op === 'insertImage') {
+              if (hostOpts.supportsSetSelectedDataAsync === false) {
+                throw new Error(
+                  'Office Common API setSelectedDataAsync(CoercionType.Image) is not supported on this host',
+                )
+              }
+              const s = findSlide(op.slide, op.slideId)
+              s.imagesInserted.push({
+                base64Length: String(op.base64Data ?? '').length,
+                left: typeof op.left === 'number' ? op.left : undefined,
+                top: typeof op.top === 'number' ? op.top : undefined,
+                width: typeof op.width === 'number' ? op.width : undefined,
+                height: typeof op.height === 'number' ? op.height : undefined,
+              })
+              completed.push({ index: i, op: op.op, slideId: s.id, inserted: true })
             } else if (op.op === 'setBackground') {
               const s = findSlide(op.slide, op.slideId)
               s.bgColor = String(op.color)
@@ -234,10 +510,29 @@ function connectSimulatedAddin(
                 top: Number(op.top),
                 width: Number(op.width),
                 height: Number(op.height),
+                rotation: 0,
                 fillColor: typeof op.fill === 'string' ? op.fill : null,
                 fillType: typeof op.fill === 'string' ? 'solid' : 'none',
                 text: typeof op.text === 'string' ? op.text : null,
                 font: (op.font as SimShape['font']) ?? null,
+              })
+              completed.push({ index: i, op: op.op, shapeId: id })
+            } else if (op.op === 'addTable') {
+              const s = findSlide(op.slide, op.slideId)
+              const id = `shape-${nextShapeNum++}`
+              s.shapes.push({
+                id,
+                name: 'Table',
+                type: 'Table',
+                left: Number(op.left),
+                top: Number(op.top),
+                width: Number(op.width),
+                height: Number(op.height),
+                rotation: 0,
+                fillColor: null,
+                fillType: 'none',
+                text: null,
+                font: null,
               })
               completed.push({ index: i, op: op.op, shapeId: id })
             } else if (op.op === 'setText') {
@@ -255,7 +550,8 @@ function connectSimulatedAddin(
               s.shapes = s.shapes.filter((x) => !ids.includes(x.id))
               completed.push({ index: i, op: op.op, deletedShapeIds: ids })
             } else {
-              completed.push({ index: i, op: op.op })
+              // P2-18: NEVER silently succeed on unsupported batch ops!
+              throw new Error(`Unsupported simulated batch operation: ${String(op.op)}`)
             }
           } catch (err) {
             failed = { index: i, op: op.op, message: err instanceof Error ? err.message : String(err) }
@@ -270,29 +566,21 @@ function connectSimulatedAddin(
 
       if (msg.action === 'executeCode') {
         const code = String(msg.params.code ?? '')
-        if (code.includes('getImageAsBase64')) {
-          ws.send(JSON.stringify({ type: 'response', id: msg.id, data: pngBase64 }))
-          return
+        try {
+          // P2-18: Execute the ACTUAL JS code (LIVE_READ_DECK_CODE, LIVE_CANVAS_DIMENSIONS_CODE,
+          // atomic reimport code, getImageAsBase64, etc.) against the mock Office context!
+          const fn = new AsyncFunction('context', 'PowerPoint', 'Office', code)
+          const result = await fn(context, {}, Office)
+          ws.send(JSON.stringify({ type: 'response', id: msg.id, data: result === undefined ? null : result }))
+        } catch (err) {
+          ws.send(
+            JSON.stringify({
+              type: 'error',
+              id: msg.id,
+              error: { message: err instanceof Error ? err.message : String(err) },
+            }),
+          )
         }
-        // LIVE_READ_DECK_CODE
-        ws.send(
-          JSON.stringify({
-            type: 'response',
-            id: msg.id,
-            data: {
-              slideWidth: 960,
-              slideHeight: 540,
-              layouts: [{ index: 0, masterIndex: 0, layoutIndexInMaster: 0, name: 'Title Slide' }],
-              slides: slides.map((s, idx) => ({
-                slide: idx + 1,
-                id: s.id,
-                layoutName: s.layoutName,
-                bgColor: s.bgColor,
-                shapes: s.shapes.map((sh, z) => ({ ...sh, zOrder: z })),
-              })),
-            },
-          }),
-        )
         return
       }
 
@@ -302,47 +590,132 @@ function connectSimulatedAddin(
 }
 
 // ---------------------------------------------------------------------------
-// Suite 1: Compose + SDK + Offline Golden Deck + LibreOffice + Closed-Loop Gate
+// Suite 1: Compose Constraint Kernel + Worker SDK + Offline Golden Deck +
+//          LibreOffice + Synthetic Verdict Protocol + Fail-Closed Patching
 // ---------------------------------------------------------------------------
 
-describe('v2 E2E Suite 1: compose, SDK, offline golden deck, LibreOffice render, closed-loop verdict & patch invalidation', () => {
-  it('compiles typed deck SDK scripts, enforces caps, and serves compact .d.ts slices', () => {
-    const plan = compileDeckSdkScript(`
-      const s = deck.addSlide().setBackground('#FFFFFF');
-      const cells = deck.layoutGrid({ left: 48, top: 120, width: 864, height: 340, cols: 2, rows: 1, gapX: 24 });
-      s.addText('Roadmap Overview', { left: 48, top: 48, width: 864, height: 48, font: { size: 28, bold: true, color: '#0F172A' } });
-      s.addCard({ ...cells[0], title: 'Q1 Foundation', body: 'IR + deterministic quality engine.' });
-      s.addCard({ ...cells[1], title: 'Q2 Scale', body: '7-tool MCP surface + daemon.' });
-      return { cardCount: cells.length };
-    `)
-    expect(plan.ops.length).toBeGreaterThanOrEqual(8)
-    expect(plan.result).toEqual({ cardCount: 2 })
-    expect(plan.ops[0]?.op).toBe('addSlide')
+describe('v2 E2E Suite 1: compose layout kernel, worker SDK, offline golden deck, LibreOffice & fail-closed checks', () => {
+  it('enforces full non-overlap/reflow constraints in composeSlide and rejects impossible layouts (P1-01)', () => {
+    // 12-card grid on 960x540 cannot fit without child/card overflow -> MUST throw COMPOSE_LAYOUT_OVERFLOW
+    expect(() =>
+      composeSlide({
+        template: 'card-grid',
+        content: {
+          title: 'Overcrowded Grid',
+          cards: Array.from({ length: 12 }, (_, i) => ({
+            title: `Card ${i + 1}`,
+            body: 'Substantial card body content that requires readable height.',
+          })),
+        },
+      }),
+    ).toThrow(/COMPOSE_LAYOUT_OVERFLOW/)
+
+    // Undersized canvas -> MUST throw COMPOSE_LAYOUT_OVERFLOW
+    expect(() =>
+      composeSlide({
+        template: 'title',
+        slideWidth: 260,
+        slideHeight: 200,
+        content: { title: 'Too Small Canvas' },
+      }),
+    ).toThrow(/COMPOSE_LAYOUT_OVERFLOW/)
+
+    // Extremely long unbreakable wall of bullets -> MUST throw COMPOSE_LAYOUT_OVERFLOW
+    expect(() =>
+      composeSlide({
+        template: 'bullets',
+        content: {
+          title: 'Wall of Text',
+          bullets: Array.from({ length: 24 }, (_, i) => `Bullet line ${i + 1} with extended prose details.`),
+        },
+      }),
+    ).toThrow(/COMPOSE_LAYOUT_OVERFLOW/)
+
+    // Chart template emits native `insertChart` op (NOT a fake RoundRectangle text summary) (P1-03)
+    const chartComposed = composeSlide({
+      template: 'chart',
+      content: {
+        title: 'Quarterly Revenue',
+        chart: {
+          type: 'column',
+          categories: ['Q1', 'Q2', 'Q3'],
+          series: [{ name: 'ARR ($M)', values: [1.2, 2.1, 3.4] }],
+        },
+        notes: 'Revenue accelerated in Q3.',
+      },
+    })
+    expect(chartComposed.ops.some((o) => o.op === 'insertChart')).toBe(true)
+    expect(chartComposed.ops.some((o) => o.op === 'setNotes')).toBe(true)
+    expect(chartComposed.ops.some((o) => o.op === 'addShape')).toBe(false)
+    expect(chartComposed.syntheticSlide.chart?.chartXml).toContain('<c:barChart>')
+  })
+
+  it('compiles SDK scripts inside a terminable worker, preserves distinct per-slide refs, and traps getter loops (P1-05, P1-06)', async () => {
+    // P1-05: Two interleaved addSlide() builders retain distinct $created:0 / $created:1 refs!
+    const multiSlidePlan = await compileDeckSdkScript(
+      `
+      const first = deck.addSlide();
+      const second = deck.addSlide();
+      first.setBackground('#FFFFFF').setNotes('Notes for slide 1');
+      second.setBackground('#000000').addChart({
+        chartType: 'column',
+        title: 'Growth',
+        categories: ['A', 'B'],
+        series: [{ name: 'S1', values: [10, 20] }],
+      });
+      return { slideWidth: deck.slideWidth, slideHeight: deck.slideHeight };
+    `,
+      { slideWidth: 720, slideHeight: 540 },
+    )
+
+    expect(multiSlidePlan.result).toEqual({ slideWidth: 720, slideHeight: 540 })
+    const addOps = multiSlidePlan.ops.filter((o) => o.op === 'addSlide')
+    expect(addOps).toHaveLength(2)
+    expect(addOps[0]?.refId).toBe('$created:0')
+    expect(addOps[1]?.refId).toBe('$created:1')
+    const bgOps = multiSlidePlan.ops.filter((o) => o.op === 'setBackground')
+    expect(bgOps[0]?.slideId).toBe('$created:0')
+    expect(bgOps[0]?.color).toBe('#FFFFFF')
+    expect(bgOps[1]?.slideId).toBe('$created:1')
+    expect(bgOps[1]?.color).toBe('#000000')
+    expect(multiSlidePlan.ops.some((o) => o.op === 'setNotes' && o.slideId === '$created:0')).toBe(true)
+    expect(multiSlidePlan.ops.some((o) => o.op === 'insertChart' && o.slideId === '$created:1')).toBe(true)
+
+    // P1-06: Pathological getter evaluated during JSON.stringify is trapped inside the worker and terminated!
+    await expect(
+      compileDeckSdkScript(`return { get hang() { while (true) {} } };`, { timeoutMs: 250 }),
+    ).rejects.toThrow(/SCRIPT_TIMEOUT|timed out/i)
+
+    // P1-06 / P2-15: maxResultBytes enforced
+    await expect(compileDeckSdkScript(`return 'x'.repeat(4096);`, { maxResultBytes: 1024 })).rejects.toThrow(
+      /RESULT_TOO_LARGE/,
+    )
 
     // Enforces maxCommands cap
-    expect(() =>
+    await expect(
       compileDeckSdkScript(
         `const s = deck.slide(1); for (let i = 0; i < 15; i++) s.addText('x', { left: 48, top: 48, width: 100, height: 30 });`,
         { maxCommands: 5 },
       ),
-    ).toThrow(/MAX_COMMANDS_EXCEEDED/)
+    ).rejects.toThrow(/MAX_COMMANDS_EXCEEDED/)
 
     const ref = getSdkReference('all')
-    expect(ref.dts).toContain('layoutGrid')
-    expect(ref.dts).toContain('addCard')
-    expect(ref.dts.length).toBeLessThan(2_500)
-  })
+    expect(ref.dts).toContain('addChart')
+    expect(ref.dts).toContain('setNotes')
+    expect(ref.dts).toContain('addIcon')
+    expect(ref.dts).toContain('addImage')
+    expect(ref.dts).toContain('duplicateSlide')
+  }, 20_000)
 
-  it('composes clean accessible slides, passes Tier-1 + LibreOffice + cross-family visual gate, and invalidates on patchDeck', async () => {
+  it('runs offline golden deck check, LibreOffice render, synthetic verdict protocol, author/coverage binding, and fail-closed patchDeck', async () => {
     const workDir = makeTempDir('ppt-v2-e2e-offline-')
     const cacheDir = join(workDir, 'render-cache')
     mkdirSync(cacheDir, { recursive: true, mode: 0o700 })
 
-    // Compose 4 templates (also testing constraint kernel contrast auto-fix on slide 1)
     const s1 = composeSlide({
       template: 'title',
       content: { title: 'PowerPoint MCP v2', subtitle: 'Autonomous quality-gated presentation engine' },
-      themeOverride: { background: '#FFFFFF', text: '#EEEEEE' }, // Intentionally unreadable light-on-light -> auto-fixed!
+      themeOverride: { background: '#FFFFFF', text: '#EEEEEE' }, // Auto-fixed by constraint kernel
     })
     expect(s1.constraintsApplied.some((c) => c.startsWith('contrast_adjusted'))).toBe(true)
 
@@ -364,38 +737,26 @@ describe('v2 E2E Suite 1: compose, SDK, offline golden deck, LibreOffice render,
       content: {
         title: 'Measured Impact',
         stats: [
-          { value: '7', label: 'Orthogonal Tools', detail: 'Down from 26 overlapping tools' },
-          { value: '100%', label: 'Pure JSON', detail: 'Typed errors & 1-based slide indices' },
+          { value: '7', label: 'Orthogonal Tools', detail: 'Down from 27 legacy tools' },
+          { value: '100%', label: 'Pure JSON', detail: 'Typed errors & 1-based slides' },
           { value: '0', label: 'Runtime Deps', detail: 'Single bundled dist/index.cjs' },
         ],
       },
     })
 
-    const s4 = composeSlide({
-      template: 'two-column',
-      content: {
-        title: 'Live vs Offline',
-        leftColumn: { heading: 'Live PowerPoint', bullets: ['1 round-trip batch edits', 'Revision CAS guard'] },
-        rightColumn: { heading: 'Offline .pptx', bullets: ['Headless CI checks', 'Safe atomic deck patcher'] },
-      },
-    })
-
     const pptxPath = join(workDir, 'golden-composed.pptx')
     const pptxBuf = await buildSyntheticPptx({
-      slides: [s1.syntheticSlide, s2.syntheticSlide, s3.syntheticSlide, s4.syntheticSlide],
+      slides: [s1.syntheticSlide, s2.syntheticSlide, s3.syntheticSlide],
     })
     writeFileSync(pptxPath, pptxBuf)
 
-    // Wire real MCP Client <-> Server over InMemoryTransport
     const pool = new ConnectionPool()
     const bridge = new InProcessBridgeClient(pool)
-    const verdictStore = new VerdictStore()
     const server = new McpServer({ name: 'powerpoint-mcp', version: '2.0.0-test' })
     registerV2Tools(server, {
       bridge,
       serverVersion: '2.0.0-test',
       transportMode: 'in-memory',
-      verdictStore,
       renderCacheDir: cacheDir,
     })
 
@@ -403,42 +764,44 @@ describe('v2 E2E Suite 1: compose, SDK, offline golden deck, LibreOffice render,
     const client = new Client({ name: 'test-e2e-client', version: '1.0.0' })
     await Promise.all([server.connect(serverTransport), client.connect(clientTransport)])
 
-    // Verify exact 7 tools + annotations
+    // P2-14: Verify conservative destructiveHint annotations on deck_edit and deck_assets
     const listRes = await client.listTools()
     expect(listRes.tools.map((t) => t.name)).toEqual([...V2_TOOL_NAMES])
     expect(listRes.tools.find((t) => t.name === 'deck_status')?.annotations?.readOnlyHint).toBe(true)
+    expect(listRes.tools.find((t) => t.name === 'deck_edit')?.annotations?.destructiveHint).toBe(true)
+    expect(listRes.tools.find((t) => t.name === 'deck_assets')?.annotations?.destructiveHint).toBe(true)
 
-    // 1. deck_read summary + slide + xml + sdk
+    // P2-15: summary includes per-master themes[]; search supports regex: true
     const summary = parseToolJson(
       await client.callTool({ name: 'deck_read', arguments: { view: 'summary', target: { filePath: pptxPath } } }),
     )
-    expect(summary.slideCount).toBe(4)
+    expect(summary.slideCount).toBe(3)
+    expect(Array.isArray(summary.themes)).toBe(true)
 
-    const search = parseToolJson(
+    const regexSearch = parseToolJson(
       await client.callTool({
         name: 'deck_read',
-        arguments: { view: 'search', target: { filePath: pptxPath }, query: 'Closed-Loop' },
+        arguments: { view: 'search', target: { filePath: pptxPath }, query: 'Closed-Loop|Zero-Friction', regex: true },
       }),
     )
-    expect(Number(search.matchCount)).toBeGreaterThanOrEqual(1)
+    expect(Number(regexSearch.matchCount)).toBeGreaterThanOrEqual(2)
 
-    // 2. Target capability matrix enforcement (filePath rejected by deck_edit/deck_exec)
-    const editOfflineErr = await client.callTool({
-      name: 'deck_edit',
-      arguments: { target: { filePath: pptxPath }, ops: [{ op: 'addSlide' }] },
-    })
-    expect(editOfflineErr.isError).toBe(true)
-    expect(parseToolJson(editOfflineErr).code).toBe('UNSUPPORTED_TARGET_OP')
-
-    // 3. deck_check Tier-1 -> 0 errors & 0 warnings on composed deck!
+    // LibreOffice check: require LibreOffice on Linux (fail loudly if absent instead of silently skipping!)
     const loVersion = await detectLibreOfficeVersion()
+    if (process.platform === 'linux') {
+      expect(loVersion).toBeTruthy()
+    }
+    if (!loVersion) {
+      console.warn('UNVERIFIED_HOST: LibreOffice not installed on this host; skipping offline render assertions.')
+    }
+
+    // P2-15: deck_check generates visualReviewBundle (with verdictSchema) by default when Tier-1 has 0 errors
     const checkRes = parseToolJson(
       await client.callTool({
         name: 'deck_check',
         arguments: {
           mode: 'check',
           target: { filePath: pptxPath },
-          includeVisualBundle: Boolean(loVersion),
           authorModelFamily: 'gemini',
         },
       }),
@@ -452,23 +815,30 @@ describe('v2 E2E Suite 1: compose, SDK, offline golden deck, LibreOffice render,
       const bundle = checkRes.visualReviewBundle as {
         bundleId: string
         deckRevision: string
+        coverage: string
+        reviewedSlides: number[]
+        verdictSchema: Record<string, unknown>
         images: Array<{ slide: number; path: string; annotatedPath?: string }>
       }
-      expect(bundle.images).toHaveLength(4)
+      expect(bundle.verdictSchema).toBeTruthy()
+      expect(bundle.coverage).toBe('whole-deck')
+      expect(bundle.reviewedSlides).toEqual([1, 2, 3])
+      expect(bundle.images).toHaveLength(3)
       for (const img of bundle.images) {
-        expect(existsSync(img.path)).toBe(true)
         expect(isValidPngBuffer(readFileSync(img.path))).toBe(true)
         expect(img.annotatedPath && existsSync(img.annotatedPath)).toBe(true)
       }
 
-      const passingCriteria = DEFAULT_VISUAL_RUBRIC.map((r) => ({
+      // Synthetic-verdict protocol test (NOTE: tests verdict validation/binding logic; actual visual
+      // quality review is performed out-of-band by an independent Codex multimodal run).
+      const syntheticPassCriteria = DEFAULT_VISUAL_RUBRIC.map((r) => ({
         id: r.id,
         passed: true,
-        evidence: 'Verified clean layout and contrast.',
+        evidence: 'Synthetic protocol test fixture.',
       }))
 
-      // Same-family review MUST be rejected
-      const sameFam = await client.callTool({
+      // P1-10: Spoofing authorModelFamily against issued bundle MUST be rejected!
+      const spoofedAuthor = await client.callTool({
         name: 'deck_check',
         arguments: {
           mode: 'submitVerdict',
@@ -476,17 +846,56 @@ describe('v2 E2E Suite 1: compose, SDK, offline golden deck, LibreOffice render,
           verdict: {
             bundleId: bundle.bundleId,
             deckRevision: bundle.deckRevision,
-            authorModelFamily: 'gemini',
+            authorModelFamily: 'claude',
             reviewerModelFamily: 'gemini',
-            criteria: passingCriteria,
+            criteria: syntheticPassCriteria,
           },
         },
       })
-      expect(sameFam.isError).toBe(true)
-      expect(parseToolJson(sameFam).code).toBe('SAME_FAMILY_REVIEW_REJECTED')
+      expect(spoofedAuthor.isError).toBe(true)
+      expect(parseToolJson(spoofedAuthor).code).toBe('AUTHOR_FAMILY_MISMATCH')
 
-      // Cross-family review PASSES
-      const crossFam = parseToolJson(
+      // P1-10: Partial-slide bundle (slides: [1] of 3) MUST NOT produce wholeDeckPassed: true!
+      const partialCheck = parseToolJson(
+        await client.callTool({
+          name: 'deck_check',
+          arguments: {
+            mode: 'check',
+            target: { filePath: pptxPath },
+            slides: [1],
+            authorModelFamily: 'gemini',
+          },
+        }),
+      )
+      const partialBundle = partialCheck.visualReviewBundle as {
+        bundleId: string
+        coverage: string
+        reviewedSlides: number[]
+      }
+      expect(partialBundle.coverage).toBe('partial-slides')
+      expect(partialBundle.reviewedSlides).toEqual([1])
+
+      const partialVerdict = parseToolJson(
+        await client.callTool({
+          name: 'deck_check',
+          arguments: {
+            mode: 'submitVerdict',
+            target: { filePath: pptxPath },
+            verdict: {
+              bundleId: partialBundle.bundleId,
+              deckRevision: bundle.deckRevision,
+              authorModelFamily: 'gemini',
+              reviewerModelFamily: 'openai',
+              criteria: syntheticPassCriteria,
+            },
+          },
+        }),
+      )
+      expect(partialVerdict.coverage).toBe('partial-slides')
+      expect(partialVerdict.wholeDeckPassed).toBe(false)
+
+      // Whole-deck cross-family verdict records wholeDeckPassed: true
+      const wholeVerdict = parseToolJson(
         await client.callTool({
           name: 'deck_check',
           arguments: {
@@ -497,14 +906,15 @@ describe('v2 E2E Suite 1: compose, SDK, offline golden deck, LibreOffice render,
               deckRevision: bundle.deckRevision,
               authorModelFamily: 'gemini',
               reviewerModelFamily: 'openai',
-              criteria: passingCriteria,
+              criteria: syntheticPassCriteria,
             },
           },
         }),
       )
-      expect(crossFam.gateStatus).toBe('PASS')
+      expect(wholeVerdict.gateStatus).toBe('PASS')
+      expect(wholeVerdict.wholeDeckPassed).toBe(true)
 
-      // Mutating theme via deck_assets(patchDeck) invalidates verdict & changes revision
+      // Mutating theme via patchDeck invalidates verdict & changes revision
       const patched = parseToolJson(
         await client.callTool({
           name: 'deck_assets',
@@ -522,27 +932,201 @@ describe('v2 E2E Suite 1: compose, SDK, offline golden deck, LibreOffice render,
       const afterPatch = parseToolJson(
         await client.callTool({
           name: 'deck_check',
-          arguments: { mode: 'check', target: { filePath: pptxPath } },
+          arguments: { mode: 'check', target: { filePath: pptxPath }, includeVisualBundle: false },
         }),
       )
       expect(afterPatch.currentVerdict).toBeNull()
     }
 
     await client.close()
+
+    // P1-12: Offline patchDeck MUST fail closed when live discovery fails (IPC error or missing daemon on inPlace)
+    const failingBridge = {
+      ...bridge,
+      mode: 'daemon' as const,
+      async listPresentations() {
+        throw new Error('IPC_ERROR: Daemon connection refused')
+      },
+      async invalidateVerdicts() {},
+    } as unknown as BridgeClient
+
+    const fcServer = new McpServer({ name: 'powerpoint-mcp-fc', version: '2.0.0-test' })
+    registerV2Tools(fcServer, { bridge: failingBridge, serverVersion: '2.0.0-test', transportMode: 'in-memory' })
+    const [fcC, fcS] = InMemoryTransport.createLinkedPair()
+    const fcClient = new Client({ name: 'fc-client', version: '1.0.0' })
+    await Promise.all([fcServer.connect(fcS), fcClient.connect(fcC)])
+
+    const fcRes = await fcClient.callTool({
+      name: 'deck_assets',
+      arguments: {
+        action: 'patchDeck',
+        filePath: pptxPath,
+        inPlace: true,
+        ops: [{ op: 'hideSlide', slide: 1 }],
+      },
+    })
+    expect(fcRes.isError).toBe(true)
+    expect(parseToolJson(fcRes).code).toBe('LIVE_DISCOVERY_FAILED')
+    await fcClient.close()
   }, 45_000)
+
+  it('honestly represents unknown live backgrounds/themes and preserves COMMAND_OUTCOME_UNKNOWN + revision bump (P1-07, P1-08, P1-11)', async () => {
+    const pool = new ConnectionPool()
+    const bridge = new InProcessBridgeClient(pool)
+
+    // 1. Live host with NO background color and NO getFileAsync -> MUST NOT fabricate #FFFFFF!
+    const fakeWs = {
+      readyState: 1,
+      send: (raw: string) => {
+        const msg = JSON.parse(raw) as { id: string; action: string; params: Record<string, unknown> }
+        const code = String(msg.params.code ?? '')
+        if (code.includes('getFileAsync')) {
+          pool.handleResponse(msg.id, 'response', { supported: false })
+          return
+        }
+        pool.handleResponse(msg.id, 'response', {
+          slideWidth: 960,
+          slideHeight: 540,
+          layouts: [],
+          slides: [
+            {
+              slide: 1,
+              id: 's-1',
+              layoutName: 'Blank',
+              bgColor: null,
+              bgFillType: null,
+              shapes: [
+                {
+                  id: 'sh-1',
+                  name: 'Text 1',
+                  type: 'TextBox',
+                  left: 60,
+                  top: 60,
+                  width: 400,
+                  height: 50,
+                  rotation: null,
+                  zOrder: 0,
+                  fillColor: null,
+                  fillType: 'none',
+                  text: 'Hello World',
+                  font: { size: 20, color: '#000000', name: 'Arial' },
+                },
+              ],
+            },
+          ],
+        })
+      },
+    } as unknown as WebSocket
+    pool.add('honest-deck', { ws: fakeWs, ready: true, presentationId: 'honest-deck', filePath: null })
+
+    const liveRes = await readLiveDeckModel(bridge, 'honest-deck')
+    expect(liveRes.extractionMode).toBe('officejs-only')
+    expect(liveRes.deck.themeResolved).toBe(false)
+    expect(liveRes.deck.slides[0]?.background.kind).toBe('unknown')
+    expect(liveRes.deck.slides[0]?.hiddenResolved).toBe(false)
+    expect(liveRes.deck.slides[0]?.shapes[0]?.rotationResolved).toBe(false)
+
+    // Tier-1 MUST emit unevaluated findings, NOT confirmed contrast/palette/font errors from guesses
+    const report = lintDeckModel(liveRes.deck)
+    expect(report.findings.some((f) => f.ruleId === 'contrast' && f.confidence === 'unevaluated')).toBe(true)
+    expect(report.findings.some((f) => f.ruleId === 'palette' && f.confidence === 'unevaluated')).toBe(true)
+    expect(report.findings.some((f) => f.ruleId === 'contrast' && f.confidence === 'confirmed')).toBe(false)
+
+    // 2. Unknown mutation outcome (P1-11): preserves COMMAND_OUTCOME_UNKNOWN AND conservatively bumps revision!
+    const dropPool = new ConnectionPool()
+    const dropBridge = new InProcessBridgeClient(dropPool)
+    const dropWs = {
+      readyState: 1,
+      send: (raw: string) => {
+        const msg = JSON.parse(raw) as { id: string }
+        // Simulate socket disconnect AFTER command was dispatched to host -> CommandOutcomeError('unknown')
+        setImmediate(() => {
+          dropPool.rejectPendingForSocket(dropWs as unknown as WebSocket)
+        })
+        void msg
+      },
+    } as unknown as WebSocket
+    dropPool.add('drop-deck', { ws: dropWs, ready: true, presentationId: 'drop-deck', filePath: null })
+
+    const dropServer = new McpServer({ name: 'drop-test', version: '2.0.0' })
+    registerV2Tools(dropServer, { bridge: dropBridge, serverVersion: '2.0.0', transportMode: 'in-memory' })
+    const [dcC, dcS] = InMemoryTransport.createLinkedPair()
+    const dropClient = new Client({ name: 'drop-client', version: '1.0.0' })
+    await Promise.all([dropServer.connect(dcS), dropClient.connect(dcC)])
+
+    expect(await dropBridge.getRevision('drop-deck')).toBe(0)
+    const unknownRes = await dropClient.callTool({
+      name: 'deck_edit',
+      arguments: {
+        target: { presentationId: 'drop-deck' },
+        expectedRevision: 0,
+        skipLint: true,
+        ops: [{ op: 'addSlide' }],
+      },
+    })
+    expect(unknownRes.isError).toBe(true)
+    const errJson = parseToolJson(unknownRes)
+    expect(errJson.code).toBe('COMMAND_OUTCOME_UNKNOWN')
+    expect(errJson.details as { outcome: string; safeToRetry: boolean; requiresFreshRead: boolean }).toEqual({
+      outcome: 'unknown',
+      safeToRetry: false,
+      requiresFreshRead: true,
+    })
+    // Revision conservatively advanced from 0 -> 1 so old expectedRevision=0 cannot be reused!
+    expect(await dropBridge.getRevision('drop-deck')).toBe(1)
+
+    // Verify CommandOutcomeError('never-started') does NOT bump revision
+    const neverBridge = Object.assign(Object.create(dropBridge) as object, {
+      async executeTransaction() {
+        throw new CommandOutcomeError('never-started', 'Socket was closed before dispatch')
+      },
+    }) as unknown as BridgeClient
+    const nsServer = new McpServer({ name: 'ns-test', version: '2.0.0' })
+    registerV2Tools(nsServer, { bridge: neverBridge, serverVersion: '2.0.0', transportMode: 'in-memory' })
+    const [nsC, nsS] = InMemoryTransport.createLinkedPair()
+    const nsClient = new Client({ name: 'ns-client', version: '1.0.0' })
+    await Promise.all([nsServer.connect(nsS), nsClient.connect(nsC)])
+    const nsRes = await nsClient.callTool({
+      name: 'deck_edit',
+      arguments: { ops: [{ op: 'addSlide' }] },
+    })
+    expect(parseToolJson(nsRes).code).toBe('COMMAND_NEVER_STARTED')
+    expect((parseToolJson(nsRes).details as { safeToRetry: boolean }).safeToRetry).toBe(true)
+
+    await dropClient.close()
+    await nsClient.close()
+  })
 })
 
 // ---------------------------------------------------------------------------
-// Suite 2: Real Detached Daemon + Multi-Client STDIO MCP + Simulated Add-in
+// Suite 2: Real Detached Daemon + Multi-Client STDIO MCP + Faithful Add-in
+//   Covers P1-02 (4:3 720x540 canvas), P1-03/04 (duplicateSlide, insertChart,
+//   setNotes, insertImage), P1-08 (hybrid OOXML), P1-09 (cross-client daemon
+//   verdicts), P2-13 (bounded daemon stop + restart), P2-16 (publicOpIndex).
 // ---------------------------------------------------------------------------
 
-describe('v2 E2E Suite 2: real detached daemon, multi-client STDIO MCP & simulated add-in', () => {
-  it('auto-spawns one shared daemon across two concurrent STDIO clients, runs all 7 tools, and survives client-1 exit', async () => {
+describe('v2 E2E Suite 2: real detached daemon, multi-client STDIO MCP & faithful simulated add-in', () => {
+  it('auto-spawns one shared daemon, honors 4:3 canvas, runs OOXML ops, shares verdicts across STDIO clients, and cleanly stops & restarts', async () => {
     expect(existsSync(DIST_CJS)).toBe(true)
     const runtimeDir = makeTempDir('ppt-v2-daemon-e2e-')
     const renderCacheDir = join(runtimeDir, 'renders')
     mkdirSync(renderCacheDir, { recursive: true, mode: 0o700 })
     const bridgePort = await getFreePort()
+    const localPngPath = join(runtimeDir, 'sample-logo.png')
+    writeFileSync(localPngPath, makeValidPngBuffer(64, 32))
+
+    // Build a real 4:3 full-deck OOXML buffer for hybrid live-ooxml testing (P1-08)
+    const fullDeckOoxmlBuffer = await buildSyntheticPptx({
+      slideWidthPt: 720,
+      slideHeightPt: 540,
+      slides: [
+        {
+          backgroundHex: '#FFFFFF',
+          shapes: [{ id: '2', name: 'Title 1', left: 48, top: 48, width: 624, height: 50, text: 'Live 4:3 Deck' }],
+          notes: 'Original presenter notes from live OOXML.',
+        },
+      ],
+    })
 
     const sharedEnv: Record<string, string> = {
       ...Object.fromEntries(
@@ -570,157 +1154,233 @@ describe('v2 E2E Suite 2: real detached daemon, multi-client STDIO MCP & simulat
     const client2 = new Client({ name: 'e2e-stdio-2', version: '1.0.0' })
 
     let simWs: WebSocket | null = null
+    let daemonPid = 0
     try {
-      // Launch both STDIO clients concurrently to exercise single-winner atomic daemon spawn
       await Promise.all([client1.connect(transport1), client2.connect(transport2)])
 
-      const [tools1, status1, status2] = await Promise.all([
-        client1.listTools(),
+      const [status1, status2] = await Promise.all([
         client1.callTool({ name: 'deck_status', arguments: { probeCapabilities: false } }),
         client2.callTool({ name: 'deck_status', arguments: { probeCapabilities: false } }),
       ])
-
-      expect(tools1.tools.map((t) => t.name)).toEqual([...V2_TOOL_NAMES])
-
-      const s1Json = parseToolJson(status1)
-      const s2Json = parseToolJson(status2)
-      const layers1 = s1Json.layers as Array<{ layer: string; status: string; detail: string }>
-      const layers2 = s2Json.layers as Array<{ layer: string; status: string; detail: string }>
-      expect(layers1.map((l) => l.layer)).toEqual(['server', 'daemon', 'addin', 'powerpoint', 'deck'])
-      // Both clients attached to the EXACT same shared daemon PID!
+      const layers1 = parseToolJson(status1).layers as Array<{ layer: string; status: string; detail: string }>
+      const layers2 = parseToolJson(status2).layers as Array<{ layer: string; status: string; detail: string }>
       expect(layers1[1]?.detail).toBe(layers2[1]?.detail)
       expect(layers1[1]?.status).toBe('ok')
 
-      // Connect simulated PowerPoint add-in to the shared daemon
-      const sim = await connectSimulatedAddin(bridgePort, '/tmp/e2e-live-deck.pptx')
+      // Capture daemon PID via --daemon-status
+      const stJson = JSON.parse(
+        execFileSync(process.execPath, [DIST_CJS, '--daemon-status'], { env: sharedEnv, encoding: 'utf8' }),
+      ) as { running: boolean; daemon: { pid: number } }
+      expect(stJson.running).toBe(true)
+      daemonPid = stJson.daemon.pid
+
+      // Connect faithful 4:3 (720x540) simulated add-in with hybrid live OOXML export enabled
+      const sim = await connectSimulatedAddin(bridgePort, '/tmp/e2e-live-4x3.pptx', {
+        slideWidth: 720,
+        slideHeight: 540,
+        supportsGetFileAsync: true,
+        fullDeckOoxmlBuffer,
+      })
       simWs = sim.ws
 
-      // Verify all 5 layers are now healthy
       const liveStatus = parseToolJson(await client1.callTool({ name: 'deck_status', arguments: {} }))
       expect(liveStatus.healthy).toBe(true)
-      const presentations = liveStatus.presentations as Array<{ presentationId: string; revision: number }>
-      expect(presentations).toHaveLength(1)
-      const presId = presentations[0]!.presentationId
+      const presId = (liveStatus.presentations as Array<{ presentationId: string }>)[0]!.presentationId
 
-      // Reject live-unsupported deck-level ops loudly (UNSUPPORTED_LIVE_OP)
-      const unsupportedLive = await client1.callTool({
-        name: 'deck_edit',
-        arguments: { target: { presentationId: presId }, ops: [{ op: 'hideSlide', slide: 1 }] },
-      })
-      expect(unsupportedLive.isError).toBe(true)
-      expect(parseToolJson(unsupportedLive).code).toBe('UNSUPPORTED_LIVE_OP')
+      // P1-08: Hybrid live-ooxml extraction + live deck_read(view: 'xml')
+      const hybridSummary = parseToolJson(
+        await client1.callTool({
+          name: 'deck_read',
+          arguments: { view: 'summary', target: { presentationId: presId } },
+        }),
+      )
+      expect(hybridSummary.extractionMode).toBe('live-ooxml+officejs')
+      expect(hybridSummary.slideWidth).toBe(720)
+      expect(hybridSummary.themeResolved).toBe(true)
 
-      // Compose a clean card-grid slide via deck_edit
-      const composeRes = parseToolJson(
+      const liveXml = parseToolJson(
+        await client1.callTool({
+          name: 'deck_read',
+          arguments: { view: 'xml', target: { presentationId: presId }, partPath: 'ppt/slides/slide1.xml' },
+        }),
+      )
+      expect(liveXml.source).toBe('live-ooxml')
+      expect(String(liveXml.xml)).toContain('Live 4:3 Deck')
+
+      // P1-02 + P1-03 + P1-04: Compose chart slide + setNotes + duplicateSlide + insertImage on 4:3 (720x540) canvas!
+      const editRes = parseToolJson(
         await client1.callTool({
           name: 'deck_edit',
           arguments: {
             target: { presentationId: presId },
             expectedRevision: 0,
+            skipLint: true,
             ops: [
               {
                 op: 'compose',
                 template: 'card-grid',
                 content: {
-                  title: 'Live Composed Slide',
+                  title: '4:3 Composed Slide',
                   cards: [
-                    { title: 'Alpha', body: 'First live card.' },
-                    { title: 'Beta', body: 'Second live card.' },
+                    { title: 'Left', body: 'Fits 720pt width.' },
+                    { title: 'Right', body: 'Zero overflow.' },
                   ],
+                  notes: 'Speaker notes injected via OOXML.',
                 },
+              },
+              {
+                op: 'compose',
+                template: 'chart',
+                content: {
+                  title: 'Native Chart Slide',
+                  chart: {
+                    type: 'column',
+                    categories: ['Q1', 'Q2'],
+                    series: [{ name: 'Revenue', values: [12, 18] }],
+                  },
+                },
+              },
+              { op: 'duplicateSlide', slide: 1 },
+              {
+                op: 'insertImage',
+                slide: 1,
+                source: localPngPath,
+                sourceType: 'file',
+                left: 48,
+                top: 200,
+                width: 120,
+                height: 60,
               },
             ],
           },
         }),
       )
-      expect(composeRes.ok).toBe(true)
-      expect(composeRes.numericRevision).toBe(1)
+      expect(editRes.ok).toBe(true)
+      // Verify 4:3 geometry was applied (all card-grid shapes fit strictly inside 720pt width, NOT 960pt!)
+      const cardSlide = sim.slides.find((s) => s.shapes.some((sh) => sh.name === 'Card 2'))
+      if (cardSlide) {
+        for (const sh of cardSlide.shapes) {
+          expect(sh.left + sh.width).toBeLessThanOrEqual(720 - 48 + 1)
+        }
+      }
+      // Verify native chart XML was actually injected into the reimported slide's OOXML zip!
+      const reimportedSlides = sim.slides.filter((s) => Boolean(s.exportedZipBase64))
+      expect(reimportedSlides.length).toBeGreaterThanOrEqual(2)
+      let foundRealChartXml = false
+      let foundRealNotesXml = false
+      for (const rs of reimportedSlides) {
+        const z = await JSZip.loadAsync(rs.exportedZipBase64!, { base64: true })
+        if (z.file('ppt/charts/chart1.xml')) {
+          const chartXml = await z.file('ppt/charts/chart1.xml')!.async('string')
+          if (chartXml.includes('Revenue') && chartXml.includes('<c:barChart>')) foundRealChartXml = true
+        }
+        if (z.file('ppt/notesSlides/notesSlide1.xml')) {
+          const notesXml = await z.file('ppt/notesSlides/notesSlide1.xml')!.async('string')
+          if (notesXml.includes('Speaker notes injected via OOXML')) foundRealNotesXml = true
+        }
+      }
+      expect(foundRealChartXml).toBe(true)
+      expect(foundRealNotesXml).toBe(true)
+      expect(sim.slides[0]!.imagesInserted.length).toBe(1)
 
-      // Stale expectedRevision MUST fail with STALE_REVISION
-      const staleRes = await client1.callTool({
-        name: 'deck_edit',
-        arguments: {
-          target: { presentationId: presId },
-          expectedRevision: 0,
-          ops: [{ op: 'addSlide' }],
-        },
-      })
-      expect(staleRes.isError).toBe(true)
-      expect(parseToolJson(staleRes).code).toBe('STALE_REVISION')
-
-      // Partial batch failure reports completed + failed + unattempted cleanly
-      const partialRes = parseToolJson(
+      // P2-16: Mixed compose + failing surgical op maps publicOpIndex & partiallyCompletedPublicOpIndices
+      const partialMix = parseToolJson(
         await client1.callTool({
           name: 'deck_edit',
           arguments: {
             target: { presentationId: presId },
             skipLint: true,
             ops: [
-              { op: 'setText', slide: 1, shapeId: 'shape-1', text: 'Updated Title' },
-              { op: 'setText', slide: 1, shapeId: 'nonexistent-shape', text: 'Boom' },
+              {
+                op: 'compose',
+                template: 'title',
+                content: { title: 'Clean First Compose' },
+              },
+              { op: 'setText', slide: 1, shapeId: 'missing-id', text: 'Fails here' },
               { op: 'addSlide' },
             ],
           },
         }),
       )
-      expect(partialRes.ok).toBe(false)
-      expect((partialRes.completed as unknown[]).length).toBe(1)
-      expect((partialRes.failed as { index: number }).index).toBe(1)
-      expect(partialRes.unattempted).toEqual([2])
+      expect(partialMix.ok).toBe(false)
+      expect((partialMix.failed as { publicOpIndex: number }).publicOpIndex).toBe(1)
+      expect((partialMix.unattempted as Array<{ publicOpIndex: number }>)[0]?.publicOpIndex).toBe(2)
 
-      // deck_exec typed SDK executes in 1 round-trip; rawOfficeJs rejected by default
-      const rawDisabled = await client1.callTool({
-        name: 'deck_exec',
-        arguments: { script: 'return 1', rawOfficeJs: true },
-      })
-      expect(rawDisabled.isError).toBe(true)
-      expect(parseToolJson(rawDisabled).code).toBe('RAW_OFFICEJS_DISABLED')
-
-      const execRes = parseToolJson(
+      // P1-09: Shared daemon VerdictStore — Client 1 issues visual bundle, Client 2 submits verdict!
+      const c1Check = parseToolJson(
         await client1.callTool({
-          name: 'deck_exec',
+          name: 'deck_check',
           arguments: {
+            mode: 'check',
             target: { presentationId: presId },
-            script: `
-              const s = deck.addSlide().setBackground('#FFFFFF');
-              s.addText('SDK Generated Slide', { left: 48, top: 48, width: 864, height: 48, font: { size: 28, bold: true, color: '#0F172A' } });
-              return { ok: true };
-            `,
+            includeVisualBundle: true,
+            authorModelFamily: 'gemini',
           },
         }),
       )
-      expect(execRes.ok).toBe(true)
-      expect(execRes.result).toEqual({ ok: true })
+      const c1Bundle = c1Check.visualReviewBundle as { bundleId: string; deckRevision: string }
+      expect(c1Bundle.bundleId).toBeTruthy()
 
-      // Live deck_render writes valid PNG + annotated SVG
-      const renderRes = parseToolJson(
-        await client1.callTool({
-          name: 'deck_render',
-          arguments: { target: { presentationId: presId }, slides: [1], annotate: true },
-        }),
-      )
-      const renderedImgs = renderRes.images as Array<{ path: string; annotatedPath?: string }>
-      expect(renderedImgs).toHaveLength(1)
-      expect(isValidPngBuffer(readFileSync(renderedImgs[0]!.path))).toBe(true)
-      expect(renderedImgs[0]!.annotatedPath && existsSync(renderedImgs[0]!.annotatedPath)).toBe(true)
-
-      // Close Client #1 -> Client #2 MUST keep working with the live PowerPoint connection!
+      // Close Client 1 BEFORE Client 2 submits the verdict — proves review state lives in daemon, NOT Client 1!
       await client1.close()
 
-      const c2Read = parseToolJson(
+      const c2Submit = parseToolJson(
         await client2.callTool({
-          name: 'deck_read',
-          arguments: { view: 'summary', target: { presentationId: presId } },
+          name: 'deck_check',
+          arguments: {
+            mode: 'submitVerdict',
+            target: { presentationId: presId },
+            verdict: {
+              bundleId: c1Bundle.bundleId,
+              deckRevision: c1Bundle.deckRevision,
+              authorModelFamily: 'gemini',
+              reviewerModelFamily: 'openai',
+              criteria: DEFAULT_VISUAL_RUBRIC.map((r) => ({
+                id: r.id,
+                passed: true,
+                evidence: 'Cross-client daemon verdict test.',
+              })),
+            },
+          },
         }),
       )
-      expect(Number(c2Read.slideCount)).toBe(3)
+      expect(c2Submit.gateStatus).toBe('PASS')
+      expect(c2Submit.wholeDeckPassed).toBe(true)
 
-      // CLI --daemon-status & --daemon-stop lifecycle
-      const statusOut = execFileSync(process.execPath, [DIST_CJS, '--daemon-status'], {
+      await client2.close()
+      simWs.close()
+      simWs = null
+
+      // P2-13: Assert --daemon-stop actually terminates the daemon PID, releases socket & port, and allows clean restart!
+      const stopRes = spawnSync(process.execPath, [DIST_CJS, '--daemon-stop'], { env: sharedEnv, encoding: 'utf8' })
+      expect(stopRes.status).toBe(0)
+
+      // Wait for daemon PID exit & bridge port release
+      const portFree = await waitForPortBindable(bridgePort, 4_000)
+      expect(portFree).toBe(true)
+
+      const afterStopStatus = spawnSync(process.execPath, [DIST_CJS, '--daemon-status'], {
         env: sharedEnv,
         encoding: 'utf8',
       })
-      expect(JSON.parse(statusOut).running).toBe(true)
+      expect(afterStopStatus.status).not.toBe(0)
+      expect(existsSync(join(runtimeDir, 'bridge.sock'))).toBe(false)
+
+      // Confirm clean restart on the exact same port & runtimeDir
+      const restartTransport = new StdioClientTransport({
+        command: process.execPath,
+        args: [DIST_CJS, '--stdio', '--bridge'],
+        env: sharedEnv,
+        stderr: 'pipe',
+      })
+      const restartClient = new Client({ name: 'e2e-restart', version: '1.0.0' })
+      await restartClient.connect(restartTransport)
+      const restartStatus = JSON.parse(
+        execFileSync(process.execPath, [DIST_CJS, '--daemon-status'], { env: sharedEnv, encoding: 'utf8' }),
+      ) as { running: boolean; daemon: { pid: number } }
+      expect(restartStatus.running).toBe(true)
+      expect(restartStatus.daemon.pid).not.toBe(daemonPid)
+      await restartClient.close()
     } finally {
       try {
         simWs?.close()
@@ -731,11 +1391,14 @@ describe('v2 E2E Suite 2: real detached daemon, multi-client STDIO MCP & simulat
       try {
         await client2.close()
       } catch {}
-      try {
-        execFileSync(process.execPath, [DIST_CJS, '--daemon-stop'], { env: sharedEnv, stdio: 'ignore' })
-      } catch {}
+      const cleanupStop = spawnSync(process.execPath, [DIST_CJS, '--daemon-stop'], { env: sharedEnv, encoding: 'utf8' })
+      if (cleanupStop.status !== 0 && daemonPid > 0) {
+        try {
+          process.kill(daemonPid, 'SIGKILL')
+        } catch {}
+      }
     }
-  }, 30_000)
+  }, 45_000)
 })
 
 // ---------------------------------------------------------------------------

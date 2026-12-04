@@ -12,7 +12,7 @@ import {
   type ShapeModel,
   type SlideModel,
 } from './deck-model.ts'
-import { extractDeckModelFromFile } from './offline-extractor.ts'
+import { extractDeckModelFromBuffer, extractDeckModelFromFile } from './offline-extractor.ts'
 
 // ---------------------------------------------------------------------------
 // 1-Based Slide Selection Parser ("1-3,5" or [1, 2, 3])
@@ -69,17 +69,82 @@ export function parseSlideSelection(spec: string | number[] | undefined, totalSl
 }
 
 // ---------------------------------------------------------------------------
-// Live Office.js Extractor (produces normalized DeckModel IR via BridgeClient)
+// Live Office.js Extractor (Hybrid OOXML + Office.js -> normalized DeckModel)
 // ---------------------------------------------------------------------------
 
-const LIVE_READ_DECK_CODE = `
+export const LIVE_CANVAS_DIMENSIONS_CODE = `
+const pres = context.presentation;
+let slideWidth = null;
+let slideHeight = null;
+try {
+  pres.pageSetup?.load?.('slideWidth,slideHeight');
+  await context.sync();
+  if (typeof pres.pageSetup?.slideWidth === 'number' && pres.pageSetup.slideWidth > 0) {
+    slideWidth = pres.pageSetup.slideWidth;
+  }
+  if (typeof pres.pageSetup?.slideHeight === 'number' && pres.pageSetup.slideHeight > 0) {
+    slideHeight = pres.pageSetup.slideHeight;
+  }
+} catch (_e) {}
+return { slideWidth, slideHeight };
+`
+
+export const LIVE_EXPORT_OOXML_CODE = `
+if (typeof Office === 'undefined' || !Office?.context?.document || typeof Office.context.document.getFileAsync !== 'function') {
+  return { supported: false, reason: 'Office.context.document.getFileAsync is not available on this host' };
+}
+return new Promise(function(resolve, reject) {
+  Office.context.document.getFileAsync(Office.FileType.Compressed, { sliceSize: 4194304 }, function(result) {
+    if (result.status !== Office.AsyncResultStatus.Succeeded) {
+      reject(new Error(result.error?.message || 'getFileAsync failed'));
+      return;
+    }
+    var file = result.value;
+    var sliceCount = file.sliceCount;
+    var sliceData = [];
+    var totalSize = 0;
+    function getNextSlice(index) {
+      if (index >= sliceCount) {
+        file.closeAsync();
+        var combined = new Uint8Array(totalSize);
+        var offset = 0;
+        for (var i = 0; i < sliceData.length; i++) {
+          var arr = new Uint8Array(sliceData[i]);
+          combined.set(arr, offset);
+          offset += arr.length;
+        }
+        var binary = '';
+        var chunk = 8192;
+        for (var j = 0; j < combined.length; j += chunk) {
+          binary += String.fromCharCode.apply(null, combined.subarray(j, Math.min(j + chunk, combined.length)));
+        }
+        resolve({ supported: true, base64: btoa(binary) });
+        return;
+      }
+      file.getSliceAsync(index, function(sliceResult) {
+        if (sliceResult.status !== Office.AsyncResultStatus.Succeeded) {
+          file.closeAsync();
+          reject(new Error(sliceResult.error?.message || 'getSliceAsync failed'));
+          return;
+        }
+        sliceData.push(sliceResult.value.data);
+        totalSize += sliceResult.value.data.length;
+        getNextSlice(index + 1);
+      });
+    }
+    getNextSlice(0);
+  });
+});
+`
+
+export const LIVE_READ_DECK_CODE = `
 const pres = context.presentation;
 const slides = pres.slides;
 slides.load('items');
 await context.sync();
 
-let slideWidth = 960;
-let slideHeight = 540;
+let slideWidth = null;
+let slideHeight = null;
 try {
   pres.pageSetup?.load?.('slideWidth,slideHeight');
   await context.sync();
@@ -122,14 +187,14 @@ for (let i = 0; i < slides.items.length; i++) {
   if (s.background?.fill && typeof s.background.fill.load === 'function') {
     try { s.background.fill.load('foregroundColor,type'); } catch (_e) {}
   }
-  s.shapes.load('items/id,items/name,items/type,items/left,items/top,items/width,items/height');
+  s.shapes.load('items/id,items/name,items/type,items/left,items/top,items/width,items/height,items/rotation');
   await context.sync();
 
   const rawShapes = [];
   for (let j = 0; j < s.shapes.items.length; j++) {
     const sh = s.shapes.items[j];
     let fillColor = null;
-    let fillType = 'none';
+    let fillType = 'unknown';
     try {
       sh.fill?.load?.('foregroundColor,type');
     } catch (_e) {}
@@ -138,14 +203,28 @@ for (let i = 0; i < slides.items.length; i++) {
       tf = typeof sh.getTextFrameOrNullObject === 'function' ? sh.getTextFrameOrNullObject() : sh.textFrame;
       tf?.load?.('isNullObject');
     } catch (_e) {}
+    let phType = null;
+    try {
+      if (sh.placeholderFormat && typeof sh.placeholderFormat.load === 'function') {
+        sh.placeholderFormat.load('type');
+      }
+    } catch (_e) {}
     await context.sync();
+
+    try {
+      if (sh.placeholderFormat && typeof sh.placeholderFormat.type === 'string' && sh.placeholderFormat.type) {
+        phType = sh.placeholderFormat.type;
+      }
+    } catch (_e) {}
 
     try {
       if (sh.fill?.foregroundColor) {
         fillColor = sh.fill.foregroundColor;
         fillType = 'solid';
-      } else if (sh.fill?.type && String(sh.fill.type).toLowerCase() !== 'nofill') {
+      } else if (sh.fill?.type) {
         fillType = String(sh.fill.type).toLowerCase();
+      } else {
+        fillType = 'none';
       }
     } catch (_e) {}
 
@@ -167,6 +246,21 @@ for (let i = 0; i < slides.items.length; i++) {
       } catch (_e) {}
     }
 
+    let tableCells = null;
+    if (String(sh.type || '').toLowerCase().includes('table') && sh.table) {
+      try {
+        sh.table.load('rowCount,columnCount,values');
+        await context.sync();
+        if (Array.isArray(sh.table.values)) {
+          tableCells = {
+            rows: Number(sh.table.rowCount || sh.table.values.length),
+            cols: Number(sh.table.columnCount || (sh.table.values[0]?.length || 0)),
+            cells: sh.table.values,
+          };
+        }
+      } catch (_e) {}
+    }
+
     rawShapes.push({
       id: String(sh.id),
       name: String(sh.name || ('Shape ' + (j + 1))),
@@ -175,17 +269,26 @@ for (let i = 0; i < slides.items.length; i++) {
       top: Number(sh.top || 0),
       width: Number(sh.width || 0),
       height: Number(sh.height || 0),
+      rotation: typeof sh.rotation === 'number' ? sh.rotation : null,
+      placeholderType: phType,
       zOrder: j,
       fillColor,
       fillType,
       text,
       font,
+      table: tableCells,
     });
   }
 
   let bgColor = null;
+  let bgFillType = null;
   try {
-    if (s.background?.fill?.foregroundColor) bgColor = s.background.fill.foregroundColor;
+    if (s.background?.fill?.foregroundColor) {
+      bgColor = s.background.fill.foregroundColor;
+      bgFillType = 'solid';
+    } else if (s.background?.fill?.type) {
+      bgFillType = String(s.background.fill.type).toLowerCase();
+    }
   } catch (_e) {}
 
   outSlides.push({
@@ -193,7 +296,7 @@ for (let i = 0; i < slides.items.length; i++) {
     id: String(s.id || ('slide-' + (i + 1))),
     layoutName: String(s.layout?.name || 'Blank'),
     bgColor,
-    notes: typeof s._notes === 'string' ? s._notes : undefined,
+    bgFillType,
     shapes: rawShapes,
   });
 }
@@ -209,6 +312,8 @@ interface RawLiveShape {
   top: number
   width: number
   height: number
+  rotation?: number | null
+  placeholderType?: string | null
   zOrder: number
   fillColor?: string | null
   fillType?: string
@@ -220,11 +325,16 @@ interface RawLiveShape {
     color?: string
     name?: string
   } | null
+  table?: {
+    rows: number
+    cols: number
+    cells: string[][]
+  } | null
 }
 
 interface RawLiveDeckPayload {
-  slideWidth?: number
-  slideHeight?: number
+  slideWidth?: number | null
+  slideHeight?: number | null
   layouts?: Array<{
     index: number
     masterIndex: number
@@ -236,7 +346,7 @@ interface RawLiveDeckPayload {
     id: string
     layoutName?: string
     bgColor?: string | null
-    notes?: string
+    bgFillType?: string | null
     shapes: RawLiveShape[]
   }>
 }
@@ -250,16 +360,19 @@ function tryNormalizeHex(raw: string | null | undefined): string | null {
   return null
 }
 
-function mapLiveFill(fillType: string | undefined, fillColor: string | null | undefined): ResolvedFill {
+function mapLiveFill(fillType: string | undefined | null, fillColor: string | null | undefined): ResolvedFill {
   const hex = tryNormalizeHex(fillColor)
   if (hex) {
     return { kind: 'solid', color: { status: 'resolved', hex, alpha: 1 } }
   }
-  const t = (fillType ?? 'none').toLowerCase()
+  const t = (fillType ?? '').toLowerCase()
   if (t === 'none' || t === 'nofill') return { kind: 'none' }
   if (t.includes('gradient')) return { kind: 'gradient' }
   if (t.includes('picture') || t.includes('image')) return { kind: 'picture' }
   if (t.includes('pattern')) return { kind: 'pattern' }
+  if (!t || t === 'unknown') {
+    return { kind: 'unknown', reason: 'Live Office.js host did not report fill' }
+  }
   return { kind: 'inherited' }
 }
 
@@ -270,20 +383,134 @@ function mapLiveShapeType(raw: string): ShapeModel['type'] {
   if (lower.includes('image') || lower.includes('picture')) return 'picture'
   if (lower.includes('line')) return 'line'
   if (lower.includes('group')) return 'group'
+  if (lower.includes('placeholder')) return 'placeholder'
   if (lower.includes('text')) return 'textbox'
   if (lower.includes('geometric') || lower.includes('rect') || lower.includes('auto')) return 'shape'
   return 'other'
 }
 
+/**
+ * Attempt to export the current live in-memory presentation OOXML via Common API `getFileAsync`.
+ * Returns `null` cleanly when the host does not support `getFileAsync` (never falls back to stale disk files).
+ */
+export async function exportLiveOoxmlBuffer(
+  bridge: BridgeClient,
+  presentationId?: string,
+): Promise<{ buffer: Buffer; presentationId: string; revision: number } | null> {
+  try {
+    const res = await bridge.sendCommand('executeCode', { code: LIVE_EXPORT_OOXML_CODE }, presentationId, 60_000)
+    const data = res.data as { supported?: boolean; base64?: string } | null
+    if (data?.supported && typeof data.base64 === 'string' && data.base64.length > 0) {
+      return {
+        buffer: Buffer.from(data.base64, 'base64'),
+        presentationId: res.presentationId,
+        revision: res.revision,
+      }
+    }
+    return null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Resolve the actual canvas dimensions (slideWidth, slideHeight in points) of the
+ * target live presentation BEFORE compiling compose/SDK layouts (P1-02).
+ * Never silently assumes 960x540 when the presentation has different dimensions (e.g. 4:3 720x540).
+ */
+export async function queryLiveCanvasDimensions(
+  bridge: BridgeClient,
+  presentationId?: string,
+): Promise<{ presentationId: string; slideWidth: number; slideHeight: number; revision: number }> {
+  const res = await bridge.sendCommand('executeCode', { code: LIVE_CANVAS_DIMENSIONS_CODE }, presentationId)
+  const payload = (res.data ?? {}) as { slideWidth?: number | null; slideHeight?: number | null }
+  if (
+    typeof payload.slideWidth === 'number' &&
+    payload.slideWidth > 0 &&
+    typeof payload.slideHeight === 'number' &&
+    payload.slideHeight > 0
+  ) {
+    return {
+      presentationId: res.presentationId,
+      slideWidth: payload.slideWidth,
+      slideHeight: payload.slideHeight,
+      revision: res.revision,
+    }
+  }
+
+  // Fallback: extract real <p:sldSz> from live OOXML if pageSetup wasn't available
+  const exported = await exportLiveOoxmlBuffer(bridge, res.presentationId)
+  if (exported) {
+    const ooxmlDeck = await extractDeckModelFromBuffer(exported.buffer, { source: 'live', strict: true })
+    return {
+      presentationId: res.presentationId,
+      slideWidth: ooxmlDeck.slideWidth,
+      slideHeight: ooxmlDeck.slideHeight,
+      revision: res.revision,
+    }
+  }
+
+  throw new Error(
+    `CANVAS_DIMENSIONS_UNAVAILABLE: Target presentation "${res.presentationId}" did not report slideWidth/slideHeight via pageSetup or OOXML export.`,
+  )
+}
+
 export async function readLiveDeckModel(
   bridge: BridgeClient,
   presentationId?: string,
-): Promise<{ deck: DeckModel; presentationId: string; revision: number }> {
+): Promise<{
+  deck: DeckModel
+  presentationId: string
+  revision: number
+  extractionMode: 'live-ooxml+officejs' | 'officejs-only'
+}> {
   const res = await bridge.sendCommand('executeCode', { code: LIVE_READ_DECK_CODE }, presentationId)
   const payload = (res.data ?? {}) as RawLiveDeckPayload
+  const revisionStr = `live-r${res.revision}`
+
+  const presentations = await bridge.listPresentations().catch(() => [])
+  const match = presentations.find((p) => p.presentationId === res.presentationId)
+
+  // P1-08: Prefer hybrid live OOXML + Office.js extraction when the host supports getFileAsync,
+  // giving full-fidelity themes, placeholders, run-level typography, rotation, tables, charts,
+  // hidden flags, and speaker notes from the live in-memory presentation.
+  const exported = await exportLiveOoxmlBuffer(bridge, res.presentationId)
+  if (exported) {
+    try {
+      const ooxmlDeck = await extractDeckModelFromBuffer(exported.buffer, {
+        ...(match?.filePath ? { filePath: match.filePath } : {}),
+        source: 'live',
+        strict: true,
+      })
+      const officeSlides = payload.slides ?? []
+      const mergedSlides: SlideModel[] = ooxmlDeck.slides.map((s, idx) => ({
+        ...s,
+        // Preserve live Office.js slide.id so deck_edit / deck_exec slideId targeting matches host
+        id: officeSlides[idx]?.id ?? s.id,
+      }))
+      const mergedDeck = DeckModelSchema.parse({
+        ...ooxmlDeck,
+        source: 'live',
+        revision: revisionStr,
+        slides: mergedSlides,
+        themeResolved: true,
+      })
+      return {
+        deck: mergedDeck,
+        presentationId: res.presentationId,
+        revision: res.revision,
+        extractionMode: 'live-ooxml+officejs',
+      }
+    } catch {
+      // Fall through to honest Office.js-only extraction below
+    }
+  }
+
+  // Office.js-only fallback: NEVER fabricate defaults as confirmed facts (P1-07).
+  // Unknown backgrounds, themes, rotation, masterIndex, and hidden flags are explicitly
+  // marked unresolved so Tier-1 quality rules never emit confirmed findings from guesses.
   const slideWidth = typeof payload.slideWidth === 'number' && payload.slideWidth > 0 ? payload.slideWidth : 960
   const slideHeight = typeof payload.slideHeight === 'number' && payload.slideHeight > 0 ? payload.slideHeight : 540
-  const revisionStr = `live-r${res.revision}`
 
   const layouts: LayoutModel[] = (payload.layouts ?? []).map((l) => ({
     index: l.index,
@@ -297,7 +524,9 @@ export async function readLiveDeckModel(
     const bgHex = tryNormalizeHex(s.bgColor)
     const background: ResolvedFill = bgHex
       ? { kind: 'solid', color: { status: 'resolved', hex: bgHex, alpha: 1 } }
-      : { kind: 'solid', color: { status: 'resolved', hex: '#FFFFFF', alpha: 1 } }
+      : s.bgFillType
+        ? mapLiveFill(s.bgFillType, null)
+        : { kind: 'unknown', reason: 'Live Office.js host did not report slide background fill' }
 
     const shapes: ShapeModel[] = (s.shapes ?? []).map((sh, sIdx) => {
       const fontColorHex = tryNormalizeHex(sh.font?.color)
@@ -324,10 +553,12 @@ export async function readLiveDeckModel(
             }
           : undefined
 
+      const rotationKnown = typeof sh.rotation === 'number' && Number.isFinite(sh.rotation)
       return {
         id: sh.id,
         name: sh.name,
         type: mapLiveShapeType(sh.type),
+        ...(sh.placeholderType ? { placeholder: { type: sh.placeholderType, idx: 0 } } : {}),
         bounds: {
           left: sh.left,
           top: sh.top,
@@ -335,15 +566,17 @@ export async function readLiveDeckModel(
           height: Math.max(0, sh.height),
         },
         boundsResolved: true,
-        rotationDeg: 0,
+        rotationDeg: rotationKnown ? sh.rotation! : 0,
+        rotationResolved: rotationKnown,
         zOrder: typeof sh.zOrder === 'number' ? sh.zOrder : sIdx,
         fill: mapLiveFill(sh.fillType, sh.fillColor),
         ...(textModel ? { text: textModel } : {}),
+        ...(sh.table ? { table: sh.table } : {}),
       }
     })
 
     const contentHash = createHash('sha256')
-      .update(JSON.stringify({ revision: revisionStr, slideWidth, slideHeight, background, shapes, notes: s.notes }))
+      .update(JSON.stringify({ revision: revisionStr, slideWidth, slideHeight, background, shapes }))
       .digest('hex')
 
     return {
@@ -351,16 +584,14 @@ export async function readLiveDeckModel(
       id: s.id,
       layout: s.layoutName ?? 'Blank',
       masterIndex: 0,
+      masterIndexResolved: false,
       hidden: false,
+      hiddenResolved: false,
       background,
       shapes,
-      ...(s.notes ? { notes: s.notes } : {}),
       contentHash,
     }
   })
-
-  const presentations = await bridge.listPresentations().catch(() => [])
-  const match = presentations.find((p) => p.presentationId === res.presentationId)
 
   const deck = DeckModelSchema.parse({
     source: 'live',
@@ -370,6 +601,7 @@ export async function readLiveDeckModel(
     slideHeight,
     themes: [{ ...DEFAULT_THEME }],
     theme: { ...DEFAULT_THEME },
+    themeResolved: false,
     layouts,
     slides,
   })
@@ -378,6 +610,7 @@ export async function readLiveDeckModel(
     deck,
     presentationId: res.presentationId,
     revision: res.revision,
+    extractionMode: 'officejs-only',
   }
 }
 
@@ -427,6 +660,7 @@ export interface LoadedDeckContext {
   presentationId?: string
   liveRevisionNumber?: number
   filePath?: string
+  extractionMode?: 'live-ooxml+officejs' | 'officejs-only' | 'file-ooxml'
 }
 
 export async function loadDeckFromTarget(bridge: BridgeClient, target?: DeckTargetInput): Promise<LoadedDeckContext> {
@@ -439,6 +673,7 @@ export async function loadDeckFromTarget(bridge: BridgeClient, target?: DeckTarg
       deckKey: `file:${canonPath}`,
       deck,
       filePath: canonPath,
+      extractionMode: 'file-ooxml',
     }
   }
   const live = await readLiveDeckModel(bridge, target?.presentationId)
@@ -448,5 +683,6 @@ export async function loadDeckFromTarget(bridge: BridgeClient, target?: DeckTarg
     deck: live.deck,
     presentationId: live.presentationId,
     liveRevisionNumber: live.revision,
+    extractionMode: live.extractionMode,
   }
 }

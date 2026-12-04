@@ -355,4 +355,78 @@ describe('add-in getCapabilities & executeBatch', () => {
     expect(reply2.data.failed).not.toBeNull()
     expect(deletedShapeLog).toEqual([])
   })
+
+  it('tracks distinct $created:N slide refs across interleaved addSlide calls and supports duplicateSlide (P1-05)', async () => {
+    const h = harness()
+    h.runTimer()
+    const sock = h.sockets[0]!
+    ;(h.context.WebSocket as unknown as { OPEN: number }).OPEN = 1
+    ;(sock as unknown as { readyState: number }).readyState = 1
+
+    let nextId = 2
+    const makeSlide = (id: string) => {
+      const s = {
+        id,
+        bgColor: null as string | null,
+        background: {
+          fill: {
+            setSolidColor(c: string) {
+              s.bgColor = c
+            },
+          },
+        },
+        exportAsBase64: () => ({ value: `b64-of-${id}` }),
+        shapes: { items: [], load: () => undefined },
+      }
+      return s
+    }
+    const slideList = [makeSlide('s-1')]
+
+    h.context.PowerPoint = {
+      run: async (fn: (ctx: unknown) => Promise<unknown>) =>
+        fn({
+          presentation: {
+            slides: {
+              items: slideList,
+              load: () => undefined,
+              add: () => {
+                slideList.push(makeSlide(`s-${nextId++}`))
+              },
+            },
+            insertSlidesFromBase64: () => {
+              slideList.push(makeSlide(`s-dup-${nextId++}`))
+            },
+          },
+          sync: async () => undefined,
+        }),
+    }
+
+    sock.open()
+    sock.onmessage?.({
+      data: JSON.stringify({
+        type: 'command',
+        id: 'batch-multi-created',
+        action: 'executeBatch',
+        params: {
+          ops: [
+            { op: 'addSlide', refId: '$created:0' },
+            { op: 'addSlide', refId: '$created:1' },
+            { op: 'setBackground', slideId: '$created:0', color: '#FFFFFF' },
+            { op: 'setBackground', slideId: '$created:1', color: '#000000' },
+            { op: 'duplicateSlide', slideId: '$created:0', refId: '$created:2' },
+            { op: 'setBackground', slideId: '$created:2', color: '#4472C4' },
+          ],
+        },
+      }),
+    })
+
+    await new Promise((r) => setTimeout(r, 20))
+    const reply = JSON.parse(sock.sent.at(-1)!)
+    expect(reply.type).toBe('response')
+    expect(reply.data.failed).toBeNull()
+    expect(reply.data.completed).toHaveLength(6)
+    expect(slideList[1]!.bgColor).toBe('#FFFFFF')
+    expect(slideList[2]!.bgColor).toBe('#000000')
+    expect(slideList[3]!.bgColor).toBe('#4472C4')
+  })
 })

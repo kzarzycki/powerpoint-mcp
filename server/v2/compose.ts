@@ -1,7 +1,8 @@
 import { z } from 'zod'
+import { buildChartXml } from '../chart-builder.ts'
 import { HexColorSchema, normalizeHex, wcagContrastRatio } from './deck-model.ts'
 import type { SyntheticShapeSpec, SyntheticSlideSpec } from './offline-extractor.ts'
-import { type BatchOp, BatchPlanSchema, layoutGrid, layoutSplit } from './sdk.ts'
+import { type BatchOp, BatchPlanSchema, ChartTypeSchema, layoutGrid, layoutSplit, type RectBounds } from './sdk.ts'
 
 function requireHex(raw: string): string {
   const hex = normalizeHex(raw)
@@ -9,35 +10,11 @@ function requireHex(raw: string): string {
   return hex
 }
 
-function escapeXml(s: string): string {
-  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
-}
-
-function buildSimpleChartXml(chart: {
-  type: 'bar' | 'column' | 'line' | 'pie'
-  categories: string[]
-  series: Array<{ name: string; values: number[] }>
-}): string {
-  const plotTag = chart.type === 'line' ? 'c:lineChart' : chart.type === 'pie' ? 'c:pieChart' : 'c:barChart'
-  const barDir = chart.type === 'bar' ? '<c:barDir val="bar"/>' : chart.type === 'column' ? '<c:barDir val="col"/>' : ''
-  const catPts = chart.categories.map((c, idx) => `<c:pt idx="${idx}"><c:v>${escapeXml(c)}</c:v></c:pt>`).join('')
-  const serXml = chart.series
-    .map((s, sIdx) => {
-      const valPts = s.values.map((v, idx) => `<c:pt idx="${idx}"><c:v>${v}</c:v></c:pt>`).join('')
-      return `<c:ser><c:idx val="${sIdx}"/><c:order val="${sIdx}"/><c:tx><c:v>${escapeXml(s.name)}</c:v></c:tx><c:cat><c:strRef><c:strCache><c:ptCount val="${chart.categories.length}"/>${catPts}</c:strCache></c:strRef></c:cat><c:val><c:numRef><c:numCache><c:ptCount val="${s.values.length}"/>${valPts}</c:numCache></c:numRef></c:val></c:ser>`
-    })
-    .join('')
-  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
-  <c:chart><c:plotArea><${plotTag}>${barDir}${serXml}</${plotTag}></c:plotArea></c:chart>
-</c:chartSpace>`
-}
-
 // ---------------------------------------------------------------------------
-// Declarative Slide Composition Engine + Constraint Kernel
+// Declarative Slide Composition Engine + Full Layout Constraint Kernel
 // Supports 8 templates: title, bullets, card-grid, stat-panel, two-column,
 // quote, table, chart. Emits validated BatchOp[] (live) + SyntheticSlideSpec
-// (offline golden/LibreOffice rendering).
+// (offline golden/LibreOffice rendering) with identical native OOXML charts.
 // ---------------------------------------------------------------------------
 
 export const ComposeTemplateSchema = z.enum([
@@ -106,7 +83,8 @@ export const ComposeContentSchema = z.object({
   rows: z.array(z.array(z.string())).optional(),
   chart: z
     .object({
-      type: z.enum(['bar', 'column', 'line', 'pie']).default('column'),
+      type: ChartTypeSchema.default('column'),
+      title: z.string().min(1).optional(),
       categories: z.array(z.string().min(1)).min(1),
       series: z
         .array(
@@ -116,6 +94,15 @@ export const ComposeContentSchema = z.object({
           }),
         )
         .min(1),
+      options: z
+        .object({
+          stacked: z.boolean().optional(),
+          showDataLabels: z.boolean().optional(),
+          showLegend: z.boolean().optional(),
+          legendPosition: z.enum(['t', 'b', 'l', 'r']).optional(),
+        })
+        .strict()
+        .optional(),
     })
     .optional(),
   notes: z.string().optional(),
@@ -132,6 +119,8 @@ export const ComposeSlideInputSchema = z.object({
   slideHeight: z.number().positive().default(540),
   minMarginPt: z.number().min(36).max(120).default(48),
   minFontSizePt: z.number().min(12).max(28).default(14),
+  /** Optional unique plan-local slide reference token (e.g. "$created:0") for new slides. */
+  slideRefId: z.string().min(1).max(64).optional(),
 })
 export type ComposeSlideInput = z.input<typeof ComposeSlideInputSchema>
 
@@ -151,6 +140,119 @@ interface ResolvedComposePalette {
   accent: string
   fontHeading?: string
   fontBody?: string
+}
+
+interface TrackedBox {
+  name: string
+  rect: RectBounds
+  containerName?: string
+  isContainer?: boolean
+  text?: string
+  fontSize?: number
+}
+
+/**
+ * Estimate required vertical height (in points) for wrapped text inside a box.
+ * Uses the same conservative glyph metrics as Tier-1 `text_overflow` linting.
+ */
+function estimateWrappedTextHeight(text: string, widthPt: number, fontSizePt: number): number {
+  const availW = Math.max(8, widthPt - 14.4) // default PowerPoint left+right text margins
+  const lineHeight = fontSizePt * 1.25
+  const avgCharW = fontSizePt * 0.52
+  const charsPerLine = Math.max(1, Math.floor(availW / avgCharW))
+  let totalLines = 0
+  for (const para of text.split('\n')) {
+    totalLines += Math.max(1, Math.ceil(para.length / charsPerLine))
+  }
+  return Math.round((totalLines * lineHeight + 7.2) * 10) / 10
+}
+
+function rectIntersectionArea(a: RectBounds, b: RectBounds): number {
+  const x = Math.max(0, Math.min(a.left + a.width, b.left + b.width) - Math.max(a.left, b.left))
+  const y = Math.max(0, Math.min(a.top + a.height, b.top + b.height) - Math.max(a.top, b.top))
+  return x * y
+}
+
+function roundRect(r: RectBounds): RectBounds {
+  return {
+    left: Math.round(r.left * 100) / 100,
+    top: Math.round(r.top * 100) / 100,
+    width: Math.round(r.width * 100) / 100,
+    height: Math.round(r.height * 100) / 100,
+  }
+}
+
+/**
+ * Full layout constraint verifier:
+ * 1. Every shape fits strictly inside safe margins [M, W-M] x [M, H-M].
+ * 2. Every child fits strictly inside its parent container.
+ * 3. No unintended overlap between any non-parent/child pair of shapes.
+ * 4. Text fits within its allocated box height (catches long-content overflow).
+ * Throws `COMPOSE_LAYOUT_OVERFLOW` if any geometric constraint is violated.
+ */
+function validateComposedLayout(boxes: TrackedBox[], slideWidth: number, slideHeight: number, margin: number): void {
+  const containersByName = new Map<string, TrackedBox>()
+  for (const b of boxes) {
+    if (b.isContainer) containersByName.set(b.name, b)
+  }
+
+  const EPS = 0.5
+  for (const b of boxes) {
+    const r = b.rect
+    if (r.width <= 0 || r.height <= 0) {
+      throw new Error(
+        `COMPOSE_LAYOUT_OVERFLOW: "${b.name}" has non-positive dimensions (${r.width}x${r.height}pt) on ${slideWidth}x${slideHeight}pt canvas`,
+      )
+    }
+    if (
+      r.left < margin - EPS ||
+      r.top < margin - EPS ||
+      r.left + r.width > slideWidth - margin + EPS ||
+      r.top + r.height > slideHeight - margin + EPS
+    ) {
+      throw new Error(
+        `COMPOSE_LAYOUT_OVERFLOW: "${b.name}" (${r.left},${r.top},${r.width}x${r.height}pt) exceeds safe content region [${margin}..${slideWidth - margin}]x[${margin}..${slideHeight - margin}]pt`,
+      )
+    }
+    if (b.containerName) {
+      const parent = containersByName.get(b.containerName)
+      if (parent) {
+        const p = parent.rect
+        if (
+          r.left < p.left - EPS ||
+          r.top < p.top - EPS ||
+          r.left + r.width > p.left + p.width + EPS ||
+          r.top + r.height > p.top + p.height + EPS
+        ) {
+          throw new Error(
+            `COMPOSE_LAYOUT_OVERFLOW: "${b.name}" (${r.left},${r.top},${r.width}x${r.height}pt) overflows container "${parent.name}" (${p.left},${p.top},${p.width}x${p.height}pt)`,
+          )
+        }
+      }
+    }
+    if (b.text && b.fontSize) {
+      const neededH = estimateWrappedTextHeight(b.text, r.width, b.fontSize)
+      if (neededH > r.height * 1.02) {
+        throw new Error(
+          `COMPOSE_LAYOUT_OVERFLOW: Text in "${b.name}" requires ~${neededH}pt height at ${b.fontSize}pt, exceeding box height ${r.height}pt`,
+        )
+      }
+    }
+  }
+
+  for (let i = 0; i < boxes.length; i++) {
+    for (let j = i + 1; j < boxes.length; j++) {
+      const a = boxes[i]!
+      const b = boxes[j]!
+      if (a.containerName === b.name || b.containerName === a.name) continue
+      const ov = rectIntersectionArea(a.rect, b.rect)
+      if (ov > 1) {
+        throw new Error(
+          `COMPOSE_LAYOUT_OVERFLOW: "${a.name}" overlaps "${b.name}" by ${Math.round(ov)}pt² (non-overlapping layout violated)`,
+        )
+      }
+    }
+  }
 }
 
 /**
@@ -184,8 +286,6 @@ function resolvePalette(
   override: ComposeThemeOverride | undefined,
   constraintsApplied: string[],
 ): ResolvedComposePalette {
-  // Align defaults with standard Office DEFAULT_THEME colors so composed slides
-  // have zero off-palette warnings AND high WCAG 2.1 contrast out of the box.
   const background = override?.background ?? '#FFFFFF'
   const surface = override?.surface ?? '#E7E6E6'
   const border = override?.border ?? '#44546A'
@@ -208,7 +308,7 @@ function resolvePalette(
 
 /**
  * Compose a slide declaratively with deterministic layout geometry, safe margins,
- * font floor enforcement, and WCAG-verified contrast.
+ * font floor enforcement, reflow + full non-overlap validation, and WCAG-verified contrast.
  */
 export function composeSlide(input: ComposeSlideInput): ComposedSlideResult {
   const parsed = ComposeSlideInputSchema.parse(input)
@@ -221,35 +321,31 @@ export function composeSlide(input: ComposeSlideInput): ComposedSlideResult {
   const contentW = W - M * 2
   const contentH = H - M * 2
 
+  if (contentW < 220 || contentH < 160) {
+    throw new Error(
+      `COMPOSE_LAYOUT_OVERFLOW: Canvas ${W}x${H}pt with ${M}pt margins leaves only ${contentW}x${contentH}pt usable area (minimum 220x160pt required)`,
+    )
+  }
+
   const ops: BatchOp[] = []
   const synthShapes: SyntheticShapeSpec[] = []
+  const trackedBoxes: TrackedBox[] = []
   let synthChart: SyntheticSlideSpec['chart']
   let nextShapeId = 2
 
+  const createdRefId = parsed.slideRefId ?? '$created:0'
   const slideRef: { slide?: number; slideId?: string } =
-    parsed.slide !== undefined ? { slide: parsed.slide } : { slideId: '$lastCreated' }
+    parsed.slide !== undefined ? { slide: parsed.slide } : { slideId: createdRefId }
 
   if (parsed.slide === undefined) {
     ops.push({
       op: 'addSlide',
+      refId: createdRefId,
       ...(parsed.layoutId ? { layoutId: parsed.layoutId } : {}),
     })
   }
 
   ops.push({ op: 'setBackground', ...slideRef, color: palette.background })
-
-  const clampRect = (r: { left: number; top: number; width: number; height: number }) => {
-    const left = Math.max(M, Math.min(r.left, W - M - 16))
-    const top = Math.max(M, Math.min(r.top, H - M - 16))
-    const width = Math.max(16, Math.min(r.width, W - M - left))
-    const height = Math.max(16, Math.min(r.height, H - M - top))
-    return {
-      left: Math.round(left * 100) / 100,
-      top: Math.round(top * 100) / 100,
-      width: Math.round(width * 100) / 100,
-      height: Math.round(height * 100) / 100,
-    }
-  }
 
   const pushText = (spec: {
     name: string
@@ -264,8 +360,9 @@ export function composeSlide(input: ComposeSlideInput): ComposedSlideResult {
     color?: string
     fontName?: string
     bgHex?: string
+    containerName?: string
   }) => {
-    const rect = clampRect(spec)
+    const rect = roundRect(spec)
     const size = clampFontSize(spec.fontSize, floor, constraintsApplied, spec.name)
     const bgHex = spec.bgHex ?? palette.background
     const minRatio = size >= 18 || (size >= 14 && spec.bold) ? 3.0 : 4.5
@@ -295,6 +392,13 @@ export function composeSlide(input: ComposeSlideInput): ComposedSlideResult {
       ...(fontName ? { fontFamily: fontName } : {}),
       bold: spec.bold,
     })
+    trackedBoxes.push({
+      name: spec.name,
+      rect,
+      ...(spec.containerName ? { containerName: spec.containerName } : {}),
+      text: spec.text,
+      fontSize: size,
+    })
   }
 
   const pushCardBox = (spec: {
@@ -306,7 +410,7 @@ export function composeSlide(input: ComposeSlideInput): ComposedSlideResult {
     fill?: string
     borderColor?: string
   }) => {
-    const rect = clampRect(spec)
+    const rect = roundRect(spec)
     const fillHex = spec.fill ?? palette.surface
     ops.push({
       op: 'addShape',
@@ -325,6 +429,11 @@ export function composeSlide(input: ComposeSlideInput): ComposedSlideResult {
       ...rect,
       fillHex,
     })
+    trackedBoxes.push({
+      name: spec.name,
+      rect,
+      isContainer: true,
+    })
     return { rect, fillHex }
   }
 
@@ -337,40 +446,46 @@ export function composeSlide(input: ComposeSlideInput): ComposedSlideResult {
         left: M,
         top: cursorY,
         width: contentW,
-        height: 28,
+        height: 26,
         fontSize: Math.max(floor, 14),
         bold: true,
         color: palette.accent,
         fontName: palette.fontHeading,
       })
-      cursorY += 32
+      cursorY += 30
     }
+    const titleSize = 28
+    const titleNeeded = estimateWrappedTextHeight(parsed.content.title, contentW, titleSize)
+    const titleH = Math.max(44, Math.min(88, Math.ceil(titleNeeded)))
     pushText({
       name: 'Slide Title',
       text: parsed.content.title,
       left: M,
       top: cursorY,
       width: contentW,
-      height: 44,
-      fontSize: 28,
+      height: titleH,
+      fontSize: titleSize,
       bold: true,
       color: palette.text,
       fontName: palette.fontHeading,
     })
-    cursorY += 50
+    cursorY += titleH + 6
     if (parsed.content.subtitle) {
+      const subSize = 16
+      const subNeeded = estimateWrappedTextHeight(parsed.content.subtitle, contentW, subSize)
+      const subH = Math.max(28, Math.min(56, Math.ceil(subNeeded)))
       pushText({
         name: 'Slide Subtitle',
         text: parsed.content.subtitle,
         left: M,
         top: cursorY,
         width: contentW,
-        height: 28,
-        fontSize: 16,
+        height: subH,
+        fontSize: subSize,
         color: palette.muted,
         fontName: palette.fontBody,
       })
-      cursorY += 36
+      cursorY += subH + 10
     } else {
       cursorY += 12
     }
@@ -380,7 +495,16 @@ export function composeSlide(input: ComposeSlideInput): ComposedSlideResult {
   const tpl = parsed.template
 
   if (tpl === 'title') {
-    const accentRect = clampRect({ left: M, top: Math.round(H * 0.3), width: 72, height: 10 })
+    const titleSize = 40
+    const titleNeeded = estimateWrappedTextHeight(parsed.content.title, contentW, titleSize)
+    const titleH = Math.max(58, Math.ceil(titleNeeded) + 4)
+    const subtitleH = parsed.content.subtitle
+      ? Math.max(36, Math.ceil(estimateWrappedTextHeight(parsed.content.subtitle, Math.round(contentW * 0.85), 20)) + 4)
+      : 0
+    const totalBlockH = 10 + 20 + titleH + (subtitleH > 0 ? 14 + subtitleH : 0)
+    const blockTop = Math.max(M, Math.round((H - totalBlockH) * 0.44))
+
+    const accentRect = roundRect({ left: M, top: blockTop, width: 72, height: 10 })
     ops.push({
       op: 'addShape',
       ...slideRef,
@@ -391,15 +515,17 @@ export function composeSlide(input: ComposeSlideInput): ComposedSlideResult {
       lineVisible: false,
     })
     synthShapes.push({ id: String(nextShapeId++), name: 'Accent Bar', ...accentRect, fillHex: palette.accent })
+    trackedBoxes.push({ name: 'Accent Bar', rect: accentRect })
 
+    const titleTop = accentRect.top + 24
     pushText({
       name: 'Deck Title',
       text: parsed.content.title,
       left: M,
-      top: accentRect.top + 26,
+      top: titleTop,
       width: contentW,
-      height: 92,
-      fontSize: 40,
+      height: titleH,
+      fontSize: titleSize,
       bold: true,
       color: palette.text,
       fontName: palette.fontHeading,
@@ -409,9 +535,9 @@ export function composeSlide(input: ComposeSlideInput): ComposedSlideResult {
         name: 'Deck Subtitle',
         text: parsed.content.subtitle,
         left: M,
-        top: accentRect.top + 132,
-        width: Math.round(contentW * 0.8),
-        height: 54,
+        top: titleTop + titleH + 14,
+        width: Math.round(contentW * 0.85),
+        height: subtitleH,
         fontSize: 20,
         color: palette.muted,
         fontName: palette.fontBody,
@@ -423,9 +549,19 @@ export function composeSlide(input: ComposeSlideInput): ComposedSlideResult {
     if (bullets.length === 0) {
       throw new Error('COMPOSE_INVALID_CONTENT: `bullets` template requires at least one bullet in content.bullets')
     }
-    const bodyH = Math.max(80, H - M - bodyTop)
+    const bodyH = H - M - bodyTop
+    if (bodyH < 60) {
+      throw new Error(`COMPOSE_LAYOUT_OVERFLOW: Insufficient vertical space (${bodyH}pt) for bullet list`)
+    }
     const text = bullets.map((b) => `• ${b}`).join('\n')
-    const fontSize = bullets.length > 6 ? 15 : 18
+    // Reflow font size down toward floor if needed so bullets fit cleanly
+    let fontSize = bullets.length > 6 ? 15 : 18
+    while (fontSize > floor && estimateWrappedTextHeight(text, contentW, fontSize) > bodyH) {
+      fontSize -= 1
+    }
+    if (fontSize < (bullets.length > 6 ? 15 : 18)) {
+      constraintsApplied.push(`reflow_font_size:Bullet List (${fontSize}pt)`)
+    }
     pushText({
       name: 'Bullet List',
       text,
@@ -443,48 +579,133 @@ export function composeSlide(input: ComposeSlideInput): ComposedSlideResult {
     if (cards.length === 0) {
       throw new Error('COMPOSE_INVALID_CONTENT: `card-grid` template requires at least one item in content.cards')
     }
-    const cols = cards.length <= 3 ? cards.length : cards.length === 4 ? 2 : 3
-    const rows = Math.ceil(cards.length / cols)
-    const cells = layoutGrid({
-      left: M,
-      top: bodyTop,
-      width: contentW,
-      height: Math.max(120, H - M - bodyTop),
-      cols,
-      rows,
-      gapX: 20,
-      gapY: 20,
-    })
+    const availH = H - M - bodyTop
+    if (availH < 100) {
+      throw new Error(`COMPOSE_LAYOUT_OVERFLOW: Insufficient vertical space (${availH}pt) for card-grid`)
+    }
+
+    // Try balanced column layouts & reflow padding/gaps to fit every card and its text cleanly
+    const preferredCols = cards.length <= 3 ? cards.length : cards.length === 4 ? 2 : 3
+    const candidateCols = [preferredCols, ...[4, 3, 2, 1].filter((c) => c !== preferredCols && c <= cards.length)]
+    const candidateConfigs: Array<{
+      cols: number
+      gapX: number
+      gapY: number
+      pad: number
+      titleSize: number
+      bodySize: number
+    }> = []
+    for (const cols of candidateCols) {
+      candidateConfigs.push({ cols, gapX: 20, gapY: 20, pad: 16, titleSize: 18, bodySize: Math.max(floor, 14) })
+      candidateConfigs.push({ cols, gapX: 12, gapY: 12, pad: 12, titleSize: Math.max(floor, 16), bodySize: floor })
+    }
+
+    let chosen: {
+      cells: RectBounds[]
+      pad: number
+      titleSize: number
+      bodySize: number
+      titleH: number
+      innerGap: number
+      reflowed: boolean
+    } | null = null
+
+    for (let cIdx = 0; cIdx < candidateConfigs.length; cIdx++) {
+      const cfg = candidateConfigs[cIdx]!
+      const rows = Math.ceil(cards.length / cfg.cols)
+      const cellW = (contentW - cfg.gapX * (cfg.cols - 1)) / cfg.cols
+      if (cellW < 140) continue
+
+      const innerW = cellW - cfg.pad * 2
+      const maxTitleH = Math.max(
+        28,
+        ...cards.map((c) => Math.ceil(estimateWrappedTextHeight(c.title, innerW, cfg.titleSize))),
+      )
+      const maxBodyH = Math.max(
+        36,
+        ...cards.map((c) => Math.ceil(estimateWrappedTextHeight(c.body, innerW, cfg.bodySize))),
+      )
+      const innerGap = 8
+      const minCardH = cfg.pad * 2 + maxTitleH + innerGap + maxBodyH
+      const maxRowH = (availH - cfg.gapY * (rows - 1)) / rows
+      if (maxRowH < minCardH) continue
+
+      // Visual balance (Codex multimodal visual feedback):
+      // For a single row of cards, cap card height to a crisp balanced proportion instead of
+      // stretching to a tall empty gray void, and vertically position cleanly in the body zone.
+      let gridH = availH
+      let gridTop = bodyTop
+      if (rows === 1) {
+        const balancedH = Math.min(availH, Math.max(minCardH + 28, Math.min(230, Math.round(availH * 0.68))))
+        gridH = balancedH
+        gridTop = bodyTop + Math.round((availH - gridH) * 0.3)
+      }
+
+      const cells = layoutGrid({
+        left: M,
+        top: gridTop,
+        width: contentW,
+        height: gridH,
+        cols: cfg.cols,
+        rows,
+        gapX: cfg.gapX,
+        gapY: cfg.gapY,
+      })
+      chosen = {
+        cells,
+        pad: cfg.pad,
+        titleSize: cfg.titleSize,
+        bodySize: cfg.bodySize,
+        titleH: maxTitleH,
+        innerGap,
+        reflowed: cIdx > 0,
+      }
+      break
+    }
+
+    if (!chosen) {
+      throw new Error(
+        `COMPOSE_LAYOUT_OVERFLOW: Cannot fit ${cards.length} cards without overlap/overflow in ${contentW}x${availH}pt body region on ${W}x${H}pt canvas`,
+      )
+    }
+    if (chosen.reflowed) {
+      constraintsApplied.push(`reflow_grid:card-grid (${cards.length} cards)`)
+    }
+
     for (let i = 0; i < cards.length; i++) {
       const card = cards[i]!
-      const cell = cells[i]!
-      const { rect, fillHex } = pushCardBox({ name: `Card ${i + 1}`, ...cell })
-      const pad = 16
-      const titleH = 32
+      const cell = chosen.cells[i]!
+      const cardName = `Card ${i + 1}`
+      const { rect, fillHex } = pushCardBox({ name: cardName, ...cell })
+      const innerW = rect.width - chosen.pad * 2
+      const bodyBoxTop = rect.top + chosen.pad + chosen.titleH + chosen.innerGap
+      const bodyBoxH = rect.top + rect.height - chosen.pad - bodyBoxTop
       pushText({
-        name: `Card ${i + 1} Title`,
+        name: `${cardName} Title`,
         text: card.title,
-        left: rect.left + pad,
-        top: rect.top + pad,
-        width: rect.width - pad * 2,
-        height: titleH,
-        fontSize: 18,
+        left: rect.left + chosen.pad,
+        top: rect.top + chosen.pad,
+        width: innerW,
+        height: chosen.titleH,
+        fontSize: chosen.titleSize,
         bold: true,
         color: palette.text,
         fontName: palette.fontHeading,
         bgHex: fillHex,
+        containerName: cardName,
       })
       pushText({
-        name: `Card ${i + 1} Body`,
+        name: `${cardName} Body`,
         text: card.body,
-        left: rect.left + pad,
-        top: rect.top + pad + titleH + 8,
-        width: rect.width - pad * 2,
-        height: Math.max(32, rect.height - pad * 2 - titleH - 8),
-        fontSize: 14,
+        left: rect.left + chosen.pad,
+        top: bodyBoxTop,
+        width: innerW,
+        height: bodyBoxH,
+        fontSize: chosen.bodySize,
         color: palette.muted,
         fontName: palette.fontBody,
         bgHex: fillHex,
+        containerName: cardName,
       })
     }
   } else if (tpl === 'stat-panel') {
@@ -493,61 +714,165 @@ export function composeSlide(input: ComposeSlideInput): ComposedSlideResult {
     if (stats.length === 0) {
       throw new Error('COMPOSE_INVALID_CONTENT: `stat-panel` template requires at least one item in content.stats')
     }
-    const cols = Math.min(4, stats.length)
-    const rows = Math.ceil(stats.length / cols)
-    const cells = layoutGrid({
-      left: M,
-      top: bodyTop,
-      width: contentW,
-      height: Math.max(140, H - M - bodyTop),
-      cols,
-      rows,
-      gapX: 20,
-      gapY: 20,
-    })
+    const availH = H - M - bodyTop
+    if (availH < 120) {
+      throw new Error(`COMPOSE_LAYOUT_OVERFLOW: Insufficient vertical space (${availH}pt) for stat-panel`)
+    }
+
+    const preferredCols = Math.min(4, stats.length)
+    const candidateCols = [preferredCols, ...[4, 3, 2, 1].filter((c) => c !== preferredCols && c <= stats.length)]
+    const candidateConfigs: Array<{
+      cols: number
+      gapX: number
+      gapY: number
+      pad: number
+      valSize: number
+      labelSize: number
+      detailSize: number
+    }> = []
+    for (const cols of candidateCols) {
+      candidateConfigs.push({
+        cols,
+        gapX: 20,
+        gapY: 20,
+        pad: 18,
+        valSize: 36,
+        labelSize: 16,
+        detailSize: Math.max(floor, 14),
+      })
+      candidateConfigs.push({
+        cols,
+        gapX: 12,
+        gapY: 12,
+        pad: 12,
+        valSize: 28,
+        labelSize: Math.max(floor, 15),
+        detailSize: floor,
+      })
+    }
+
+    let chosen: {
+      cells: RectBounds[]
+      pad: number
+      valSize: number
+      valH: number
+      labelSize: number
+      labelH: number
+      detailSize: number
+      reflowed: boolean
+    } | null = null
+
+    for (let cIdx = 0; cIdx < candidateConfigs.length; cIdx++) {
+      const cfg = candidateConfigs[cIdx]!
+      const rows = Math.ceil(stats.length / cfg.cols)
+      const cellW = (contentW - cfg.gapX * (cfg.cols - 1)) / cfg.cols
+      if (cellW < 140) continue
+
+      const innerW = cellW - cfg.pad * 2
+      const valH = Math.max(44, ...stats.map((s) => Math.ceil(estimateWrappedTextHeight(s.value, innerW, cfg.valSize))))
+      const labelH = Math.max(
+        28,
+        ...stats.map((s) => Math.ceil(estimateWrappedTextHeight(s.label, innerW, cfg.labelSize))),
+      )
+      const detailH = Math.max(
+        0,
+        ...stats.map((s) => (s.detail ? Math.ceil(estimateWrappedTextHeight(s.detail, innerW, cfg.detailSize)) : 0)),
+      )
+      const minCardH = cfg.pad * 2 + valH + 6 + labelH + (detailH > 0 ? 6 + detailH : 0)
+      const maxRowH = (availH - cfg.gapY * (rows - 1)) / rows
+      if (maxRowH < minCardH) continue
+
+      let gridH = availH
+      let gridTop = bodyTop
+      if (rows === 1) {
+        const balancedH = Math.min(availH, Math.max(minCardH + 28, Math.min(220, Math.round(availH * 0.65))))
+        gridH = balancedH
+        gridTop = bodyTop + Math.round((availH - gridH) * 0.3)
+      }
+
+      const cells = layoutGrid({
+        left: M,
+        top: gridTop,
+        width: contentW,
+        height: gridH,
+        cols: cfg.cols,
+        rows,
+        gapX: cfg.gapX,
+        gapY: cfg.gapY,
+      })
+      chosen = {
+        cells,
+        pad: cfg.pad,
+        valSize: cfg.valSize,
+        valH,
+        labelSize: cfg.labelSize,
+        labelH,
+        detailSize: cfg.detailSize,
+        reflowed: cIdx > 0,
+      }
+      break
+    }
+
+    if (!chosen) {
+      throw new Error(
+        `COMPOSE_LAYOUT_OVERFLOW: Cannot fit ${stats.length} stat panels without overlap/overflow in ${contentW}x${availH}pt body region`,
+      )
+    }
+    if (chosen.reflowed) {
+      constraintsApplied.push(`reflow_grid:stat-panel (${stats.length} stats)`)
+    }
+
     for (let i = 0; i < stats.length; i++) {
       const st = stats[i]!
-      const cell = cells[i]!
-      const { rect, fillHex } = pushCardBox({ name: `Stat ${i + 1}`, ...cell })
-      const pad = 18
+      const cell = chosen.cells[i]!
+      const cardName = `Stat ${i + 1}`
+      const { rect, fillHex } = pushCardBox({ name: cardName, ...cell })
+      const innerW = rect.width - chosen.pad * 2
+      const valTop = rect.top + chosen.pad
+      const labelTop = valTop + chosen.valH + 6
       pushText({
-        name: `Stat ${i + 1} Value`,
+        name: `${cardName} Value`,
         text: st.value,
-        left: rect.left + pad,
-        top: rect.top + pad,
-        width: rect.width - pad * 2,
-        height: 54,
-        fontSize: 36,
+        left: rect.left + chosen.pad,
+        top: valTop,
+        width: innerW,
+        height: chosen.valH,
+        fontSize: chosen.valSize,
         bold: true,
         color: palette.accent,
         fontName: palette.fontHeading,
         bgHex: fillHex,
+        containerName: cardName,
       })
       pushText({
-        name: `Stat ${i + 1} Label`,
+        name: `${cardName} Label`,
         text: st.label,
-        left: rect.left + pad,
-        top: rect.top + pad + 62,
-        width: rect.width - pad * 2,
-        height: 30,
-        fontSize: 16,
+        left: rect.left + chosen.pad,
+        top: labelTop,
+        width: innerW,
+        height: chosen.labelH,
+        fontSize: chosen.labelSize,
         bold: true,
         color: palette.text,
         fontName: palette.fontHeading,
         bgHex: fillHex,
+        containerName: cardName,
       })
       if (st.detail) {
+        const detailTop = labelTop + chosen.labelH + 6
+        const detailBoxH = rect.top + rect.height - chosen.pad - detailTop
         pushText({
-          name: `Stat ${i + 1} Detail`,
+          name: `${cardName} Detail`,
           text: st.detail,
-          left: rect.left + pad,
-          top: rect.top + pad + 98,
-          width: rect.width - pad * 2,
-          height: Math.max(30, rect.height - pad * 2 - 98),
-          fontSize: 14,
+          left: rect.left + chosen.pad,
+          top: detailTop,
+          width: innerW,
+          height: detailBoxH,
+          fontSize: chosen.detailSize,
           color: palette.muted,
           fontName: palette.fontBody,
           bgHex: fillHex,
+          containerName: cardName,
         })
       }
     }
@@ -556,11 +881,15 @@ export function composeSlide(input: ComposeSlideInput): ComposedSlideResult {
     if (!parsed.content.leftColumn || !parsed.content.rightColumn) {
       throw new Error('COMPOSE_INVALID_CONTENT: `two-column` template requires both leftColumn and rightColumn')
     }
+    const availH = H - M - bodyTop
+    if (availH < 110) {
+      throw new Error(`COMPOSE_LAYOUT_OVERFLOW: Insufficient vertical space (${availH}pt) for two-column layout`)
+    }
     const cols = layoutSplit({
       left: M,
       top: bodyTop,
       width: contentW,
-      height: Math.max(140, H - M - bodyTop),
+      height: availH,
       ratios: [1, 1],
       direction: 'horizontal',
       gap: 24,
@@ -570,32 +899,44 @@ export function composeSlide(input: ComposeSlideInput): ComposedSlideResult {
       { label: 'Right', col: parsed.content.rightColumn, rect: cols[1]! },
     ]
     for (const pair of pairs) {
-      const { rect, fillHex } = pushCardBox({ name: `${pair.label} Column`, ...pair.rect })
+      const colName = `${pair.label} Column`
+      const { rect, fillHex } = pushCardBox({ name: colName, ...pair.rect })
       const pad = 18
+      const innerW = rect.width - pad * 2
+      const headingH = Math.max(32, Math.ceil(estimateWrappedTextHeight(pair.col.heading, innerW, 18)))
+      const bulletsTop = rect.top + pad + headingH + 8
+      const bulletsH = rect.top + rect.height - pad - bulletsTop
+      const bulletText = pair.col.bullets.map((b) => `• ${b}`).join('\n')
+      let bulletSize = 15
+      while (bulletSize > floor && estimateWrappedTextHeight(bulletText, innerW, bulletSize) > bulletsH) {
+        bulletSize -= 1
+      }
       pushText({
         name: `${pair.label} Heading`,
         text: pair.col.heading,
         left: rect.left + pad,
         top: rect.top + pad,
-        width: rect.width - pad * 2,
-        height: 34,
+        width: innerW,
+        height: headingH,
         fontSize: 18,
         bold: true,
         color: palette.text,
         fontName: palette.fontHeading,
         bgHex: fillHex,
+        containerName: colName,
       })
       pushText({
         name: `${pair.label} Bullets`,
-        text: pair.col.bullets.map((b) => `• ${b}`).join('\n'),
+        text: bulletText,
         left: rect.left + pad,
-        top: rect.top + pad + 42,
-        width: rect.width - pad * 2,
-        height: Math.max(40, rect.height - pad * 2 - 42),
-        fontSize: 15,
+        top: bulletsTop,
+        width: innerW,
+        height: bulletsH,
+        fontSize: bulletSize,
         color: palette.text,
         fontName: palette.fontBody,
         bgHex: fillHex,
+        containerName: colName,
       })
     }
   } else if (tpl === 'quote') {
@@ -604,25 +945,38 @@ export function composeSlide(input: ComposeSlideInput): ComposedSlideResult {
     if (!quoteText) {
       throw new Error('COMPOSE_INVALID_CONTENT: `quote` template requires content.quote')
     }
+    const availH = H - M - bodyTop
+    const panelH = Math.min(availH, Math.max(180, Math.min(280, Math.round(availH * 0.78))))
+    const panelTop = bodyTop + Math.round((availH - panelH) * 0.35)
+    const panelName = 'Quote Panel'
     const { rect, fillHex } = pushCardBox({
-      name: 'Quote Panel',
+      name: panelName,
       left: M,
-      top: bodyTop + 12,
+      top: panelTop,
       width: contentW,
-      height: Math.max(160, H - M - bodyTop - 24),
+      height: panelH,
     })
+    const innerW = rect.width - 64
+    const attrReserve = parsed.content.attribution ? 48 : 0
+    const quoteBoxH = rect.height - 64 - attrReserve
+    let quoteFontSize = 24
+    const formattedQuote = `“${quoteText}”`
+    while (quoteFontSize > floor && estimateWrappedTextHeight(formattedQuote, innerW, quoteFontSize) > quoteBoxH) {
+      quoteFontSize -= 2
+    }
     pushText({
       name: 'Quote Text',
-      text: `“${quoteText}”`,
+      text: formattedQuote,
       left: rect.left + 32,
-      top: rect.top + 32,
-      width: rect.width - 64,
-      height: Math.max(80, rect.height - 104),
-      fontSize: 24,
+      top: rect.top + 28,
+      width: innerW,
+      height: quoteBoxH,
+      fontSize: quoteFontSize,
       italic: true,
       color: palette.text,
       fontName: palette.fontHeading,
       bgHex: fillHex,
+      containerName: panelName,
     })
     if (parsed.content.attribution) {
       pushText({
@@ -630,13 +984,14 @@ export function composeSlide(input: ComposeSlideInput): ComposedSlideResult {
         text: `— ${parsed.content.attribution}`,
         left: rect.left + 32,
         top: rect.top + rect.height - 54,
-        width: rect.width - 64,
+        width: innerW,
         height: 30,
         fontSize: 16,
         bold: true,
         color: palette.accent,
         fontName: palette.fontBody,
         bgHex: fillHex,
+        containerName: panelName,
       })
     }
   } else if (tpl === 'table') {
@@ -646,12 +1001,19 @@ export function composeSlide(input: ComposeSlideInput): ComposedSlideResult {
     if (headers.length === 0 || rows.length === 0) {
       throw new Error('COMPOSE_INVALID_CONTENT: `table` template requires content.headers and content.rows')
     }
+    const availH = H - M - bodyTop
     const allRows = [headers, ...rows]
-    const rect = clampRect({
+    const minTableH = Math.min(availH, allRows.length * 28)
+    if (availH < 80 || availH < allRows.length * 22) {
+      throw new Error(
+        `COMPOSE_LAYOUT_OVERFLOW: Table with ${allRows.length} rows cannot fit in ${availH}pt vertical space`,
+      )
+    }
+    const rect = roundRect({
       left: M,
       top: bodyTop,
       width: contentW,
-      height: Math.max(120, H - M - bodyTop),
+      height: Math.max(minTableH, Math.min(availH, allRows.length * 42)),
     })
     ops.push({
       op: 'addTable',
@@ -661,7 +1023,6 @@ export function composeSlide(input: ComposeSlideInput): ComposedSlideResult {
       ...rect,
       values: allRows,
     })
-    // Represent table cleanly as summary text in syntheticSlide for offline check/render
     synthShapes.push({
       id: String(nextShapeId++),
       name: 'Data Table',
@@ -672,6 +1033,7 @@ export function composeSlide(input: ComposeSlideInput): ComposedSlideResult {
       fontColorHex: ensureAccessibleColor(palette.text, palette.surface, 4.5, constraintsApplied, 'Data Table'),
       ...(palette.fontBody ? { fontFamily: palette.fontBody } : {}),
     })
+    trackedBoxes.push({ name: 'Data Table', rect })
   } else if (tpl === 'chart') {
     const bodyTop = addHeader()
     const chart = parsed.content.chart
@@ -685,52 +1047,49 @@ export function composeSlide(input: ComposeSlideInput): ComposedSlideResult {
         )
       }
     }
-    const rect = clampRect({
+    const availH = H - M - bodyTop
+    if (availH < 140) {
+      throw new Error(`COMPOSE_LAYOUT_OVERFLOW: Insufficient vertical space (${availH}pt) for chart`)
+    }
+    const rect = roundRect({
       left: M,
       top: bodyTop,
       width: contentW,
-      height: Math.max(160, H - M - bodyTop),
+      height: availH,
     })
-    // Live executeBatch displays a clean structured data card; offline syntheticSlide
-    // emits a native OOXML chart graphicFrame at the exact same safe bounds.
-    const panelFill = palette.surface
+    const chartTitle = chart.title ?? parsed.content.title
+    // Emit the real native OOXML `insertChart` op so live PowerPoint AND offline rendering
+    // produce identical native OOXML charts from `server/chart-builder.ts`!
     ops.push({
-      op: 'addShape',
+      op: 'insertChart',
       ...slideRef,
-      geometry: 'RoundRectangle',
-      name: 'Chart Container',
+      chartType: chart.type,
+      title: chartTitle,
+      categories: chart.categories,
+      series: chart.series,
       ...rect,
-      fill: panelFill,
-      lineVisible: true,
-      lineColor: palette.border,
-      lineWeight: 1,
-    })
-    const summaryLines = chart.categories.map((cat, idx) => {
-      const vals = chart.series.map((s) => `${s.name}: ${s.values[idx]}`).join(' | ')
-      return `${cat} — ${vals}`
-    })
-    ops.push({
-      op: 'addTextBox',
-      ...slideRef,
-      name: 'Chart Data Summary',
-      text: summaryLines.join('\n'),
-      left: rect.left + 20,
-      top: rect.top + 20,
-      width: Math.max(40, rect.width - 40),
-      height: Math.max(60, rect.height - 40),
-      font: {
-        size: clampFontSize(15, floor, constraintsApplied, 'Chart Data Summary'),
-        color: ensureAccessibleColor(palette.text, panelFill, 4.5, constraintsApplied, 'Chart Data Summary'),
-        ...(palette.fontBody ? { name: palette.fontBody } : {}),
-      },
+      ...(chart.options ? { options: chart.options } : {}),
     })
     synthChart = {
       id: String(nextShapeId++),
-      name: 'Chart Data',
+      name: 'Chart 1',
       ...rect,
-      chartXml: buildSimpleChartXml(chart),
+      chartXml: buildChartXml(chart.type, chartTitle, chart.categories, chart.series, chart.options),
     }
+    trackedBoxes.push({ name: 'Chart 1', rect })
   }
+
+  // Emit speaker notes if provided so live composed slides match offline slides
+  if (parsed.content.notes !== undefined) {
+    ops.push({
+      op: 'setNotes',
+      ...slideRef,
+      text: parsed.content.notes,
+    })
+  }
+
+  // Run full geometric & text-fit constraint validation BEFORE returning plan
+  validateComposedLayout(trackedBoxes, W, H, M)
 
   const validatedOps = BatchPlanSchema.parse(ops)
   const syntheticSlide: SyntheticSlideSpec = {
@@ -740,11 +1099,9 @@ export function composeSlide(input: ComposeSlideInput): ComposedSlideResult {
     ...(parsed.content.notes ? { notes: parsed.content.notes } : {}),
   }
 
-  // Record content area bounds checked
-  if (contentW > 0 && contentH > 0) {
-    constraintsApplied.push(`safe_margin:${M}pt`)
-    constraintsApplied.push(`font_floor:${floor}pt`)
-  }
+  constraintsApplied.push(`safe_margin:${M}pt`)
+  constraintsApplied.push(`font_floor:${floor}pt`)
+  constraintsApplied.push(`layout_verified:${trackedBoxes.length}_boxes`)
 
   return {
     template: tpl,

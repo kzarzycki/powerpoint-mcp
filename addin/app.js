@@ -203,6 +203,7 @@ function executeBatch(ops, requestId) {
     await context.sync()
     const initialSlideIds = slides.items.map((s) => s.id)
     const deletedSlideIds = new Set()
+    const createdSlideIds = new Map()
     let lastCreatedSlideId = null
 
     for (let v = 0; v < ops.length; v++) {
@@ -215,15 +216,31 @@ function executeBatch(ops, requestId) {
           )
         }
       }
+      if (checkOp.op === 'duplicateSlide' && checkOp.insertAfter !== undefined && !checkOp.insertAfterSlideId) {
+        const afterIdx = checkOp.insertAfter - 1
+        if (afterIdx < 0 || afterIdx >= initialSlideIds.length) {
+          throw new Error(
+            `Pre-validation failed at op[${v}] (duplicateSlide): insertAfter ${checkOp.insertAfter} out of range (1..${initialSlideIds.length})`,
+          )
+        }
+      }
     }
 
     async function resolveSlide(slideOneBased, slideId) {
       let targetId = slideId
       if (targetId === '$lastCreated') {
         if (!lastCreatedSlideId) {
-          throw new Error('Slide reference "$lastCreated" used before any addSlide succeeded in this batch')
+          throw new Error(
+            'Slide reference "$lastCreated" used before any addSlide/duplicateSlide succeeded in this batch',
+          )
         }
         targetId = lastCreatedSlideId
+      } else if (typeof targetId === 'string' && targetId.startsWith('$created:')) {
+        const resolvedCreated = createdSlideIds.get(targetId)
+        if (!resolvedCreated) {
+          throw new Error(`Slide reference "${targetId}" was not created earlier in this batch`)
+        }
+        targetId = resolvedCreated
       } else if (!targetId) {
         const idx = (slideOneBased || 1) - 1
         targetId = initialSlideIds[idx]
@@ -277,12 +294,83 @@ function executeBatch(ops, requestId) {
           await context.sync()
           const created = slides.items[slides.items.length - 1]
           lastCreatedSlideId = created.id
+          if (op.refId) createdSlideIds.set(op.refId, created.id)
           if (typeof op.position === 'number') {
             created.moveTo(Math.max(0, op.position - 1))
             await context.sync()
           }
           opResult.slideId = created.id
+          if (op.refId) opResult.refId = op.refId
           opResult.slideCount = slides.items.length
+        } else if (op.op === 'duplicateSlide') {
+          const dupSource = await resolveSlide(op.slide, op.slideId)
+          if (
+            typeof dupSource.slide.exportAsBase64 !== 'function' ||
+            typeof context.presentation.insertSlidesFromBase64 !== 'function'
+          ) {
+            throw new Error(
+              'PowerPointApi 1.8 slide.exportAsBase64 / insertSlidesFromBase64 is not supported on this host',
+            )
+          }
+          const exported = dupSource.slide.exportAsBase64()
+          await context.sync()
+          const beforeIds = new Set(slides.items.map((s) => s.id))
+          let targetAfterId = dupSource.slide.id
+          if (op.insertAfter !== undefined || op.insertAfterSlideId) {
+            const afterTarget = await resolveSlide(op.insertAfter, op.insertAfterSlideId)
+            targetAfterId = afterTarget.slide.id
+          }
+          context.presentation.insertSlidesFromBase64(exported.value, {
+            formatting: 'KeepSourceFormatting',
+            targetSlideId: targetAfterId,
+          })
+          await context.sync()
+          slides.load('items')
+          await context.sync()
+          const inserted = slides.items.find((s) => !beforeIds.has(s.id)) || slides.items[slides.items.length - 1]
+          if (inserted) {
+            lastCreatedSlideId = inserted.id
+            if (op.refId) createdSlideIds.set(op.refId, inserted.id)
+            opResult.slideId = inserted.id
+          }
+          if (op.refId) opResult.refId = op.refId
+          opResult.duplicatedFromSlideId = dupSource.slide.id
+          opResult.slideCount = slides.items.length
+        } else if (op.op === 'insertImage') {
+          const imgTarget = await resolveSlide(op.slide, op.slideId)
+          if (
+            typeof Office === 'undefined' ||
+            !Office?.context?.document ||
+            typeof Office.context.document.setSelectedDataAsync !== 'function'
+          ) {
+            throw new Error('Office Common API setSelectedDataAsync(CoercionType.Image) is not supported on this host')
+          }
+          const imgOpts = { coercionType: Office.CoercionType.Image }
+          if (op.left !== undefined) imgOpts.imageLeft = op.left
+          if (op.top !== undefined) imgOpts.imageTop = op.top
+          if (op.width !== undefined) imgOpts.imageWidth = op.width
+          if (op.height !== undefined) imgOpts.imageHeight = op.height
+          await new Promise((resolveImg, rejectImg) => {
+            const doInsert = () => {
+              Office.context.document.setSelectedDataAsync(op.base64Data, imgOpts, (res) => {
+                if (res.status === Office.AsyncResultStatus.Succeeded) resolveImg()
+                else rejectImg(new Error(res.error?.message || 'setSelectedDataAsync failed'))
+              })
+            }
+            if (typeof Office.context.document.goToByIdAsync === 'function') {
+              Office.context.document.goToByIdAsync(imgTarget.index + 1, Office.GoToType.Index, (navRes) => {
+                if (navRes.status !== Office.AsyncResultStatus.Succeeded) {
+                  rejectImg(new Error(`Navigation failed: ${navRes.error?.message || 'unknown error'}`))
+                  return
+                }
+                doInsert()
+              })
+            } else {
+              doInsert()
+            }
+          })
+          opResult.slideId = imgTarget.slide.id
+          opResult.inserted = true
         } else if (op.op === 'deleteSlide') {
           const delTarget = await resolveSlide(op.slide, op.slideId)
           delTarget.slide.delete()

@@ -60819,6 +60819,18 @@ function nameToId(name, mono) {
   const base = `Icons_${name.replace(/\s+/g, "_")}`;
   return mono ? `${base}_M` : base;
 }
+function parseIconId(iconId) {
+  let id = iconId;
+  let isMono = false;
+  if (id.endsWith("_M")) {
+    isMono = true;
+    id = id.slice(0, -2);
+  }
+  if (id.startsWith("Icons_")) {
+    id = id.slice(6);
+  }
+  return { snakeName: id.toLowerCase(), isMono };
+}
 function buildIndexFromManifest(manifest) {
   const seen = /* @__PURE__ */ new Set();
   const entries = [];
@@ -62083,961 +62095,15 @@ function registerTools(server, pool2, getSessionId, getActiveSessionCount) {
 
 // server/v2/daemon.ts
 var import_node_child_process = require("node:child_process");
-var import_node_crypto2 = require("node:crypto");
+var import_node_crypto3 = require("node:crypto");
 var import_node_fs8 = require("node:fs");
 var import_node_net = require("node:net");
 var import_node_os2 = require("node:os");
 var import_node_path3 = require("node:path");
 var import_node_string_decoder = require("node:string_decoder");
-var DAEMON_PROTOCOL_VERSION = 1;
-var MAX_IPC_LINE_BYTES = 16 * 1024 * 1024;
-function defaultRuntimeDir() {
-  if (process.env.POWERPOINT_MCP_RUNTIME_DIR) return (0, import_node_path3.resolve)(process.env.POWERPOINT_MCP_RUNTIME_DIR);
-  const xdg = process.env.XDG_RUNTIME_DIR;
-  if (xdg) return (0, import_node_path3.join)((0, import_node_path3.resolve)(xdg), "powerpoint-mcp");
-  return (0, import_node_path3.join)((0, import_node_os2.homedir)(), ".powerpoint-mcp", "run");
-}
-function defaultDaemonSocketPath(runtimeDir = defaultRuntimeDir()) {
-  return (0, import_node_path3.join)(runtimeDir, "bridge.sock");
-}
-function assertOwnerOnlyMode(pathLabel, mode) {
-  if (process.platform !== "win32" && (mode & 63) !== 0) {
-    throw new Error(
-      `UNSAFE_RUNTIME_PERMS: "${pathLabel}" has permissions ${(mode & 511).toString(8)} (must be owner-only)`
-    );
-  }
-}
-function validateRuntimeDir(dir) {
-  const abs = (0, import_node_path3.resolve)(dir);
-  if (!(0, import_node_fs8.existsSync)(abs)) {
-    throw new Error(`RUNTIME_DIR_MISSING: "${abs}" does not exist`);
-  }
-  const st = (0, import_node_fs8.lstatSync)(abs);
-  if (st.isSymbolicLink() || !st.isDirectory()) {
-    throw new Error(`UNSAFE_RUNTIME_DIR: "${abs}" must be a real directory (not a symlink or file)`);
-  }
-  if (typeof process.getuid === "function" && st.uid !== process.getuid()) {
-    throw new Error(`UNSAFE_RUNTIME_DIR: "${abs}" is owned by uid ${st.uid}, expected ${process.getuid()}`);
-  }
-  assertOwnerOnlyMode(abs, st.mode);
-  return abs;
-}
-function ensureRuntimeDir(dir = defaultRuntimeDir()) {
-  const abs = (0, import_node_path3.resolve)(dir);
-  if ((0, import_node_fs8.existsSync)(abs)) {
-    const pre = (0, import_node_fs8.lstatSync)(abs);
-    if (pre.isSymbolicLink() || !pre.isDirectory()) {
-      throw new Error(`UNSAFE_RUNTIME_DIR: "${abs}" is not a real directory`);
-    }
-    if (typeof process.getuid === "function" && pre.uid !== process.getuid()) {
-      throw new Error(`UNSAFE_RUNTIME_DIR: "${abs}" is owned by uid ${pre.uid}, expected ${process.getuid()}`);
-    }
-    if (process.platform !== "win32") {
-      (0, import_node_fs8.chmodSync)(abs, 448);
-    }
-    return validateRuntimeDir(abs);
-  }
-  (0, import_node_fs8.mkdirSync)(abs, { recursive: true, mode: 448 });
-  if (process.platform !== "win32") {
-    (0, import_node_fs8.chmodSync)(abs, 448);
-  }
-  return validateRuntimeDir(abs);
-}
-function validateSocketEndpoint(socketPath) {
-  const abs = (0, import_node_path3.resolve)(socketPath);
-  validateRuntimeDir((0, import_node_path3.dirname)(abs));
-  if (!(0, import_node_fs8.existsSync)(abs)) {
-    throw new Error(`SOCKET_NOT_FOUND: "${abs}" does not exist`);
-  }
-  const st = (0, import_node_fs8.lstatSync)(abs);
-  if (st.isSymbolicLink() || !st.isSocket()) {
-    throw new Error(`UNSAFE_SOCKET: "${abs}" is not a Unix domain socket`);
-  }
-  if (typeof process.getuid === "function" && st.uid !== process.getuid()) {
-    throw new Error(`UNSAFE_SOCKET: "${abs}" is owned by uid ${st.uid}, expected ${process.getuid()}`);
-  }
-  assertOwnerOnlyMode(abs, st.mode);
-}
-function isPidAlive(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    const code = err.code;
-    return code === "EPERM";
-  }
-}
-var PresentationCoordinator = class {
-  locks = /* @__PURE__ */ new Map();
-  revisions = /* @__PURE__ */ new Map();
-  getRevision(presentationId) {
-    return this.revisions.get(presentationId) ?? 0;
-  }
-  bumpRevision(presentationId) {
-    const next = this.getRevision(presentationId) + 1;
-    this.revisions.set(presentationId, next);
-    return next;
-  }
-  async withPresentationLock(presentationId, fn) {
-    const prev = this.locks.get(presentationId) ?? Promise.resolve();
-    const { promise: releasePromise, resolve: release } = Promise.withResolvers();
-    const tail = prev.then(() => releasePromise);
-    this.locks.set(presentationId, tail);
-    await prev;
-    try {
-      return await fn();
-    } finally {
-      release();
-      if (this.locks.get(presentationId) === tail) {
-        this.locks.delete(presentationId);
-      }
-    }
-  }
-};
-async function runPoolTransaction(pool2, coordinator2, req) {
-  const initialTarget = pool2.resolveTarget(req.presentationId);
-  const presId = initialTarget.presentationId;
-  return coordinator2.withPresentationLock(presId, async () => {
-    const currentRev = coordinator2.getRevision(presId);
-    if (req.expectedRevision !== void 0 && currentRev !== req.expectedRevision) {
-      throw new Error(
-        `STALE_REVISION: Expected revision ${req.expectedRevision} for "${presId}", but current revision is ${currentRev}. Re-read before editing.`
-      );
-    }
-    const target = pool2.resolveTarget(presId);
-    const data = await pool2.sendCommand(req.action, req.params, target.ws, req.timeoutMs);
-    const revision = req.mutating ? coordinator2.bumpRevision(presId) : coordinator2.getRevision(presId);
-    return { data, presentationId: presId, revision };
-  });
-}
-var InProcessBridgeClient = class {
-  mode = "in-process";
-  coordinator;
-  pool;
-  info;
-  constructor(pool2, info, coordinator2 = new PresentationCoordinator()) {
-    this.pool = pool2;
-    this.info = info;
-    this.coordinator = coordinator2;
-  }
-  async listPresentations() {
-    const out = [];
-    for (const [id, conn] of this.pool.entries()) {
-      const liveness = this.pool.getLiveness(id, 6e4);
-      out.push({
-        presentationId: id,
-        filePath: conn.filePath,
-        ready: conn.ready,
-        revision: this.coordinator.getRevision(id),
-        lastSeenAt: liveness.lastSeenAt,
-        alive: liveness.alive
-      });
-    }
-    return out;
-  }
-  async sendCommand(action, params, presentationId, timeoutMs) {
-    return runPoolTransaction(this.pool, this.coordinator, {
-      action,
-      params,
-      ...presentationId ? { presentationId } : {},
-      mutating: false,
-      ...timeoutMs !== void 0 ? { timeoutMs } : {}
-    });
-  }
-  async executeTransaction(req) {
-    return runPoolTransaction(this.pool, this.coordinator, req);
-  }
-  async getRevision(presentationId) {
-    return this.coordinator.getRevision(presentationId);
-  }
-  async bumpRevision(presentationId) {
-    return this.coordinator.withPresentationLock(
-      presentationId,
-      async () => this.coordinator.bumpRevision(presentationId)
-    );
-  }
-  withPresentationLock(presentationId, fn) {
-    return this.coordinator.withPresentationLock(presentationId, fn);
-  }
-  async getDaemonInfo() {
-    if (!this.info) return null;
-    return { ...this.info, connections: this.pool.size };
-  }
-};
-var IpcErrorEnvelopeSchema = external_exports.object({
-  message: external_exports.string(),
-  name: external_exports.string().optional(),
-  code: external_exports.string().optional(),
-  outcome: external_exports.enum(["never-started", "unknown"]).optional()
-});
-var IpcRequestSchema = external_exports.object({
-  id: external_exports.string().min(1),
-  protocolVersion: external_exports.number().int(),
-  clientVersion: external_exports.string().min(1),
-  method: external_exports.enum([
-    "ping",
-    "listPresentations",
-    "sendCommand",
-    "executeTransaction",
-    "getRevision",
-    "bumpRevision",
-    "shutdown"
-  ]),
-  params: external_exports.record(external_exports.string(), external_exports.unknown()).optional()
-});
-function serializeIpcError(err) {
-  if (err instanceof CommandOutcomeError) {
-    return {
-      message: err.message,
-      name: "CommandOutcomeError",
-      outcome: err.outcome
-    };
-  }
-  if (err instanceof Error) {
-    const code = err.code;
-    return {
-      message: err.message,
-      name: err.name,
-      ...typeof code === "string" ? { code } : {}
-    };
-  }
-  return { message: String(err) };
-}
-function deserializeIpcError(envelope) {
-  if (envelope.name === "CommandOutcomeError" && envelope.outcome) {
-    return new CommandOutcomeError(envelope.outcome, envelope.message);
-  }
-  const err = new Error(envelope.message);
-  if (envelope.name) err.name = envelope.name;
-  if (envelope.code) err.code = envelope.code;
-  return err;
-}
-function safeWriteSocket(socket, payload) {
-  if (socket.destroyed || !socket.writable) return;
-  try {
-    socket.write(`${JSON.stringify(payload)}
-`);
-  } catch {
-  }
-}
-async function startDaemonIpcServer(options) {
-  const socketPath = (0, import_node_path3.resolve)(options.socketPath ?? defaultDaemonSocketPath());
-  ensureRuntimeDir((0, import_node_path3.dirname)(socketPath));
-  if ((0, import_node_fs8.existsSync)(socketPath)) {
-    const st = (0, import_node_fs8.lstatSync)(socketPath);
-    if (st.isSymbolicLink() || !st.isSocket()) {
-      throw new Error(`UNSAFE_SOCKET: Refusing to replace non-socket at "${socketPath}"`);
-    }
-    const alive = await probeDaemon(socketPath, 500);
-    if (alive) {
-      throw new Error(`DAEMON_ALREADY_RUNNING: Daemon already active at ${socketPath} (pid=${alive.pid})`);
-    }
-    (0, import_node_fs8.rmSync)(socketPath, { force: true });
-  }
-  const coordinator2 = options.coordinator ?? new PresentationCoordinator();
-  const server = (0, import_node_net.createServer)((socket) => {
-    socket.on("error", () => {
-    });
-    const decoder = new import_node_string_decoder.StringDecoder("utf8");
-    let buf = "";
-    let bufferedBytes = 0;
-    socket.on("data", (chunk) => {
-      bufferedBytes += chunk.byteLength;
-      if (bufferedBytes > MAX_IPC_LINE_BYTES) {
-        safeWriteSocket(socket, {
-          id: "frame-error",
-          ok: false,
-          error: { message: `IPC frame exceeded maximum size (${MAX_IPC_LINE_BYTES} bytes)`, code: "FRAME_TOO_LARGE" }
-        });
-        socket.destroy();
-        return;
-      }
-      buf += decoder.write(chunk);
-      let newlineIdx = buf.indexOf("\n");
-      while (newlineIdx !== -1) {
-        const line = buf.slice(0, newlineIdx).trim();
-        buf = buf.slice(newlineIdx + 1);
-        bufferedBytes = Buffer.byteLength(buf, "utf8");
-        newlineIdx = buf.indexOf("\n");
-        if (!line) continue;
-        let rawParsed;
-        try {
-          rawParsed = JSON.parse(line);
-        } catch {
-          safeWriteSocket(socket, {
-            id: "parse-error",
-            ok: false,
-            error: { message: "Malformed IPC JSON frame", code: "MALFORMED_JSON" }
-          });
-          continue;
-        }
-        const validated = IpcRequestSchema.safeParse(rawParsed);
-        if (!validated.success) {
-          const fallbackId = rawParsed && typeof rawParsed === "object" && typeof rawParsed.id === "string" ? rawParsed.id : "invalid-request";
-          safeWriteSocket(socket, {
-            id: fallbackId,
-            ok: false,
-            error: {
-              message: `INVALID_IPC_REQUEST: ${validated.error.issues.map((i) => i.message).join("; ")}`,
-              code: "INVALID_IPC_REQUEST"
-            }
-          });
-          continue;
-        }
-        const req = validated.data;
-        void handleIpcRequest(req, options, coordinator2).then((result) => {
-          safeWriteSocket(socket, { id: req.id, ok: true, result });
-        }).catch((err) => {
-          safeWriteSocket(socket, {
-            id: req.id,
-            ok: false,
-            error: serializeIpcError(err)
-          });
-        });
-      }
-    });
-  });
-  await new Promise((resolveListen, rejectListen) => {
-    server.once("error", rejectListen);
-    server.listen(socketPath, () => {
-      server.removeListener("error", rejectListen);
-      try {
-        if (process.platform !== "win32") {
-          (0, import_node_fs8.chmodSync)(socketPath, 384);
-        }
-        validateSocketEndpoint(socketPath);
-      } catch (err) {
-        server.close();
-        (0, import_node_fs8.rmSync)(socketPath, { force: true });
-        rejectListen(err);
-        return;
-      }
-      resolveListen();
-    });
-  });
-  const ownStat = (0, import_node_fs8.lstatSync)(socketPath);
-  return {
-    socketPath,
-    server,
-    async close() {
-      await new Promise((resolveClose) => server.close(() => resolveClose()));
-      try {
-        const cur = (0, import_node_fs8.lstatSync)(socketPath);
-        if (cur.dev === ownStat.dev && cur.ino === ownStat.ino) {
-          (0, import_node_fs8.rmSync)(socketPath, { force: true });
-        }
-      } catch {
-      }
-    }
-  };
-}
-async function handleIpcRequest(req, options, coordinator2) {
-  if (req.protocolVersion !== DAEMON_PROTOCOL_VERSION) {
-    throw new Error(
-      `PROTOCOL_MISMATCH: Client protocol v${req.protocolVersion} != daemon protocol v${DAEMON_PROTOCOL_VERSION}. Restart the daemon with --daemon-stop.`
-    );
-  }
-  const params = req.params ?? {};
-  if (req.method === "ping") {
-    const info = {
-      protocolVersion: DAEMON_PROTOCOL_VERSION,
-      serverVersion: options.serverVersion,
-      pid: process.pid,
-      bridgePort: options.bridgePort,
-      bridgeTls: options.bridgeTls,
-      socketPath: (0, import_node_path3.resolve)(options.socketPath ?? defaultDaemonSocketPath()),
-      connections: options.pool.size
-    };
-    return info;
-  }
-  if (req.method === "listPresentations") {
-    const out = [];
-    for (const [id, conn] of options.pool.entries()) {
-      const liveness = options.pool.getLiveness(id, 6e4);
-      out.push({
-        presentationId: id,
-        filePath: conn.filePath,
-        ready: conn.ready,
-        revision: coordinator2.getRevision(id),
-        lastSeenAt: liveness.lastSeenAt,
-        alive: liveness.alive
-      });
-    }
-    return out;
-  }
-  if (req.method === "sendCommand") {
-    const action = String(params.action ?? "");
-    if (!action) throw new Error("INVALID_IPC_REQUEST: sendCommand requires action");
-    const cmdParams = params.params ?? {};
-    const presentationId = typeof params.presentationId === "string" ? params.presentationId : void 0;
-    const timeoutMs = typeof params.timeoutMs === "number" ? params.timeoutMs : void 0;
-    return runPoolTransaction(options.pool, coordinator2, {
-      action,
-      params: cmdParams,
-      ...presentationId ? { presentationId } : {},
-      mutating: false,
-      ...timeoutMs !== void 0 ? { timeoutMs } : {}
-    });
-  }
-  if (req.method === "executeTransaction") {
-    const action = String(params.action ?? "");
-    if (!action) throw new Error("INVALID_IPC_REQUEST: executeTransaction requires action");
-    const txReq = {
-      action,
-      params: params.params ?? {},
-      ...typeof params.presentationId === "string" ? { presentationId: params.presentationId } : {},
-      ...typeof params.expectedRevision === "number" ? { expectedRevision: params.expectedRevision } : {},
-      mutating: params.mutating !== false,
-      ...typeof params.timeoutMs === "number" ? { timeoutMs: params.timeoutMs } : {}
-    };
-    return runPoolTransaction(options.pool, coordinator2, txReq);
-  }
-  if (req.method === "getRevision") {
-    const presentationId = String(params.presentationId ?? "");
-    return { revision: coordinator2.getRevision(presentationId) };
-  }
-  if (req.method === "bumpRevision") {
-    const presentationId = String(params.presentationId ?? "");
-    const revision = await coordinator2.withPresentationLock(
-      presentationId,
-      async () => coordinator2.bumpRevision(presentationId)
-    );
-    return { revision };
-  }
-  if (req.method === "shutdown") {
-    if (options.onShutdownRequested) {
-      setImmediate(options.onShutdownRequested);
-    }
-    return { stopping: true };
-  }
-  throw new Error(`Unknown IPC method: ${String(req.method)}`);
-}
-async function callDaemonIpc(socketPath, method, params, options) {
-  const absSocket = (0, import_node_path3.resolve)(socketPath);
-  validateSocketEndpoint(absSocket);
-  const timeoutMs = options?.timeoutMs ?? 3e4;
-  const protocolVersion = options?.protocolVersion ?? DAEMON_PROTOCOL_VERSION;
-  const clientVersion = options?.clientVersion ?? "0.6.0";
-  const isMutating = options?.mutating === true;
-  return new Promise((resolvePromise, rejectPromise) => {
-    const id = (0, import_node_crypto2.randomUUID)();
-    const socket = (0, import_node_net.createConnection)(absSocket);
-    let settled = false;
-    let dispatched = false;
-    const decoder = new import_node_string_decoder.StringDecoder("utf8");
-    let buf = "";
-    const finish = (err, value) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      socket.destroy();
-      if (err) rejectPromise(err);
-      else resolvePromise(value);
-    };
-    const transportFailure = (reason) => {
-      if (isMutating && dispatched) {
-        return new CommandOutcomeError("unknown", `IPC transport failed after mutating dispatch: ${reason}`);
-      }
-      return new CommandOutcomeError("never-started", `IPC transport failed: ${reason}`);
-    };
-    const timer = setTimeout(() => {
-      finish(transportFailure(`Daemon IPC timeout after ${timeoutMs}ms (${method})`));
-    }, timeoutMs);
-    socket.once("error", (err) => finish(transportFailure(err.message)));
-    socket.once("close", () => {
-      if (!settled) finish(transportFailure("Daemon closed IPC socket unexpectedly"));
-    });
-    socket.once("connect", () => {
-      const req = {
-        id,
-        protocolVersion,
-        clientVersion,
-        method,
-        ...params ? { params } : {}
-      };
-      dispatched = true;
-      socket.write(`${JSON.stringify(req)}
-`);
-    });
-    socket.on("data", (chunk) => {
-      buf += decoder.write(chunk);
-      const nl = buf.indexOf("\n");
-      if (nl === -1) return;
-      const line = buf.slice(0, nl).trim();
-      try {
-        const res = JSON.parse(line);
-        if (res.ok) {
-          finish(null, res.result);
-        } else {
-          const parsedErr = IpcErrorEnvelopeSchema.safeParse(res.error);
-          finish(
-            parsedErr.success ? deserializeIpcError(parsedErr.data) : new Error(typeof res.error === "string" ? res.error : "Daemon IPC error")
-          );
-        }
-      } catch (err) {
-        finish(err instanceof Error ? err : new Error(String(err)));
-      }
-    });
-  });
-}
-async function probeDaemon(socketPath = defaultDaemonSocketPath(), timeoutMs = 1e3) {
-  if (!(0, import_node_fs8.existsSync)(socketPath)) return null;
-  try {
-    validateSocketEndpoint(socketPath);
-    const res = await callDaemonIpc(socketPath, "ping", void 0, { timeoutMs });
-    return res;
-  } catch {
-    return null;
-  }
-}
-async function stopDaemon(socketPath = defaultDaemonSocketPath()) {
-  if (!(0, import_node_fs8.existsSync)(socketPath)) return false;
-  try {
-    await callDaemonIpc(socketPath, "shutdown", void 0, { timeoutMs: 2e3 });
-    return true;
-  } catch {
-    return false;
-  }
-}
-function atomicUpdateStartupLock(lockPath, payload) {
-  const tmpPath = `${lockPath}.${process.pid}.${(0, import_node_crypto2.randomUUID)().slice(0, 8)}.tmp`;
-  const fd = (0, import_node_fs8.openSync)(tmpPath, import_node_fs8.constants.O_CREAT | import_node_fs8.constants.O_EXCL | import_node_fs8.constants.O_WRONLY, 384);
-  try {
-    (0, import_node_fs8.writeSync)(fd, JSON.stringify(payload));
-  } catch (err) {
-    try {
-      (0, import_node_fs8.rmSync)(tmpPath, { force: true });
-    } catch {
-    }
-    throw err;
-  } finally {
-    (0, import_node_fs8.closeSync)(fd);
-  }
-  try {
-    (0, import_node_fs8.renameSync)(tmpPath, lockPath);
-  } catch (err) {
-    try {
-      (0, import_node_fs8.rmSync)(tmpPath, { force: true });
-    } catch {
-    }
-    throw err;
-  }
-}
-function tryAcquireStartupLock(lockPath) {
-  const nonce = (0, import_node_crypto2.randomUUID)();
-  const payload = { pid: process.pid, phase: "pre-spawn", nonce, createdAt: Date.now() };
-  const attemptOpen = () => {
-    try {
-      const fd = (0, import_node_fs8.openSync)(lockPath, import_node_fs8.constants.O_CREAT | import_node_fs8.constants.O_EXCL | import_node_fs8.constants.O_WRONLY, 384);
-      try {
-        (0, import_node_fs8.writeSync)(fd, JSON.stringify(payload));
-      } finally {
-        (0, import_node_fs8.closeSync)(fd);
-      }
-      return true;
-    } catch (err) {
-      if (err.code === "EEXIST") return false;
-      throw err;
-    }
-  };
-  if (attemptOpen()) return { acquired: true, nonce };
-  try {
-    const st = (0, import_node_fs8.lstatSync)(lockPath);
-    if (st.isSymbolicLink() || !st.isFile()) {
-      throw new Error(`UNSAFE_LOCKFILE: "${lockPath}" is not a regular file`);
-    }
-    const raw = (0, import_node_fs8.readFileSync)(lockPath, "utf8");
-    let parsed = null;
-    try {
-      parsed = JSON.parse(raw);
-    } catch {
-      parsed = null;
-    }
-    if (!parsed || typeof parsed.pid !== "number") {
-      return { acquired: false };
-    }
-    if (parsed.phase === "spawning") {
-      return { acquired: false };
-    }
-    const ageMs = Date.now() - st.mtimeMs;
-    const starterAlive = isPidAlive(parsed.pid);
-    if (parsed.phase === "pre-spawn") {
-      if (!starterAlive && ageMs > 500) {
-        (0, import_node_fs8.rmSync)(lockPath, { force: true });
-        if (attemptOpen()) return { acquired: true, nonce };
-      }
-      return { acquired: false };
-    }
-    if (parsed.phase === "spawned" && typeof parsed.childPid === "number" && parsed.childPid > 0) {
-      const childAlive = isPidAlive(parsed.childPid);
-      if (!starterAlive && !childAlive && ageMs > 500) {
-        (0, import_node_fs8.rmSync)(lockPath, { force: true });
-        if (attemptOpen()) return { acquired: true, nonce };
-      }
-    }
-  } catch {
-  }
-  return { acquired: false };
-}
-function releaseOwnStartupLock(lockPath, nonce) {
-  try {
-    const raw = (0, import_node_fs8.readFileSync)(lockPath, "utf8");
-    const parsed = JSON.parse(raw);
-    if (parsed.nonce === nonce) {
-      (0, import_node_fs8.rmSync)(lockPath, { force: true });
-    }
-  } catch {
-  }
-}
-async function ensureDaemonRunning(options) {
-  const runtimeDir = ensureRuntimeDir(options.runtimeDir ?? defaultRuntimeDir());
-  const socketPath = defaultDaemonSocketPath(runtimeDir);
-  const waitTimeoutMs = options.waitTimeoutMs ?? 8e3;
-  const existing = await probeDaemon(socketPath, 500);
-  if (existing) return existing;
-  const lockPath = (0, import_node_path3.join)(runtimeDir, "daemon.lock");
-  const lock = tryAcquireStartupLock(lockPath);
-  if (lock.acquired && lock.nonce) {
-    let spawnError = null;
-    let releaseLock = true;
-    try {
-      const raced = await probeDaemon(socketPath, 500);
-      if (raced) return raced;
-      if ((0, import_node_fs8.existsSync)(socketPath)) {
-        const st = (0, import_node_fs8.lstatSync)(socketPath);
-        if (!st.isSymbolicLink() && st.isSocket()) {
-          (0, import_node_fs8.rmSync)(socketPath, { force: true });
-        }
-      }
-      atomicUpdateStartupLock(lockPath, {
-        pid: process.pid,
-        phase: "spawning",
-        nonce: lock.nonce,
-        createdAt: Date.now()
-      });
-      const child = (0, import_node_child_process.spawn)(options.spawnCommand, options.spawnArgs, {
-        detached: true,
-        stdio: "ignore",
-        env: { ...process.env, ...options.env, POWERPOINT_MCP_RUNTIME_DIR: runtimeDir }
-      });
-      let childExited = false;
-      child.once("exit", () => {
-        childExited = true;
-      });
-      child.once("error", (err) => {
-        spawnError = err;
-      });
-      child.unref();
-      const isChildStillAlive = () => !childExited && typeof child.pid === "number" && child.pid > 0 && isPidAlive(child.pid);
-      if (typeof child.pid === "number" && child.pid > 0) {
-        try {
-          atomicUpdateStartupLock(lockPath, {
-            pid: process.pid,
-            phase: "spawned",
-            childPid: child.pid,
-            nonce: lock.nonce,
-            createdAt: Date.now()
-          });
-        } catch (lockErr) {
-          try {
-            process.kill(child.pid, "SIGKILL");
-          } catch {
-          }
-          const killDeadline = Date.now() + 1500;
-          while (Date.now() < killDeadline && isChildStillAlive()) {
-            await new Promise((r) => setTimeout(r, 50));
-          }
-          if (isChildStillAlive()) {
-            releaseLock = false;
-          }
-          throw lockErr;
-        }
-      }
-      const deadline2 = Date.now() + waitTimeoutMs;
-      while (Date.now() < deadline2) {
-        if (spawnError) throw spawnError;
-        const info = await probeDaemon(socketPath, 300);
-        if (info) return info;
-        await new Promise((r) => setTimeout(r, 100));
-      }
-      if (typeof child.pid === "number" && child.pid > 0) {
-        try {
-          process.kill(child.pid, "SIGTERM");
-        } catch {
-        }
-        const termDeadline = Date.now() + 1500;
-        while (Date.now() < termDeadline && isChildStillAlive()) {
-          await new Promise((r) => setTimeout(r, 50));
-        }
-        if (isChildStillAlive()) {
-          try {
-            process.kill(child.pid, "SIGKILL");
-          } catch {
-          }
-          const killDeadline = Date.now() + 1500;
-          while (Date.now() < killDeadline && isChildStillAlive()) {
-            await new Promise((r) => setTimeout(r, 50));
-          }
-        }
-        if (isChildStillAlive()) {
-          releaseLock = false;
-          throw new Error(
-            `DAEMON_START_TIMEOUT: Bridge daemon child pid ${child.pid} remained alive after SIGKILL; startup lock retained`
-          );
-        }
-      }
-      throw new Error(
-        `DAEMON_START_TIMEOUT: Bridge daemon did not become ready at ${socketPath} within ${waitTimeoutMs}ms`
-      );
-    } finally {
-      if (releaseLock) {
-        releaseOwnStartupLock(lockPath, lock.nonce);
-      }
-    }
-  }
-  const deadline = Date.now() + waitTimeoutMs;
-  while (Date.now() < deadline) {
-    const info = await probeDaemon(socketPath, 300);
-    if (info) return info;
-    await new Promise((r) => setTimeout(r, 100));
-  }
-  throw new Error(
-    `DAEMON_START_TIMEOUT: Shared bridge daemon did not become ready at ${socketPath} within ${waitTimeoutMs}ms`
-  );
-}
-var DaemonBridgeClient = class {
-  mode = "daemon";
-  socketPath;
-  clientVersion;
-  localFallbackCoordinator = new PresentationCoordinator();
-  constructor(socketPath = defaultDaemonSocketPath(), clientVersion = "0.6.0") {
-    this.socketPath = (0, import_node_path3.resolve)(socketPath);
-    this.clientVersion = clientVersion;
-  }
-  async listPresentations() {
-    return await callDaemonIpc(this.socketPath, "listPresentations", void 0, {
-      clientVersion: this.clientVersion
-    });
-  }
-  async sendCommand(action, params, presentationId, timeoutMs) {
-    return await callDaemonIpc(
-      this.socketPath,
-      "sendCommand",
-      {
-        action,
-        params,
-        ...presentationId ? { presentationId } : {},
-        ...timeoutMs ? { timeoutMs } : {}
-      },
-      { timeoutMs: (timeoutMs ?? 3e4) + 5e3, clientVersion: this.clientVersion }
-    );
-  }
-  async executeTransaction(req) {
-    return await callDaemonIpc(
-      this.socketPath,
-      "executeTransaction",
-      {
-        action: req.action,
-        params: req.params,
-        ...req.presentationId ? { presentationId: req.presentationId } : {},
-        ...req.expectedRevision !== void 0 ? { expectedRevision: req.expectedRevision } : {},
-        mutating: req.mutating !== false,
-        ...req.timeoutMs ? { timeoutMs: req.timeoutMs } : {}
-      },
-      {
-        timeoutMs: (req.timeoutMs ?? 3e4) + 5e3,
-        clientVersion: this.clientVersion,
-        mutating: req.mutating !== false
-      }
-    );
-  }
-  async getRevision(presentationId) {
-    const res = await callDaemonIpc(
-      this.socketPath,
-      "getRevision",
-      { presentationId },
-      { clientVersion: this.clientVersion }
-    );
-    return res.revision;
-  }
-  async bumpRevision(presentationId) {
-    const res = await callDaemonIpc(
-      this.socketPath,
-      "bumpRevision",
-      { presentationId },
-      { clientVersion: this.clientVersion, mutating: true }
-    );
-    return res.revision;
-  }
-  withPresentationLock(presentationId, fn) {
-    return this.localFallbackCoordinator.withPresentationLock(presentationId, fn);
-  }
-  async getDaemonInfo() {
-    return probeDaemon(this.socketPath, 1e3);
-  }
-};
-async function diagnoseBridgeStatus(options) {
-  const layers = [];
-  const nodeMajor = Number.parseInt(process.versions.node.split(".")[0] ?? "0", 10);
-  layers.push(
-    nodeMajor >= 24 ? {
-      layer: "server",
-      status: "ok",
-      detail: `powerpoint-mcp v${options.serverVersion} (${options.transportMode}, Node ${process.versions.node})`
-    } : {
-      layer: "server",
-      status: "warn",
-      detail: `Node ${process.versions.node} detected (requires >=24)`,
-      fix: "Switch to Node 24 (`nvm use` or install Node >=24)."
-    }
-  );
-  const daemonInfo = await options.bridge.getDaemonInfo();
-  let presentations = [];
-  let daemonHealthy = true;
-  if (options.bridge.mode === "daemon") {
-    if (!daemonInfo) {
-      daemonHealthy = false;
-      layers.push({
-        layer: "daemon",
-        status: "error",
-        detail: "Shared bridge daemon is not reachable.",
-        fix: "Start the daemon (`node dist/index.cjs --daemon`) or reconnect STDIO with `--bridge`."
-      });
-    } else {
-      layers.push({
-        layer: "daemon",
-        status: "ok",
-        detail: `Attached to shared daemon pid=${daemonInfo.pid} (protocol v${daemonInfo.protocolVersion}, bridge :${daemonInfo.bridgePort})`
-      });
-    }
-  } else {
-    layers.push({
-      layer: "daemon",
-      status: "ok",
-      detail: daemonInfo ? `In-process bridge active on port ${daemonInfo.bridgePort}` : "In-process bridge pool active"
-    });
-  }
-  let queryFailed = false;
-  if (daemonHealthy) {
-    try {
-      presentations = await options.bridge.listPresentations();
-    } catch (err) {
-      queryFailed = true;
-      layers.push({
-        layer: "addin",
-        status: "error",
-        detail: `Failed to query bridge connections: ${err instanceof Error ? err.message : String(err)}`,
-        fix: "Restart the bridge daemon with `--daemon-stop` and retry."
-      });
-      layers.push({
-        layer: "powerpoint",
-        status: "error",
-        detail: "Skipped \u2014 could not query add-in connections."
-      });
-      layers.push({
-        layer: "deck",
-        status: "error",
-        detail: "No live presentations reachable."
-      });
-    }
-  }
-  let capabilities;
-  if (!daemonHealthy) {
-    layers.push({
-      layer: "addin",
-      status: "error",
-      detail: "Skipped \u2014 bridge daemon is offline."
-    });
-    layers.push({
-      layer: "powerpoint",
-      status: "error",
-      detail: "Skipped \u2014 bridge daemon is offline."
-    });
-    layers.push({
-      layer: "deck",
-      status: "error",
-      detail: "No live presentations available (offline .pptx targets still work via deck_read/deck_render/deck_check)."
-    });
-  } else if (!queryFailed && presentations.length === 0) {
-    layers.push({
-      layer: "addin",
-      status: "error",
-      detail: "No PowerPoint add-in connected to bridge.",
-      fix: 'Open PowerPoint, open a presentation, and click the "PowerPoint MCP" taskpane button (run `npm run sideload` first if not installed). For offline .pptx files, pass target: { filePath }.'
-    });
-    layers.push({
-      layer: "powerpoint",
-      status: "warn",
-      detail: "Cannot probe Office.js capabilities until an add-in connects."
-    });
-    layers.push({
-      layer: "deck",
-      status: "warn",
-      detail: "0 live presentations connected."
-    });
-  } else if (!queryFailed) {
-    const alivePresentations = presentations.filter((p) => p.alive && p.ready);
-    layers.push({
-      layer: "addin",
-      status: alivePresentations.length > 0 ? "ok" : "error",
-      detail: `${presentations.length} add-in connection(s) (${alivePresentations.length} alive and ready)`,
-      ...alivePresentations.length === 0 ? { fix: "Reload the PowerPoint MCP taskpane add-in; existing connection appears stale." } : {}
-    });
-    const probeTarget = alivePresentations[0];
-    if (options.probeCapabilities !== false && probeTarget) {
-      try {
-        const res = await options.bridge.sendCommand("getCapabilities", {}, probeTarget.presentationId, 5e3);
-        if (res.data && typeof res.data === "object") {
-          capabilities = res.data;
-        }
-        layers.push({
-          layer: "powerpoint",
-          status: "ok",
-          detail: capabilities ? `Office.js host responsive (supported sets: ${Object.entries(capabilities).filter(([, v]) => v).map(([k]) => k).join(", ") || "probed"})` : "Office.js host responsive"
-        });
-      } catch {
-        layers.push({
-          layer: "powerpoint",
-          status: "warn",
-          detail: "Connected add-in did not answer getCapabilities (legacy add-in or standalone browser mode)."
-        });
-      }
-    } else if (!probeTarget) {
-      layers.push({
-        layer: "powerpoint",
-        status: "error",
-        detail: "No alive add-in connection available to probe Office.js host."
-      });
-    } else {
-      layers.push({
-        layer: "powerpoint",
-        status: "ok",
-        detail: "Capability probe skipped."
-      });
-    }
-    layers.push({
-      layer: "deck",
-      status: alivePresentations.length > 0 ? "ok" : "error",
-      detail: alivePresentations.length > 0 ? `${alivePresentations.length} presentation(s) ready: ${alivePresentations.map((p) => p.presentationId).join(", ")}` : `0 alive presentations ready (${presentations.length} stale connection(s))`
-    });
-  }
-  const hasError = layers.some((l) => l.status === "error");
-  const firstFix = layers.find((l) => l.status === "error")?.fix ?? layers.find((l) => l.status === "warn")?.fix;
-  return {
-    healthy: !hasError,
-    serverVersion: options.serverVersion,
-    nodeVersion: process.versions.node,
-    transportMode: options.transportMode,
-    layers,
-    presentations,
-    ...capabilities ? { capabilities } : {},
-    ...firstFix ? { nextAction: firstFix } : {}
-  };
-}
 
 // server/v2/quality-engine.ts
-var import_node_crypto3 = require("node:crypto");
+var import_node_crypto2 = require("node:crypto");
 
 // server/v2/deck-model.ts
 var HexColorSchema = external_exports.string().regex(/^#[0-9A-Fa-f]{6}$/, "Expected #RRGGBB hex color");
@@ -63126,6 +62192,7 @@ var ShapeModelSchema = external_exports.object({
   bounds: BoundsSchema,
   boundsResolved: external_exports.boolean().default(true),
   rotationDeg: external_exports.number().default(0),
+  rotationResolved: external_exports.boolean().optional(),
   zOrder: external_exports.number().int().min(0),
   groupId: external_exports.string().optional(),
   fill: ResolvedFillSchema,
@@ -63172,7 +62239,9 @@ var SlideModelSchema = external_exports.object({
   layoutPartPath: external_exports.string().optional(),
   layoutIndexInMaster: external_exports.number().int().min(0).optional(),
   masterIndex: external_exports.number().int().min(0).default(0),
+  masterIndexResolved: external_exports.boolean().optional(),
   hidden: external_exports.boolean().default(false),
+  hiddenResolved: external_exports.boolean().optional(),
   background: ResolvedFillSchema,
   shapes: external_exports.array(ShapeModelSchema),
   notes: external_exports.string().optional(),
@@ -63186,6 +62255,7 @@ var DeckModelSchema = external_exports.object({
   slideHeight: external_exports.number().positive(),
   themes: external_exports.array(ResolvedThemeSchema),
   theme: ResolvedThemeSchema,
+  themeResolved: external_exports.boolean().optional(),
   layouts: external_exports.array(LayoutModelSchema),
   slides: external_exports.array(SlideModelSchema)
 });
@@ -63627,8 +62697,31 @@ function lintDeckModel(deck, profileInput, options) {
   const slideArea = deck.slideWidth * deck.slideHeight;
   for (const slide of targetSlides) {
     const theme = deck.themes[slide.masterIndex] ?? deck.theme;
-    const allowedPalette = profile.brandPalette && profile.brandPalette.length > 0 ? profile.brandPalette : Object.values(theme.colors);
-    const allowedFonts = (profile.allowedFonts && profile.allowedFonts.length > 0 ? profile.allowedFonts : [theme.fonts.major, theme.fonts.minor]).map((f) => f.toLowerCase());
+    const themeKnown = deck.themeResolved !== false;
+    const hasExplicitBrandPalette = Boolean(profile.brandPalette && profile.brandPalette.length > 0);
+    const hasExplicitAllowedFonts = Boolean(profile.allowedFonts && profile.allowedFonts.length > 0);
+    const allowedPalette = hasExplicitBrandPalette ? profile.brandPalette : themeKnown ? Object.values(theme.colors) : [];
+    const allowedFonts = (hasExplicitAllowedFonts ? profile.allowedFonts : themeKnown ? [theme.fonts.major, theme.fonts.minor] : []).map((f) => f.toLowerCase());
+    if (!themeKnown && !hasExplicitBrandPalette && isEnabled("palette")) {
+      findings.push({
+        ruleId: "palette",
+        severity: "info",
+        confidence: "unevaluated",
+        slide: slide.slide,
+        shapeIds: [],
+        message: "Slide palette conformance unevaluated because live host did not expose presentation theme colors."
+      });
+    }
+    if (!themeKnown && !hasExplicitAllowedFonts && isEnabled("typography_font")) {
+      findings.push({
+        ruleId: "typography_font",
+        severity: "info",
+        confidence: "unevaluated",
+        slide: slide.slide,
+        shapeIds: [],
+        message: "Slide font conformance unevaluated because live host did not expose presentation theme fonts."
+      });
+    }
     const checkPaletteColor = (hex3, shapeId, label) => {
       const paletteSev = isEnabled("palette");
       if (!paletteSev || allowedPalette.length === 0) return;
@@ -64141,18 +63234,59 @@ var VisualVerdictInputSchema = external_exports.object({
     })
   ).min(1)
 });
+var VISUAL_VERDICT_JSON_SCHEMA = {
+  type: "object",
+  required: ["deckRevision", "bundleId", "authorModelFamily", "reviewerModelFamily", "criteria"],
+  properties: {
+    deckRevision: { type: "string" },
+    bundleId: { type: "string" },
+    authorModelFamily: { enum: ["claude", "gemini", "openai", "other"] },
+    reviewerModelFamily: { enum: ["claude", "gemini", "openai", "other"] },
+    allowSameFamilyWaiver: { type: "boolean", default: false },
+    criteria: {
+      type: "array",
+      items: {
+        type: "object",
+        required: ["id", "passed", "evidence"],
+        properties: {
+          id: { enum: DEFAULT_VISUAL_RUBRIC.map((r) => r.id) },
+          passed: { type: "boolean" },
+          evidence: { type: "string" },
+          shapeIds: { type: "array", items: { type: "string" } }
+        }
+      }
+    }
+  }
+};
 function recommendedReviewerFamilies(author) {
   const all = ["claude", "openai", "gemini"];
   return all.filter((f) => f !== author);
 }
+function isWholeDeckCoverage(reviewedSlides, totalSlides) {
+  if (totalSlides <= 0) return reviewedSlides.length === 0;
+  if (reviewedSlides.length < totalSlides) return false;
+  const unique = new Set(reviewedSlides);
+  for (let i = 1; i <= totalSlides; i++) {
+    if (!unique.has(i)) return false;
+  }
+  return true;
+}
 var VerdictStore = class {
   verdicts = /* @__PURE__ */ new Map();
   bundles = /* @__PURE__ */ new Map();
-  issueReviewBundle(deckKey, deckRevision) {
+  issueReviewBundle(deckKey, deckRevision, opts = {}) {
+    const totalSlides = opts.totalSlides ?? opts.reviewedSlides?.length ?? 0;
+    const reviewedSlides = opts.reviewedSlides ? [...new Set(opts.reviewedSlides)].sort((a, b) => a - b) : Array.from({ length: totalSlides }, (_, i) => i + 1);
+    const rubricIds = opts.rubricIds && opts.rubricIds.length > 0 ? [...opts.rubricIds] : DEFAULT_VISUAL_RUBRIC.map((r) => r.id);
     const bundle = {
-      bundleId: (0, import_node_crypto3.randomUUID)(),
+      bundleId: (0, import_node_crypto2.randomUUID)(),
       deckKey,
       deckRevision,
+      authorModelFamily: opts.authorModelFamily ?? "other",
+      reviewedSlides,
+      totalSlides,
+      wholeDeck: isWholeDeckCoverage(reviewedSlides, totalSlides),
+      rubricIds,
       issuedAt: (/* @__PURE__ */ new Date()).toISOString()
     };
     this.bundles.set(bundle.bundleId, bundle);
@@ -64170,6 +63304,7 @@ var VerdictStore = class {
         `STALE_TIER1_REPORT: Tier-1 report is for revision "${tier1Report.revision}", but current deck revision is "${currentRevision}".`
       );
     }
+    let issuedBundle;
     if (parsed.bundleId !== void 0) {
       const issued = this.bundles.get(parsed.bundleId);
       if (!issued || issued.deckKey !== deckKey || issued.deckRevision !== currentRevision) {
@@ -64177,6 +63312,12 @@ var VerdictStore = class {
           `INVALID_REVIEW_BUNDLE: bundleId "${parsed.bundleId}" does not match an active review bundle for revision "${currentRevision}".`
         );
       }
+      if (issued.authorModelFamily !== "other" && parsed.authorModelFamily !== issued.authorModelFamily) {
+        throw new Error(
+          `AUTHOR_FAMILY_MISMATCH: Submitted authorModelFamily "${parsed.authorModelFamily}" does not match issued bundle authorModelFamily "${issued.authorModelFamily}".`
+        );
+      }
+      issuedBundle = issued;
     }
     const unknownProvenance = parsed.authorModelFamily === "other" || parsed.reviewerModelFamily === "other";
     if ((parsed.authorModelFamily === parsed.reviewerModelFamily || unknownProvenance) && !parsed.allowSameFamilyWaiver) {
@@ -64184,7 +63325,9 @@ var VerdictStore = class {
         unknownProvenance ? 'SAME_FAMILY_REVIEW_REJECTED: Unknown ("other") model family provenance requires explicit allowSameFamilyWaiver: true.' : `SAME_FAMILY_REVIEW_REJECTED: Author and reviewer are both "${parsed.authorModelFamily}". Visual review requires a different model family (or explicit allowSameFamilyWaiver: true).`
       );
     }
-    const rubricById = new Map(DEFAULT_VISUAL_RUBRIC.map((c) => [c.id, c]));
+    const requiredRubricIds = issuedBundle ? new Set(issuedBundle.rubricIds) : null;
+    const rubricEntries = requiredRubricIds ? DEFAULT_VISUAL_RUBRIC.filter((r) => requiredRubricIds.has(r.id)) : DEFAULT_VISUAL_RUBRIC;
+    const rubricById = new Map(rubricEntries.map((c) => [c.id, c]));
     const providedById = /* @__PURE__ */ new Map();
     for (const item of parsed.criteria) {
       if (!rubricById.has(item.id)) {
@@ -64195,7 +63338,7 @@ var VerdictStore = class {
       }
       providedById.set(item.id, item);
     }
-    for (const req of DEFAULT_VISUAL_RUBRIC) {
+    for (const req of rubricEntries) {
       if (!providedById.has(req.id)) {
         throw new Error(`INCOMPLETE_RUBRIC: Missing required rubric criterion "${req.id}"`);
       }
@@ -64203,7 +63346,7 @@ var VerdictStore = class {
     let passedCount = 0;
     let criticalFail = false;
     const failedCriteria = [];
-    for (const req of DEFAULT_VISUAL_RUBRIC) {
+    for (const req of rubricEntries) {
       const item = providedById.get(req.id);
       if (item.passed) {
         passedCount++;
@@ -64217,15 +63360,23 @@ var VerdictStore = class {
         });
       }
     }
-    const score = Math.round(passedCount / DEFAULT_VISUAL_RUBRIC.length * 1e3) / 1e3;
+    const score = Math.round(passedCount / rubricEntries.length * 1e3) / 1e3;
     const tier2Passed = !criticalFail && score >= passThreshold;
     const tier1Passed = tier1Report.passed;
+    const totalSlides = issuedBundle ? issuedBundle.totalSlides : tier1Report.summary.slidesChecked;
+    const reviewedSlides = issuedBundle ? issuedBundle.reviewedSlides : Array.from({ length: totalSlides }, (_, i) => i + 1);
+    const wholeDeck = issuedBundle ? issuedBundle.wholeDeck : isWholeDeckCoverage(reviewedSlides, totalSlides);
+    const gateStatus = tier1Passed && tier2Passed ? "PASS" : "FAIL";
     const result = {
-      gateStatus: tier1Passed && tier2Passed ? "PASS" : "FAIL",
+      gateStatus,
       deckRevision: currentRevision,
       ...parsed.bundleId ? { bundleId: parsed.bundleId } : {},
       tier1Passed,
       tier2Passed,
+      coverage: wholeDeck ? "whole-deck" : "partial-slides",
+      reviewedSlides,
+      totalSlides,
+      wholeDeckPassed: gateStatus === "PASS" && wholeDeck,
       score,
       passThreshold,
       authorModelFamily: parsed.authorModelFamily,
@@ -64233,16 +63384,20 @@ var VerdictStore = class {
       failedCriteria,
       recordedAt: (/* @__PURE__ */ new Date()).toISOString()
     };
-    this.verdicts.set(deckKey, result);
+    const existing = this.verdicts.get(deckKey);
+    if (!existing || existing.deckRevision !== currentRevision || wholeDeck || !existing.wholeDeckPassed) {
+      this.verdicts.set(deckKey, result);
+    }
     return result;
   }
-  getValidVerdict(deckKey, currentRevision) {
+  getValidVerdict(deckKey, currentRevision, options) {
     const existing = this.verdicts.get(deckKey);
     if (!existing) return null;
     if (existing.deckRevision !== currentRevision) {
       this.verdicts.delete(deckKey);
       return null;
     }
+    if (options?.requireWholeDeck && !existing.wholeDeckPassed) return null;
     return existing;
   }
   invalidate(deckKey) {
@@ -64253,13 +63408,1115 @@ var VerdictStore = class {
   }
 };
 
+// server/v2/daemon.ts
+var DAEMON_PROTOCOL_VERSION = 1;
+var MAX_IPC_LINE_BYTES = 16 * 1024 * 1024;
+function defaultRuntimeDir() {
+  if (process.env.POWERPOINT_MCP_RUNTIME_DIR) return (0, import_node_path3.resolve)(process.env.POWERPOINT_MCP_RUNTIME_DIR);
+  const xdg = process.env.XDG_RUNTIME_DIR;
+  if (xdg) return (0, import_node_path3.join)((0, import_node_path3.resolve)(xdg), "powerpoint-mcp");
+  return (0, import_node_path3.join)((0, import_node_os2.homedir)(), ".powerpoint-mcp", "run");
+}
+function defaultDaemonSocketPath(runtimeDir = defaultRuntimeDir()) {
+  return (0, import_node_path3.join)(runtimeDir, "bridge.sock");
+}
+function assertOwnerOnlyMode(pathLabel, mode) {
+  if (process.platform !== "win32" && (mode & 63) !== 0) {
+    throw new Error(
+      `UNSAFE_RUNTIME_PERMS: "${pathLabel}" has permissions ${(mode & 511).toString(8)} (must be owner-only)`
+    );
+  }
+}
+function validateRuntimeDir(dir) {
+  const abs = (0, import_node_path3.resolve)(dir);
+  if (!(0, import_node_fs8.existsSync)(abs)) {
+    throw new Error(`RUNTIME_DIR_MISSING: "${abs}" does not exist`);
+  }
+  const st = (0, import_node_fs8.lstatSync)(abs);
+  if (st.isSymbolicLink() || !st.isDirectory()) {
+    throw new Error(`UNSAFE_RUNTIME_DIR: "${abs}" must be a real directory (not a symlink or file)`);
+  }
+  if (typeof process.getuid === "function" && st.uid !== process.getuid()) {
+    throw new Error(`UNSAFE_RUNTIME_DIR: "${abs}" is owned by uid ${st.uid}, expected ${process.getuid()}`);
+  }
+  assertOwnerOnlyMode(abs, st.mode);
+  return abs;
+}
+function ensureRuntimeDir(dir = defaultRuntimeDir()) {
+  const abs = (0, import_node_path3.resolve)(dir);
+  if ((0, import_node_fs8.existsSync)(abs)) {
+    const pre = (0, import_node_fs8.lstatSync)(abs);
+    if (pre.isSymbolicLink() || !pre.isDirectory()) {
+      throw new Error(`UNSAFE_RUNTIME_DIR: "${abs}" is not a real directory`);
+    }
+    if (typeof process.getuid === "function" && pre.uid !== process.getuid()) {
+      throw new Error(`UNSAFE_RUNTIME_DIR: "${abs}" is owned by uid ${pre.uid}, expected ${process.getuid()}`);
+    }
+    if (process.platform !== "win32") {
+      (0, import_node_fs8.chmodSync)(abs, 448);
+    }
+    return validateRuntimeDir(abs);
+  }
+  (0, import_node_fs8.mkdirSync)(abs, { recursive: true, mode: 448 });
+  if (process.platform !== "win32") {
+    (0, import_node_fs8.chmodSync)(abs, 448);
+  }
+  return validateRuntimeDir(abs);
+}
+function validateSocketEndpoint(socketPath) {
+  const abs = (0, import_node_path3.resolve)(socketPath);
+  validateRuntimeDir((0, import_node_path3.dirname)(abs));
+  if (!(0, import_node_fs8.existsSync)(abs)) {
+    throw new Error(`SOCKET_NOT_FOUND: "${abs}" does not exist`);
+  }
+  const st = (0, import_node_fs8.lstatSync)(abs);
+  if (st.isSymbolicLink() || !st.isSocket()) {
+    throw new Error(`UNSAFE_SOCKET: "${abs}" is not a Unix domain socket`);
+  }
+  if (typeof process.getuid === "function" && st.uid !== process.getuid()) {
+    throw new Error(`UNSAFE_SOCKET: "${abs}" is owned by uid ${st.uid}, expected ${process.getuid()}`);
+  }
+  assertOwnerOnlyMode(abs, st.mode);
+}
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    const code = err.code;
+    return code === "EPERM";
+  }
+}
+var PresentationCoordinator = class {
+  locks = /* @__PURE__ */ new Map();
+  revisions = /* @__PURE__ */ new Map();
+  getRevision(presentationId) {
+    return this.revisions.get(presentationId) ?? 0;
+  }
+  bumpRevision(presentationId) {
+    const next = this.getRevision(presentationId) + 1;
+    this.revisions.set(presentationId, next);
+    return next;
+  }
+  async withPresentationLock(presentationId, fn) {
+    const prev = this.locks.get(presentationId) ?? Promise.resolve();
+    const { promise: releasePromise, resolve: release } = Promise.withResolvers();
+    const tail = prev.then(() => releasePromise);
+    this.locks.set(presentationId, tail);
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (this.locks.get(presentationId) === tail) {
+        this.locks.delete(presentationId);
+      }
+    }
+  }
+};
+async function runPoolTransaction(pool2, coordinator2, req, verdictStore) {
+  const initialTarget = pool2.resolveTarget(req.presentationId);
+  const presId = initialTarget.presentationId;
+  return coordinator2.withPresentationLock(presId, async () => {
+    const currentRev = coordinator2.getRevision(presId);
+    if (req.expectedRevision !== void 0 && currentRev !== req.expectedRevision) {
+      throw new Error(
+        `STALE_REVISION: Expected revision ${req.expectedRevision} for "${presId}", but current revision is ${currentRev}. Re-read before editing.`
+      );
+    }
+    const target = pool2.resolveTarget(presId);
+    try {
+      const data = await pool2.sendCommand(req.action, req.params, target.ws, req.timeoutMs);
+      const revision = req.mutating ? coordinator2.bumpRevision(presId) : coordinator2.getRevision(presId);
+      if (req.mutating) {
+        verdictStore?.invalidate(`live:${presId}`);
+      }
+      return { data, presentationId: presId, revision };
+    } catch (err) {
+      const definitelyNeverStarted = err instanceof CommandOutcomeError && err.outcome === "never-started";
+      if (req.mutating && !definitelyNeverStarted) {
+        coordinator2.bumpRevision(presId);
+        verdictStore?.invalidate(`live:${presId}`);
+      }
+      throw err;
+    }
+  });
+}
+var InProcessBridgeClient = class {
+  mode = "in-process";
+  coordinator;
+  verdictStore;
+  pool;
+  info;
+  constructor(pool2, info, coordinator2 = new PresentationCoordinator(), verdictStore = new VerdictStore()) {
+    this.pool = pool2;
+    this.info = info;
+    this.coordinator = coordinator2;
+    this.verdictStore = verdictStore;
+  }
+  async listPresentations() {
+    const out = [];
+    for (const [id, conn] of this.pool.entries()) {
+      const liveness = this.pool.getLiveness(id, 6e4);
+      out.push({
+        presentationId: id,
+        filePath: conn.filePath,
+        ready: conn.ready,
+        revision: this.coordinator.getRevision(id),
+        lastSeenAt: liveness.lastSeenAt,
+        alive: liveness.alive
+      });
+    }
+    return out;
+  }
+  async sendCommand(action, params, presentationId, timeoutMs) {
+    return runPoolTransaction(this.pool, this.coordinator, {
+      action,
+      params,
+      ...presentationId ? { presentationId } : {},
+      mutating: false,
+      ...timeoutMs !== void 0 ? { timeoutMs } : {}
+    });
+  }
+  async executeTransaction(req) {
+    return runPoolTransaction(this.pool, this.coordinator, req, this.verdictStore);
+  }
+  async getRevision(presentationId) {
+    return this.coordinator.getRevision(presentationId);
+  }
+  async bumpRevision(presentationId) {
+    return this.coordinator.withPresentationLock(presentationId, async () => {
+      const rev = this.coordinator.bumpRevision(presentationId);
+      this.verdictStore.invalidate(`live:${presentationId}`);
+      return rev;
+    });
+  }
+  withPresentationLock(presentationId, fn) {
+    return this.coordinator.withPresentationLock(presentationId, fn);
+  }
+  async getDaemonInfo() {
+    if (!this.info) return null;
+    return { ...this.info, connections: this.pool.size };
+  }
+  async issueReviewBundle(deckKey, deckRevision, opts) {
+    return this.verdictStore.issueReviewBundle(deckKey, deckRevision, opts);
+  }
+  async submitVisualVerdict(params) {
+    return this.verdictStore.evaluateAndRecord(
+      params.deckKey,
+      params.currentRevision,
+      params.tier1Report,
+      params.input,
+      params.passThreshold
+    );
+  }
+  async getValidVerdict(deckKey, currentRevision, options) {
+    return this.verdictStore.getValidVerdict(deckKey, currentRevision, options);
+  }
+  async invalidateVerdicts(deckKey) {
+    this.verdictStore.invalidate(deckKey);
+  }
+};
+var IpcErrorEnvelopeSchema = external_exports.object({
+  message: external_exports.string(),
+  name: external_exports.string().optional(),
+  code: external_exports.string().optional(),
+  outcome: external_exports.enum(["never-started", "unknown"]).optional()
+});
+var IpcRequestSchema = external_exports.object({
+  id: external_exports.string().min(1),
+  protocolVersion: external_exports.number().int(),
+  clientVersion: external_exports.string().min(1),
+  method: external_exports.enum([
+    "ping",
+    "listPresentations",
+    "sendCommand",
+    "executeTransaction",
+    "getRevision",
+    "bumpRevision",
+    "issueReviewBundle",
+    "submitVisualVerdict",
+    "getValidVerdict",
+    "invalidateVerdicts",
+    "shutdown"
+  ]),
+  params: external_exports.record(external_exports.string(), external_exports.unknown()).optional()
+});
+function serializeIpcError(err) {
+  if (err instanceof CommandOutcomeError) {
+    return {
+      message: err.message,
+      name: "CommandOutcomeError",
+      outcome: err.outcome
+    };
+  }
+  if (err instanceof Error) {
+    const code = err.code;
+    return {
+      message: err.message,
+      name: err.name,
+      ...typeof code === "string" ? { code } : {}
+    };
+  }
+  return { message: String(err) };
+}
+function deserializeIpcError(envelope) {
+  if (envelope.name === "CommandOutcomeError" && envelope.outcome) {
+    return new CommandOutcomeError(envelope.outcome, envelope.message);
+  }
+  const err = new Error(envelope.message);
+  if (envelope.name) err.name = envelope.name;
+  if (envelope.code) err.code = envelope.code;
+  return err;
+}
+function safeWriteSocket(socket, payload) {
+  if (socket.destroyed || !socket.writable) return;
+  try {
+    socket.write(`${JSON.stringify(payload)}
+`);
+  } catch {
+  }
+}
+async function startDaemonIpcServer(options) {
+  const socketPath = (0, import_node_path3.resolve)(options.socketPath ?? defaultDaemonSocketPath());
+  ensureRuntimeDir((0, import_node_path3.dirname)(socketPath));
+  if ((0, import_node_fs8.existsSync)(socketPath)) {
+    const st = (0, import_node_fs8.lstatSync)(socketPath);
+    if (st.isSymbolicLink() || !st.isSocket()) {
+      throw new Error(`UNSAFE_SOCKET: Refusing to replace non-socket at "${socketPath}"`);
+    }
+    const alive = await probeDaemon(socketPath, 500);
+    if (alive) {
+      throw new Error(`DAEMON_ALREADY_RUNNING: Daemon already active at ${socketPath} (pid=${alive.pid})`);
+    }
+    (0, import_node_fs8.rmSync)(socketPath, { force: true });
+  }
+  const coordinator2 = options.coordinator ?? new PresentationCoordinator();
+  const verdictStore = options.verdictStore ?? new VerdictStore();
+  const activeSockets = /* @__PURE__ */ new Set();
+  const server = (0, import_node_net.createServer)((socket) => {
+    activeSockets.add(socket);
+    socket.once("close", () => {
+      activeSockets.delete(socket);
+    });
+    socket.on("error", () => {
+    });
+    const decoder = new import_node_string_decoder.StringDecoder("utf8");
+    let buf = "";
+    let bufferedBytes = 0;
+    socket.on("data", (chunk) => {
+      bufferedBytes += chunk.byteLength;
+      if (bufferedBytes > MAX_IPC_LINE_BYTES) {
+        safeWriteSocket(socket, {
+          id: "frame-error",
+          ok: false,
+          error: { message: `IPC frame exceeded maximum size (${MAX_IPC_LINE_BYTES} bytes)`, code: "FRAME_TOO_LARGE" }
+        });
+        socket.destroy();
+        return;
+      }
+      buf += decoder.write(chunk);
+      let newlineIdx = buf.indexOf("\n");
+      while (newlineIdx !== -1) {
+        const line = buf.slice(0, newlineIdx).trim();
+        buf = buf.slice(newlineIdx + 1);
+        bufferedBytes = Buffer.byteLength(buf, "utf8");
+        newlineIdx = buf.indexOf("\n");
+        if (!line) continue;
+        let rawParsed;
+        try {
+          rawParsed = JSON.parse(line);
+        } catch {
+          safeWriteSocket(socket, {
+            id: "parse-error",
+            ok: false,
+            error: { message: "Malformed IPC JSON frame", code: "MALFORMED_JSON" }
+          });
+          continue;
+        }
+        const validated = IpcRequestSchema.safeParse(rawParsed);
+        if (!validated.success) {
+          const fallbackId = rawParsed && typeof rawParsed === "object" && typeof rawParsed.id === "string" ? rawParsed.id : "invalid-request";
+          safeWriteSocket(socket, {
+            id: fallbackId,
+            ok: false,
+            error: {
+              message: `INVALID_IPC_REQUEST: ${validated.error.issues.map((i) => i.message).join("; ")}`,
+              code: "INVALID_IPC_REQUEST"
+            }
+          });
+          continue;
+        }
+        const req = validated.data;
+        void handleIpcRequest(req, options, coordinator2, verdictStore).then((result) => {
+          safeWriteSocket(socket, { id: req.id, ok: true, result });
+        }).catch((err) => {
+          safeWriteSocket(socket, {
+            id: req.id,
+            ok: false,
+            error: serializeIpcError(err)
+          });
+        });
+      }
+    });
+  });
+  await new Promise((resolveListen, rejectListen) => {
+    server.once("error", rejectListen);
+    server.listen(socketPath, () => {
+      server.removeListener("error", rejectListen);
+      try {
+        if (process.platform !== "win32") {
+          (0, import_node_fs8.chmodSync)(socketPath, 384);
+        }
+        validateSocketEndpoint(socketPath);
+      } catch (err) {
+        server.close();
+        (0, import_node_fs8.rmSync)(socketPath, { force: true });
+        rejectListen(err);
+        return;
+      }
+      resolveListen();
+    });
+  });
+  const ownStat = (0, import_node_fs8.lstatSync)(socketPath);
+  return {
+    socketPath,
+    server,
+    async close() {
+      const closePromise = new Promise((resolveClose) => server.close(() => resolveClose()));
+      for (const s of activeSockets) {
+        try {
+          s.destroy();
+        } catch {
+        }
+      }
+      activeSockets.clear();
+      await closePromise;
+      try {
+        const cur = (0, import_node_fs8.lstatSync)(socketPath);
+        if (cur.dev === ownStat.dev && cur.ino === ownStat.ino) {
+          (0, import_node_fs8.rmSync)(socketPath, { force: true });
+        }
+      } catch {
+      }
+    }
+  };
+}
+async function handleIpcRequest(req, options, coordinator2, verdictStore) {
+  if (req.protocolVersion !== DAEMON_PROTOCOL_VERSION) {
+    throw new Error(
+      `PROTOCOL_MISMATCH: Client protocol v${req.protocolVersion} != daemon protocol v${DAEMON_PROTOCOL_VERSION}. Restart the daemon with --daemon-stop.`
+    );
+  }
+  const params = req.params ?? {};
+  if (req.method === "ping") {
+    const info = {
+      protocolVersion: DAEMON_PROTOCOL_VERSION,
+      serverVersion: options.serverVersion,
+      pid: process.pid,
+      bridgePort: options.bridgePort,
+      bridgeTls: options.bridgeTls,
+      socketPath: (0, import_node_path3.resolve)(options.socketPath ?? defaultDaemonSocketPath()),
+      connections: options.pool.size
+    };
+    return info;
+  }
+  if (req.method === "listPresentations") {
+    const out = [];
+    for (const [id, conn] of options.pool.entries()) {
+      const liveness = options.pool.getLiveness(id, 6e4);
+      out.push({
+        presentationId: id,
+        filePath: conn.filePath,
+        ready: conn.ready,
+        revision: coordinator2.getRevision(id),
+        lastSeenAt: liveness.lastSeenAt,
+        alive: liveness.alive
+      });
+    }
+    return out;
+  }
+  if (req.method === "sendCommand") {
+    const action = String(params.action ?? "");
+    if (!action) throw new Error("INVALID_IPC_REQUEST: sendCommand requires action");
+    const cmdParams = params.params ?? {};
+    const presentationId = typeof params.presentationId === "string" ? params.presentationId : void 0;
+    const timeoutMs = typeof params.timeoutMs === "number" ? params.timeoutMs : void 0;
+    return runPoolTransaction(options.pool, coordinator2, {
+      action,
+      params: cmdParams,
+      ...presentationId ? { presentationId } : {},
+      mutating: false,
+      ...timeoutMs !== void 0 ? { timeoutMs } : {}
+    });
+  }
+  if (req.method === "executeTransaction") {
+    const action = String(params.action ?? "");
+    if (!action) throw new Error("INVALID_IPC_REQUEST: executeTransaction requires action");
+    const txReq = {
+      action,
+      params: params.params ?? {},
+      ...typeof params.presentationId === "string" ? { presentationId: params.presentationId } : {},
+      ...typeof params.expectedRevision === "number" ? { expectedRevision: params.expectedRevision } : {},
+      mutating: params.mutating !== false,
+      ...typeof params.timeoutMs === "number" ? { timeoutMs: params.timeoutMs } : {}
+    };
+    return runPoolTransaction(options.pool, coordinator2, txReq, verdictStore);
+  }
+  if (req.method === "getRevision") {
+    const presentationId = String(params.presentationId ?? "");
+    return { revision: coordinator2.getRevision(presentationId) };
+  }
+  if (req.method === "bumpRevision") {
+    const presentationId = String(params.presentationId ?? "");
+    const revision = await coordinator2.withPresentationLock(presentationId, async () => {
+      const next = coordinator2.bumpRevision(presentationId);
+      verdictStore.invalidate(`live:${presentationId}`);
+      return next;
+    });
+    return { revision };
+  }
+  if (req.method === "issueReviewBundle") {
+    const deckKey = String(params.deckKey ?? "");
+    const deckRevision = String(params.deckRevision ?? "");
+    if (!deckKey || !deckRevision) {
+      throw new Error("INVALID_IPC_REQUEST: issueReviewBundle requires deckKey and deckRevision");
+    }
+    const opts = params.opts ?? {};
+    return verdictStore.issueReviewBundle(deckKey, deckRevision, opts);
+  }
+  if (req.method === "submitVisualVerdict") {
+    const deckKey = String(params.deckKey ?? "");
+    const currentRevision = String(params.currentRevision ?? "");
+    const tier1Report = params.tier1Report;
+    const input2 = params.input;
+    const passThreshold = typeof params.passThreshold === "number" ? params.passThreshold : void 0;
+    return verdictStore.evaluateAndRecord(deckKey, currentRevision, tier1Report, input2, passThreshold);
+  }
+  if (req.method === "getValidVerdict") {
+    const deckKey = String(params.deckKey ?? "");
+    const currentRevision = String(params.currentRevision ?? "");
+    const opts = params.options ?? void 0;
+    return verdictStore.getValidVerdict(deckKey, currentRevision, opts);
+  }
+  if (req.method === "invalidateVerdicts") {
+    const deckKey = String(params.deckKey ?? "");
+    if (deckKey) verdictStore.invalidate(deckKey);
+    return { ok: true };
+  }
+  if (req.method === "shutdown") {
+    if (options.onShutdownRequested) {
+      setImmediate(options.onShutdownRequested);
+    }
+    return { stopping: true };
+  }
+  throw new Error(`Unknown IPC method: ${String(req.method)}`);
+}
+async function callDaemonIpc(socketPath, method, params, options) {
+  const absSocket = (0, import_node_path3.resolve)(socketPath);
+  validateSocketEndpoint(absSocket);
+  const timeoutMs = options?.timeoutMs ?? 3e4;
+  const protocolVersion = options?.protocolVersion ?? DAEMON_PROTOCOL_VERSION;
+  const clientVersion = options?.clientVersion ?? "0.6.0";
+  const isMutating = options?.mutating === true;
+  return new Promise((resolvePromise, rejectPromise) => {
+    const id = (0, import_node_crypto3.randomUUID)();
+    const socket = (0, import_node_net.createConnection)(absSocket);
+    let settled = false;
+    let dispatched = false;
+    const decoder = new import_node_string_decoder.StringDecoder("utf8");
+    let buf = "";
+    const finish = (err, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      socket.destroy();
+      if (err) rejectPromise(err);
+      else resolvePromise(value);
+    };
+    const transportFailure = (reason) => {
+      if (isMutating && dispatched) {
+        return new CommandOutcomeError("unknown", `IPC transport failed after mutating dispatch: ${reason}`);
+      }
+      return new CommandOutcomeError("never-started", `IPC transport failed: ${reason}`);
+    };
+    const timer = setTimeout(() => {
+      finish(transportFailure(`Daemon IPC timeout after ${timeoutMs}ms (${method})`));
+    }, timeoutMs);
+    socket.once("error", (err) => finish(transportFailure(err.message)));
+    socket.once("close", () => {
+      if (!settled) finish(transportFailure("Daemon closed IPC socket unexpectedly"));
+    });
+    socket.once("connect", () => {
+      const req = {
+        id,
+        protocolVersion,
+        clientVersion,
+        method,
+        ...params ? { params } : {}
+      };
+      dispatched = true;
+      socket.write(`${JSON.stringify(req)}
+`);
+    });
+    socket.on("data", (chunk) => {
+      buf += decoder.write(chunk);
+      const nl = buf.indexOf("\n");
+      if (nl === -1) return;
+      const line = buf.slice(0, nl).trim();
+      try {
+        const res = JSON.parse(line);
+        if (res.ok) {
+          finish(null, res.result);
+        } else {
+          const parsedErr = IpcErrorEnvelopeSchema.safeParse(res.error);
+          finish(
+            parsedErr.success ? deserializeIpcError(parsedErr.data) : new Error(typeof res.error === "string" ? res.error : "Daemon IPC error")
+          );
+        }
+      } catch (err) {
+        finish(err instanceof Error ? err : new Error(String(err)));
+      }
+    });
+  });
+}
+async function probeDaemon(socketPath = defaultDaemonSocketPath(), timeoutMs = 1e3) {
+  if (!(0, import_node_fs8.existsSync)(socketPath)) return null;
+  try {
+    validateSocketEndpoint(socketPath);
+    const res = await callDaemonIpc(socketPath, "ping", void 0, { timeoutMs });
+    return res;
+  } catch {
+    return null;
+  }
+}
+async function stopDaemon(socketPath = defaultDaemonSocketPath()) {
+  if (!(0, import_node_fs8.existsSync)(socketPath)) return false;
+  try {
+    await callDaemonIpc(socketPath, "shutdown", void 0, { timeoutMs: 2e3 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+function atomicUpdateStartupLock(lockPath, payload) {
+  const tmpPath = `${lockPath}.${process.pid}.${(0, import_node_crypto3.randomUUID)().slice(0, 8)}.tmp`;
+  const fd = (0, import_node_fs8.openSync)(tmpPath, import_node_fs8.constants.O_CREAT | import_node_fs8.constants.O_EXCL | import_node_fs8.constants.O_WRONLY, 384);
+  try {
+    (0, import_node_fs8.writeSync)(fd, JSON.stringify(payload));
+  } catch (err) {
+    try {
+      (0, import_node_fs8.rmSync)(tmpPath, { force: true });
+    } catch {
+    }
+    throw err;
+  } finally {
+    (0, import_node_fs8.closeSync)(fd);
+  }
+  try {
+    (0, import_node_fs8.renameSync)(tmpPath, lockPath);
+  } catch (err) {
+    try {
+      (0, import_node_fs8.rmSync)(tmpPath, { force: true });
+    } catch {
+    }
+    throw err;
+  }
+}
+function tryAcquireStartupLock(lockPath) {
+  const nonce = (0, import_node_crypto3.randomUUID)();
+  const payload = { pid: process.pid, phase: "pre-spawn", nonce, createdAt: Date.now() };
+  const attemptOpen = () => {
+    try {
+      const fd = (0, import_node_fs8.openSync)(lockPath, import_node_fs8.constants.O_CREAT | import_node_fs8.constants.O_EXCL | import_node_fs8.constants.O_WRONLY, 384);
+      try {
+        (0, import_node_fs8.writeSync)(fd, JSON.stringify(payload));
+      } finally {
+        (0, import_node_fs8.closeSync)(fd);
+      }
+      return true;
+    } catch (err) {
+      if (err.code === "EEXIST") return false;
+      throw err;
+    }
+  };
+  if (attemptOpen()) return { acquired: true, nonce };
+  try {
+    const st = (0, import_node_fs8.lstatSync)(lockPath);
+    if (st.isSymbolicLink() || !st.isFile()) {
+      throw new Error(`UNSAFE_LOCKFILE: "${lockPath}" is not a regular file`);
+    }
+    const raw = (0, import_node_fs8.readFileSync)(lockPath, "utf8");
+    let parsed = null;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      parsed = null;
+    }
+    if (!parsed || typeof parsed.pid !== "number") {
+      return { acquired: false };
+    }
+    if (parsed.phase === "spawning") {
+      return { acquired: false };
+    }
+    const ageMs = Date.now() - st.mtimeMs;
+    const starterAlive = isPidAlive(parsed.pid);
+    if (parsed.phase === "pre-spawn") {
+      if (!starterAlive && ageMs > 500) {
+        (0, import_node_fs8.rmSync)(lockPath, { force: true });
+        if (attemptOpen()) return { acquired: true, nonce };
+      }
+      return { acquired: false };
+    }
+    if (parsed.phase === "spawned" && typeof parsed.childPid === "number" && parsed.childPid > 0) {
+      const childAlive = isPidAlive(parsed.childPid);
+      if (!starterAlive && !childAlive && ageMs > 500) {
+        (0, import_node_fs8.rmSync)(lockPath, { force: true });
+        if (attemptOpen()) return { acquired: true, nonce };
+      }
+    }
+  } catch {
+  }
+  return { acquired: false };
+}
+function releaseOwnStartupLock(lockPath, nonce) {
+  try {
+    const raw = (0, import_node_fs8.readFileSync)(lockPath, "utf8");
+    const parsed = JSON.parse(raw);
+    if (parsed.nonce === nonce) {
+      (0, import_node_fs8.rmSync)(lockPath, { force: true });
+    }
+  } catch {
+  }
+}
+async function ensureDaemonRunning(options) {
+  const runtimeDir = ensureRuntimeDir(options.runtimeDir ?? defaultRuntimeDir());
+  const socketPath = defaultDaemonSocketPath(runtimeDir);
+  const waitTimeoutMs = options.waitTimeoutMs ?? 8e3;
+  const existing = await probeDaemon(socketPath, 500);
+  if (existing) return existing;
+  const lockPath = (0, import_node_path3.join)(runtimeDir, "daemon.lock");
+  const lock = tryAcquireStartupLock(lockPath);
+  if (lock.acquired && lock.nonce) {
+    let spawnError = null;
+    let releaseLock = true;
+    try {
+      const raced = await probeDaemon(socketPath, 500);
+      if (raced) return raced;
+      if ((0, import_node_fs8.existsSync)(socketPath)) {
+        const st = (0, import_node_fs8.lstatSync)(socketPath);
+        if (!st.isSymbolicLink() && st.isSocket()) {
+          (0, import_node_fs8.rmSync)(socketPath, { force: true });
+        }
+      }
+      atomicUpdateStartupLock(lockPath, {
+        pid: process.pid,
+        phase: "spawning",
+        nonce: lock.nonce,
+        createdAt: Date.now()
+      });
+      const child = (0, import_node_child_process.spawn)(options.spawnCommand, options.spawnArgs, {
+        detached: true,
+        stdio: "ignore",
+        env: { ...process.env, ...options.env, POWERPOINT_MCP_RUNTIME_DIR: runtimeDir }
+      });
+      let childExited = false;
+      child.once("exit", () => {
+        childExited = true;
+      });
+      child.once("error", (err) => {
+        spawnError = err;
+      });
+      child.unref();
+      const isChildStillAlive = () => !childExited && typeof child.pid === "number" && child.pid > 0 && isPidAlive(child.pid);
+      if (typeof child.pid === "number" && child.pid > 0) {
+        try {
+          atomicUpdateStartupLock(lockPath, {
+            pid: process.pid,
+            phase: "spawned",
+            childPid: child.pid,
+            nonce: lock.nonce,
+            createdAt: Date.now()
+          });
+        } catch (lockErr) {
+          try {
+            process.kill(child.pid, "SIGKILL");
+          } catch {
+          }
+          const killDeadline = Date.now() + 1500;
+          while (Date.now() < killDeadline && isChildStillAlive()) {
+            await new Promise((r) => setTimeout(r, 50));
+          }
+          if (isChildStillAlive()) {
+            releaseLock = false;
+          }
+          throw lockErr;
+        }
+      }
+      const deadline2 = Date.now() + waitTimeoutMs;
+      while (Date.now() < deadline2) {
+        if (spawnError) throw spawnError;
+        const info = await probeDaemon(socketPath, 300);
+        if (info) return info;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      if (typeof child.pid === "number" && child.pid > 0) {
+        try {
+          process.kill(child.pid, "SIGTERM");
+        } catch {
+        }
+        const termDeadline = Date.now() + 1500;
+        while (Date.now() < termDeadline && isChildStillAlive()) {
+          await new Promise((r) => setTimeout(r, 50));
+        }
+        if (isChildStillAlive()) {
+          try {
+            process.kill(child.pid, "SIGKILL");
+          } catch {
+          }
+          const killDeadline = Date.now() + 1500;
+          while (Date.now() < killDeadline && isChildStillAlive()) {
+            await new Promise((r) => setTimeout(r, 50));
+          }
+        }
+        if (isChildStillAlive()) {
+          releaseLock = false;
+          throw new Error(
+            `DAEMON_START_TIMEOUT: Bridge daemon child pid ${child.pid} remained alive after SIGKILL; startup lock retained`
+          );
+        }
+      }
+      throw new Error(
+        `DAEMON_START_TIMEOUT: Bridge daemon did not become ready at ${socketPath} within ${waitTimeoutMs}ms`
+      );
+    } finally {
+      if (releaseLock) {
+        releaseOwnStartupLock(lockPath, lock.nonce);
+      }
+    }
+  }
+  const deadline = Date.now() + waitTimeoutMs;
+  while (Date.now() < deadline) {
+    const info = await probeDaemon(socketPath, 300);
+    if (info) return info;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error(
+    `DAEMON_START_TIMEOUT: Shared bridge daemon did not become ready at ${socketPath} within ${waitTimeoutMs}ms`
+  );
+}
+var DaemonBridgeClient = class {
+  mode = "daemon";
+  socketPath;
+  clientVersion;
+  localFallbackCoordinator = new PresentationCoordinator();
+  offlineFallbackVerdictStore = new VerdictStore();
+  constructor(socketPath = defaultDaemonSocketPath(), clientVersion = "0.6.0") {
+    this.socketPath = (0, import_node_path3.resolve)(socketPath);
+    this.clientVersion = clientVersion;
+  }
+  async listPresentations() {
+    return await callDaemonIpc(this.socketPath, "listPresentations", void 0, {
+      clientVersion: this.clientVersion
+    });
+  }
+  async sendCommand(action, params, presentationId, timeoutMs) {
+    return await callDaemonIpc(
+      this.socketPath,
+      "sendCommand",
+      {
+        action,
+        params,
+        ...presentationId ? { presentationId } : {},
+        ...timeoutMs ? { timeoutMs } : {}
+      },
+      { timeoutMs: (timeoutMs ?? 3e4) + 5e3, clientVersion: this.clientVersion }
+    );
+  }
+  async executeTransaction(req) {
+    return await callDaemonIpc(
+      this.socketPath,
+      "executeTransaction",
+      {
+        action: req.action,
+        params: req.params,
+        ...req.presentationId ? { presentationId: req.presentationId } : {},
+        ...req.expectedRevision !== void 0 ? { expectedRevision: req.expectedRevision } : {},
+        mutating: req.mutating !== false,
+        ...req.timeoutMs ? { timeoutMs: req.timeoutMs } : {}
+      },
+      {
+        timeoutMs: (req.timeoutMs ?? 3e4) + 5e3,
+        clientVersion: this.clientVersion,
+        mutating: req.mutating !== false
+      }
+    );
+  }
+  async getRevision(presentationId) {
+    const res = await callDaemonIpc(
+      this.socketPath,
+      "getRevision",
+      { presentationId },
+      { clientVersion: this.clientVersion }
+    );
+    return res.revision;
+  }
+  async bumpRevision(presentationId) {
+    const res = await callDaemonIpc(
+      this.socketPath,
+      "bumpRevision",
+      { presentationId },
+      { clientVersion: this.clientVersion, mutating: true }
+    );
+    return res.revision;
+  }
+  withPresentationLock(presentationId, fn) {
+    return this.localFallbackCoordinator.withPresentationLock(presentationId, fn);
+  }
+  async getDaemonInfo() {
+    return probeDaemon(this.socketPath, 1e3);
+  }
+  canFallbackOfflineVerdict(deckKey, err) {
+    if (!deckKey.startsWith("file:")) return false;
+    const msg = err instanceof Error ? err.message : String(err);
+    return msg.includes("SOCKET_NOT_FOUND") || msg.includes("RUNTIME_DIR_MISSING");
+  }
+  async issueReviewBundle(deckKey, deckRevision, opts) {
+    try {
+      return await callDaemonIpc(
+        this.socketPath,
+        "issueReviewBundle",
+        { deckKey, deckRevision, ...opts ? { opts } : {} },
+        { clientVersion: this.clientVersion }
+      );
+    } catch (err) {
+      if (this.canFallbackOfflineVerdict(deckKey, err)) {
+        return this.offlineFallbackVerdictStore.issueReviewBundle(deckKey, deckRevision, opts);
+      }
+      throw err;
+    }
+  }
+  async submitVisualVerdict(params) {
+    try {
+      return await callDaemonIpc(
+        this.socketPath,
+        "submitVisualVerdict",
+        {
+          deckKey: params.deckKey,
+          currentRevision: params.currentRevision,
+          tier1Report: params.tier1Report,
+          input: params.input,
+          ...params.passThreshold !== void 0 ? { passThreshold: params.passThreshold } : {}
+        },
+        { clientVersion: this.clientVersion }
+      );
+    } catch (err) {
+      if (this.canFallbackOfflineVerdict(params.deckKey, err)) {
+        return this.offlineFallbackVerdictStore.evaluateAndRecord(
+          params.deckKey,
+          params.currentRevision,
+          params.tier1Report,
+          params.input,
+          params.passThreshold
+        );
+      }
+      throw err;
+    }
+  }
+  async getValidVerdict(deckKey, currentRevision, options) {
+    try {
+      return await callDaemonIpc(
+        this.socketPath,
+        "getValidVerdict",
+        { deckKey, currentRevision, ...options ? { options } : {} },
+        { clientVersion: this.clientVersion }
+      );
+    } catch (err) {
+      if (this.canFallbackOfflineVerdict(deckKey, err)) {
+        return this.offlineFallbackVerdictStore.getValidVerdict(deckKey, currentRevision, options);
+      }
+      throw err;
+    }
+  }
+  async invalidateVerdicts(deckKey) {
+    try {
+      await callDaemonIpc(this.socketPath, "invalidateVerdicts", { deckKey }, { clientVersion: this.clientVersion });
+    } catch (err) {
+      if (this.canFallbackOfflineVerdict(deckKey, err)) {
+        this.offlineFallbackVerdictStore.invalidate(deckKey);
+        return;
+      }
+      throw err;
+    }
+  }
+};
+async function diagnoseBridgeStatus(options) {
+  const layers = [];
+  const nodeMajor = Number.parseInt(process.versions.node.split(".")[0] ?? "0", 10);
+  layers.push(
+    nodeMajor >= 24 ? {
+      layer: "server",
+      status: "ok",
+      detail: `powerpoint-mcp v${options.serverVersion} (${options.transportMode}, Node ${process.versions.node})`
+    } : {
+      layer: "server",
+      status: "warn",
+      detail: `Node ${process.versions.node} detected (requires >=24)`,
+      fix: "Switch to Node 24 (`nvm use` or install Node >=24)."
+    }
+  );
+  const daemonInfo = await options.bridge.getDaemonInfo();
+  let presentations = [];
+  let daemonHealthy = true;
+  if (options.bridge.mode === "daemon") {
+    if (!daemonInfo) {
+      daemonHealthy = false;
+      layers.push({
+        layer: "daemon",
+        status: "error",
+        detail: "Shared bridge daemon is not reachable.",
+        fix: "Start the daemon (`node dist/index.cjs --daemon`) or reconnect STDIO with `--bridge`."
+      });
+    } else {
+      layers.push({
+        layer: "daemon",
+        status: "ok",
+        detail: `Attached to shared daemon pid=${daemonInfo.pid} (protocol v${daemonInfo.protocolVersion}, bridge :${daemonInfo.bridgePort})`
+      });
+    }
+  } else {
+    layers.push({
+      layer: "daemon",
+      status: "ok",
+      detail: daemonInfo ? `In-process bridge active on port ${daemonInfo.bridgePort}` : "In-process bridge pool active"
+    });
+  }
+  let queryFailed = false;
+  if (daemonHealthy) {
+    try {
+      presentations = await options.bridge.listPresentations();
+    } catch (err) {
+      queryFailed = true;
+      layers.push({
+        layer: "addin",
+        status: "error",
+        detail: `Failed to query bridge connections: ${err instanceof Error ? err.message : String(err)}`,
+        fix: "Restart the bridge daemon with `--daemon-stop` and retry."
+      });
+      layers.push({
+        layer: "powerpoint",
+        status: "error",
+        detail: "Skipped \u2014 could not query add-in connections."
+      });
+      layers.push({
+        layer: "deck",
+        status: "error",
+        detail: "No live presentations reachable."
+      });
+    }
+  }
+  let capabilities;
+  if (!daemonHealthy) {
+    layers.push({
+      layer: "addin",
+      status: "error",
+      detail: "Skipped \u2014 bridge daemon is offline."
+    });
+    layers.push({
+      layer: "powerpoint",
+      status: "error",
+      detail: "Skipped \u2014 bridge daemon is offline."
+    });
+    layers.push({
+      layer: "deck",
+      status: "error",
+      detail: "No live presentations available (offline .pptx targets still work via deck_read/deck_render/deck_check)."
+    });
+  } else if (!queryFailed && presentations.length === 0) {
+    layers.push({
+      layer: "addin",
+      status: "error",
+      detail: "No PowerPoint add-in connected to bridge.",
+      fix: 'Open PowerPoint, open a presentation, and click the "PowerPoint MCP" taskpane button (run `npm run sideload` first if not installed). For offline .pptx files, pass target: { filePath }.'
+    });
+    layers.push({
+      layer: "powerpoint",
+      status: "warn",
+      detail: "Cannot probe Office.js capabilities until an add-in connects."
+    });
+    layers.push({
+      layer: "deck",
+      status: "warn",
+      detail: "0 live presentations connected."
+    });
+  } else if (!queryFailed) {
+    const alivePresentations = presentations.filter((p) => p.alive && p.ready);
+    layers.push({
+      layer: "addin",
+      status: alivePresentations.length > 0 ? "ok" : "error",
+      detail: `${presentations.length} add-in connection(s) (${alivePresentations.length} alive and ready)`,
+      ...alivePresentations.length === 0 ? { fix: "Reload the PowerPoint MCP taskpane add-in; existing connection appears stale." } : {}
+    });
+    const probeTarget = alivePresentations[0];
+    if (options.probeCapabilities !== false && probeTarget) {
+      try {
+        const res = await options.bridge.sendCommand("getCapabilities", {}, probeTarget.presentationId, 5e3);
+        if (res.data && typeof res.data === "object") {
+          capabilities = res.data;
+        }
+        layers.push({
+          layer: "powerpoint",
+          status: "ok",
+          detail: capabilities ? `Office.js host responsive (supported sets: ${Object.entries(capabilities).filter(([, v]) => v).map(([k]) => k).join(", ") || "probed"})` : "Office.js host responsive"
+        });
+      } catch {
+        layers.push({
+          layer: "powerpoint",
+          status: "warn",
+          detail: "Connected add-in did not answer getCapabilities (legacy add-in or standalone browser mode)."
+        });
+      }
+    } else if (!probeTarget) {
+      layers.push({
+        layer: "powerpoint",
+        status: "error",
+        detail: "No alive add-in connection available to probe Office.js host."
+      });
+    } else {
+      layers.push({
+        layer: "powerpoint",
+        status: "ok",
+        detail: "Capability probe skipped."
+      });
+    }
+    layers.push({
+      layer: "deck",
+      status: alivePresentations.length > 0 ? "ok" : "error",
+      detail: alivePresentations.length > 0 ? `${alivePresentations.length} presentation(s) ready: ${alivePresentations.map((p) => p.presentationId).join(", ")}` : `0 alive presentations ready (${presentations.length} stale connection(s))`
+    });
+  }
+  const hasError = layers.some((l) => l.status === "error");
+  const firstFix = layers.find((l) => l.status === "error")?.fix ?? layers.find((l) => l.status === "warn")?.fix;
+  return {
+    healthy: !hasError,
+    serverVersion: options.serverVersion,
+    nodeVersion: process.versions.node,
+    transportMode: options.transportMode,
+    layers,
+    presentations,
+    ...capabilities ? { capabilities } : {},
+    ...firstFix ? { nextAction: firstFix } : {}
+  };
+}
+
 // server/v2/tools.ts
 var import_node_fs13 = require("node:fs");
 var import_node_path7 = require("node:path");
 var import_jszip8 = __toESM(require_lib4(), 1);
 
 // server/v2/sdk.ts
-var import_node_vm = __toESM(require("node:vm"), 1);
+var import_node_worker_threads = require("node:worker_threads");
 function requireHex(raw) {
   const hex3 = normalizeHex(raw);
   if (!hex3) throw new Error(`INVALID_HEX: "${raw}"`);
@@ -64284,8 +64541,17 @@ var AddSlideOpSchema = external_exports.object({
   op: external_exports.literal("addSlide"),
   layoutId: external_exports.string().min(1).optional(),
   slideMasterId: external_exports.string().min(1).optional(),
-  position: external_exports.number().int().min(1).optional()
+  position: external_exports.number().int().min(1).optional(),
+  /** Plan-local unique reference token (e.g. "$created:0") resolved to host slideId during execution. */
+  refId: external_exports.string().min(1).max(64).optional()
 }).strict();
+var DuplicateSlideOpSchema = external_exports.object({
+  op: external_exports.literal("duplicateSlide"),
+  ...SlideRefFields,
+  insertAfter: external_exports.number().int().min(1).optional(),
+  insertAfterSlideId: external_exports.string().min(1).optional(),
+  refId: external_exports.string().min(1).max(64).optional()
+}).strict().refine(hasSlideRef, SLIDE_REF_MSG);
 var DeleteSlideOpSchema = external_exports.object({
   op: external_exports.literal("deleteSlide"),
   ...SlideRefFields
@@ -64373,8 +64639,65 @@ var SetBackgroundOpSchema = external_exports.object({
   ...SlideRefFields,
   color: HexColorSchema.transform(requireHex)
 }).strict().refine(hasSlideRef, SLIDE_REF_MSG);
+var SetNotesOpSchema = external_exports.object({
+  op: external_exports.literal("setNotes"),
+  ...SlideRefFields,
+  text: external_exports.string()
+}).strict().refine(hasSlideRef, SLIDE_REF_MSG);
+var ChartTypeSchema = external_exports.enum(["column", "bar", "line", "pie", "doughnut", "area"]);
+var InsertChartOpSchema = external_exports.object({
+  op: external_exports.literal("insertChart"),
+  ...SlideRefFields,
+  chartType: ChartTypeSchema.default("column"),
+  title: external_exports.string().min(1),
+  categories: external_exports.array(external_exports.string().min(1)).min(1),
+  series: external_exports.array(
+    external_exports.object({
+      name: external_exports.string().min(1),
+      values: external_exports.array(external_exports.number().finite()).min(1)
+    })
+  ).min(1),
+  left: external_exports.number().finite().optional(),
+  top: external_exports.number().finite().optional(),
+  width: external_exports.number().positive().finite().optional(),
+  height: external_exports.number().positive().finite().optional(),
+  options: external_exports.object({
+    stacked: external_exports.boolean().optional(),
+    showDataLabels: external_exports.boolean().optional(),
+    showLegend: external_exports.boolean().optional(),
+    legendPosition: external_exports.enum(["t", "b", "l", "r"]).optional()
+  }).strict().optional()
+}).strict().refine(hasSlideRef, SLIDE_REF_MSG).refine((v) => v.series.every((s) => s.values.length === v.categories.length), {
+  message: "Every chart series must have the same number of values as categories"
+});
+var InsertImageOpSchema = external_exports.object({
+  op: external_exports.literal("insertImage"),
+  ...SlideRefFields,
+  source: external_exports.string().min(1),
+  sourceType: external_exports.enum(["file", "url", "base64"]).default("file"),
+  left: external_exports.number().finite().optional(),
+  top: external_exports.number().finite().optional(),
+  width: external_exports.number().positive().finite().optional(),
+  height: external_exports.number().positive().finite().optional(),
+  color: HexColorSchema.transform(requireHex).optional()
+}).strict().refine(hasSlideRef, SLIDE_REF_MSG);
+var InsertIconOpSchema = external_exports.object({
+  op: external_exports.literal("insertIcon"),
+  ...SlideRefFields,
+  iconId: external_exports.string().min(1).optional(),
+  query: external_exports.string().min(1).optional(),
+  style: external_exports.enum(["regular", "filled"]).optional(),
+  color: HexColorSchema.transform(requireHex).optional(),
+  left: external_exports.number().finite().optional(),
+  top: external_exports.number().finite().optional(),
+  width: external_exports.number().positive().finite().optional(),
+  height: external_exports.number().positive().finite().optional()
+}).strict().refine(hasSlideRef, SLIDE_REF_MSG).refine((v) => Boolean(v.iconId || v.query), {
+  message: "insertIcon requires either `iconId` or `query`"
+});
 var BatchOpSchema = external_exports.union([
   AddSlideOpSchema,
+  DuplicateSlideOpSchema,
   DeleteSlideOpSchema,
   ReorderSlideOpSchema,
   AddTextBoxOpSchema,
@@ -64384,11 +64707,17 @@ var BatchOpSchema = external_exports.union([
   SetStyleOpSchema,
   SetGeometryOpSchema,
   DeleteShapesOpSchema,
-  SetBackgroundOpSchema
+  SetBackgroundOpSchema,
+  SetNotesOpSchema,
+  InsertChartOpSchema,
+  InsertImageOpSchema,
+  InsertIconOpSchema
 ]);
 var MAX_BATCH_COMMANDS = 200;
+var DEFAULT_SCRIPT_TIMEOUT_MS = 1e4;
 var MAX_SCRIPT_TIMEOUT_MS = 3e4;
 var MAX_SCRIPT_RESULT_BYTES = 262144;
+var MAX_SERIALIZED_PLAN_BYTES = 4 * 1024 * 1024;
 var BatchPlanSchema = external_exports.array(BatchOpSchema).max(MAX_BATCH_COMMANDS);
 function layoutGrid(opts) {
   const cols = Math.max(1, Math.floor(opts.cols));
@@ -64451,37 +64780,98 @@ function layoutSplit(opts) {
   }
   return out;
 }
-function compileDeckSdkScript(script, options = {}) {
-  if (typeof script !== "string" || script.trim().length === 0) {
-    throw new Error("INVALID_SCRIPT: script must be a non-empty string");
+var SDK_WORKER_BOOTSTRAP = `
+const { parentPort, workerData } = require('node:worker_threads');
+const vm = require('node:vm');
+
+const { script, timeoutMs, maxCommands, maxResultBytes, maxPlanBytes, slideWidth, slideHeight } = workerData;
+
+function layoutGrid(opts) {
+  const cols = Math.max(1, Math.floor(opts.cols));
+  const rows = Math.max(1, Math.floor(opts.rows));
+  const gapX = opts.gapX ?? 16;
+  const gapY = opts.gapY ?? 16;
+  const cellW = (opts.width - gapX * (cols - 1)) / cols;
+  const cellH = (opts.height - gapY * (rows - 1)) / rows;
+  if (cellW <= 0 || cellH <= 0) {
+    throw new Error('INVALID_GRID: cell dimensions (' + cellW.toFixed(1) + 'x' + cellH.toFixed(1) + ') must be positive');
   }
-  const timeoutMs = Math.min(Math.max(100, options.timeoutMs ?? 5e3), MAX_SCRIPT_TIMEOUT_MS);
-  const maxCommands = Math.min(Math.max(1, options.maxCommands ?? MAX_BATCH_COMMANDS), MAX_BATCH_COMMANDS);
-  const maxResultBytes = Math.min(
-    Math.max(1024, options.maxResultBytes ?? MAX_SCRIPT_RESULT_BYTES),
-    MAX_SCRIPT_RESULT_BYTES
-  );
-  const slideWidth = options.slideWidth ?? 960;
-  const slideHeight = options.slideHeight ?? 540;
+  const rects = [];
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      rects.push({
+        left: Math.round((opts.left + c * (cellW + gapX)) * 100) / 100,
+        top: Math.round((opts.top + r * (cellH + gapY)) * 100) / 100,
+        width: Math.round(cellW * 100) / 100,
+        height: Math.round(cellH * 100) / 100,
+      });
+    }
+  }
+  return rects;
+}
+
+function layoutSplit(opts) {
+  if (!Array.isArray(opts.ratios) || opts.ratios.length === 0) {
+    throw new Error('INVALID_SPLIT: ratios must be a non-empty array of positive numbers');
+  }
+  const sum = opts.ratios.reduce((acc, r) => acc + r, 0);
+  if (!Number.isFinite(sum) || sum <= 0 || opts.ratios.some((r) => !Number.isFinite(r) || r <= 0)) {
+    throw new Error('INVALID_SPLIT: all ratios must be positive finite numbers');
+  }
+  const dir = opts.direction ?? 'horizontal';
+  const gap = opts.gap ?? 18;
+  const totalGap = gap * (opts.ratios.length - 1);
+  const usable = (dir === 'horizontal' ? opts.width : opts.height) - totalGap;
+  if (usable <= 0) {
+    throw new Error('INVALID_SPLIT: usable span after gaps must be positive');
+  }
+  const out = [];
+  let cursor = dir === 'horizontal' ? opts.left : opts.top;
+  for (const r of opts.ratios) {
+    const span = (usable * r) / sum;
+    if (dir === 'horizontal') {
+      out.push({
+        left: Math.round(cursor * 100) / 100,
+        top: opts.top,
+        width: Math.round(span * 100) / 100,
+        height: opts.height,
+      });
+    } else {
+      out.push({
+        left: opts.left,
+        top: Math.round(cursor * 100) / 100,
+        width: opts.width,
+        height: Math.round(span * 100) / 100,
+      });
+    }
+    cursor += span + gap;
+  }
+  return out;
+}
+
+try {
   const rawOps = [];
+  let createdSeq = 0;
+
   const pushOp = (op) => {
     if (rawOps.length >= maxCommands) {
-      throw new Error(`MAX_COMMANDS_EXCEEDED: Script exceeded limit of ${maxCommands} batch operations`);
+      throw new Error('MAX_COMMANDS_EXCEEDED: Script exceeded limit of ' + maxCommands + ' batch operations');
     }
     rawOps.push(op);
   };
+
   const makeSlideBuilder = (ref) => {
     const builder = {
       setBackground(color) {
-        pushOp({ op: "setBackground", ...ref, color });
+        pushOp({ op: 'setBackground', ...ref, color });
         return builder;
       },
       addText(text, opts) {
-        pushOp({ op: "addTextBox", ...ref, text, ...opts });
+        pushOp({ op: 'addTextBox', ...ref, text, ...opts });
         return builder;
       },
       addShape(geometry, opts) {
-        pushOp({ op: "addShape", ...ref, geometry, ...opts });
+        pushOp({ op: 'addShape', ...ref, geometry, ...opts });
         return builder;
       },
       addCard(opts) {
@@ -64489,108 +64879,138 @@ function compileDeckSdkScript(script, options = {}) {
         const titleH = Math.min(34, Math.max(24, Math.round(opts.height * 0.24)));
         const bodyTop = opts.top + pad + titleH + 6;
         const bodyH = Math.max(28, opts.height - pad * 2 - titleH - 6);
-        const baseName = opts.name ?? "Card";
+        const baseName = opts.name ?? 'Card';
         pushOp({
-          op: "addShape",
+          op: 'addShape',
           ...ref,
-          geometry: "RoundRectangle",
+          geometry: 'RoundRectangle',
           left: opts.left,
           top: opts.top,
           width: opts.width,
           height: opts.height,
           name: baseName,
-          fill: opts.fill ?? "#F8FAFC",
+          fill: opts.fill ?? '#F8FAFC',
           lineVisible: true,
-          lineColor: opts.borderColor ?? "#CBD5E1",
-          lineWeight: 1
+          lineColor: opts.borderColor ?? '#CBD5E1',
+          lineWeight: 1,
         });
         pushOp({
-          op: "addTextBox",
+          op: 'addTextBox',
           ...ref,
           text: opts.title,
           left: opts.left + pad,
           top: opts.top + pad,
           width: Math.max(20, opts.width - pad * 2),
           height: titleH,
-          name: `${baseName} Title`,
+          name: baseName + ' Title',
           font: {
             size: 16,
             bold: true,
-            color: opts.titleColor ?? "#0F172A",
-            ...opts.fontName ? { name: opts.fontName } : {}
-          }
+            color: opts.titleColor ?? '#0F172A',
+            ...(opts.fontName ? { name: opts.fontName } : {}),
+          },
         });
         pushOp({
-          op: "addTextBox",
+          op: 'addTextBox',
           ...ref,
           text: opts.body,
           left: opts.left + pad,
           top: bodyTop,
           width: Math.max(20, opts.width - pad * 2),
           height: bodyH,
-          name: `${baseName} Body`,
+          name: baseName + ' Body',
           font: {
             size: 14,
-            color: opts.bodyColor ?? "#334155",
-            ...opts.fontName ? { name: opts.fontName } : {}
-          }
+            color: opts.bodyColor ?? '#334155',
+            ...(opts.fontName ? { name: opts.fontName } : {}),
+          },
         });
         return builder;
       },
       addTable(rows, cols, opts) {
-        pushOp({ op: "addTable", ...ref, rows, cols, ...opts });
+        pushOp({ op: 'addTable', ...ref, rows, cols, ...opts });
+        return builder;
+      },
+      addChart(opts) {
+        pushOp({ op: 'insertChart', ...ref, ...opts });
+        return builder;
+      },
+      addImage(opts) {
+        pushOp({ op: 'insertImage', ...ref, ...opts });
+        return builder;
+      },
+      addIcon(opts) {
+        pushOp({ op: 'insertIcon', ...ref, ...opts });
+        return builder;
+      },
+      setNotes(text) {
+        pushOp({ op: 'setNotes', ...ref, text });
         return builder;
       },
       setText(shapeId, text, font) {
-        pushOp({ op: "setText", ...ref, shapeId, text, ...font ? { font } : {} });
+        pushOp({ op: 'setText', ...ref, shapeId, text, ...(font ? { font } : {}) });
         return builder;
       },
       setStyle(shapeId, opts) {
-        pushOp({ op: "setStyle", ...ref, shapeId, ...opts });
+        pushOp({ op: 'setStyle', ...ref, shapeId, ...opts });
         return builder;
       },
       setGeometry(shapeId, opts) {
-        pushOp({ op: "setGeometry", ...ref, shapeId, ...opts });
+        pushOp({ op: 'setGeometry', ...ref, shapeId, ...opts });
         return builder;
       },
       deleteShapes(shapeIds) {
-        pushOp({ op: "deleteShapes", ...ref, shapeIds });
+        pushOp({ op: 'deleteShapes', ...ref, shapeIds });
         return builder;
-      }
+      },
     };
     return Object.freeze(builder);
   };
+
   const deckApi = Object.freeze({
     slideWidth,
     slideHeight,
     slide(ref) {
-      if (typeof ref === "number") {
+      if (typeof ref === 'number') {
         if (!Number.isInteger(ref) || ref < 1) {
-          throw new Error(`INVALID_SLIDE_REF: Slide number must be a 1-based integer (got ${ref})`);
+          throw new Error('INVALID_SLIDE_REF: Slide number must be a 1-based integer (got ' + ref + ')');
         }
         return makeSlideBuilder({ slide: ref });
       }
-      if (typeof ref === "string" && ref.length > 0) {
+      if (typeof ref === 'string' && ref.length > 0) {
         return makeSlideBuilder({ slideId: ref });
       }
-      throw new Error("INVALID_SLIDE_REF: Expected 1-based slide number or non-empty slideId");
+      throw new Error('INVALID_SLIDE_REF: Expected 1-based slide number or non-empty slideId');
     },
     addSlide(opts) {
-      pushOp({ op: "addSlide", ...opts ?? {} });
-      return makeSlideBuilder({ slideId: "$lastCreated" });
+      const refId = '$created:' + (createdSeq++);
+      pushOp({ op: 'addSlide', ...(opts ?? {}), refId });
+      return makeSlideBuilder({ slideId: refId });
+    },
+    duplicateSlide(ref, insertAfter) {
+      const refId = '$created:' + (createdSeq++);
+      const base = typeof ref === 'number' ? { slide: ref } : { slideId: ref };
+      const after = typeof insertAfter === 'number'
+        ? { insertAfter }
+        : typeof insertAfter === 'string' && insertAfter.length > 0
+          ? { insertAfterSlideId: insertAfter }
+          : {};
+      pushOp({ op: 'duplicateSlide', ...base, ...after, refId });
+      return makeSlideBuilder({ slideId: refId });
     },
     deleteSlide(ref) {
-      if (typeof ref === "number") pushOp({ op: "deleteSlide", slide: ref });
-      else pushOp({ op: "deleteSlide", slideId: ref });
+      if (typeof ref === 'number') pushOp({ op: 'deleteSlide', slide: ref });
+      else pushOp({ op: 'deleteSlide', slideId: ref });
     },
     reorderSlide(ref, toPosition) {
-      if (typeof ref === "number") pushOp({ op: "reorderSlide", slide: ref, toPosition });
-      else pushOp({ op: "reorderSlide", slideId: ref, toPosition });
+      if (typeof ref === 'number') pushOp({ op: 'reorderSlide', slide: ref, toPosition });
+      else pushOp({ op: 'reorderSlide', slideId: ref, toPosition });
     },
     layoutGrid,
-    layoutSplit
+    layoutSplit,
   });
-  const sandbox = Object.assign(/* @__PURE__ */ Object.create(null), {
+
+  const sandbox = Object.assign(Object.create(null), {
     deck: deckApi,
     Math,
     JSON,
@@ -64598,27 +65018,110 @@ function compileDeckSdkScript(script, options = {}) {
     String,
     Boolean,
     Array,
-    Object
+    Object,
   });
-  const context = import_node_vm.default.createContext(sandbox, {
-    codeGeneration: { strings: false, wasm: false }
+  const context = vm.createContext(sandbox, {
+    codeGeneration: { strings: false, wasm: false },
   });
-  const wrapped = `(function(deck){
-${script}
-})(deck)`;
-  const compiled = new import_node_vm.default.Script(wrapped, { filename: "deck-exec-plan.js" });
+
+  const wrapped = '(function(deck){\\n' + script + '\\n})(deck)';
+  const compiled = new vm.Script(wrapped, { filename: 'deck-exec-plan.js' });
   const rawResult = compiled.runInContext(context, { timeout: timeoutMs });
-  const validatedOps = BatchPlanSchema.parse(rawOps);
-  let serializedResult = null;
-  if (rawResult !== void 0) {
-    const jsonText = JSON.stringify(rawResult);
-    if (jsonText !== void 0) {
-      if (Buffer.byteLength(jsonText, "utf8") > maxResultBytes) {
-        throw new Error(`RESULT_TOO_LARGE: Script return value exceeds ${maxResultBytes} bytes`);
+
+  // Serialize ops and return value INSIDE the timed, terminable worker so
+  // pathological getters/proxies cannot escape timeout or block the host loop.
+  const opsJson = JSON.stringify(rawOps);
+  if (Buffer.byteLength(opsJson, 'utf8') > maxPlanBytes) {
+    throw new Error('PLAN_TOO_LARGE: Serialized batch plan exceeds ' + maxPlanBytes + ' bytes');
+  }
+
+  let resultJson = null;
+  if (rawResult !== undefined) {
+    const serialized = JSON.stringify(rawResult);
+    if (serialized !== undefined) {
+      if (Buffer.byteLength(serialized, 'utf8') > maxResultBytes) {
+        throw new Error('RESULT_TOO_LARGE: Script return value exceeds ' + maxResultBytes + ' bytes');
       }
-      serializedResult = JSON.parse(jsonText);
+      resultJson = serialized;
     }
   }
+
+  parentPort.postMessage({ ok: true, opsJson, resultJson });
+} catch (err) {
+  parentPort.postMessage({
+    ok: false,
+    message: err && err.message ? err.message : String(err),
+  });
+}
+`;
+async function compileDeckSdkScript(script, options = {}) {
+  if (typeof script !== "string" || script.trim().length === 0) {
+    throw new Error("INVALID_SCRIPT: script must be a non-empty string");
+  }
+  const timeoutMs = Math.min(Math.max(100, options.timeoutMs ?? DEFAULT_SCRIPT_TIMEOUT_MS), MAX_SCRIPT_TIMEOUT_MS);
+  const maxCommands = Math.min(Math.max(1, options.maxCommands ?? MAX_BATCH_COMMANDS), MAX_BATCH_COMMANDS);
+  const maxResultBytes = Math.min(
+    Math.max(1024, options.maxResultBytes ?? MAX_SCRIPT_RESULT_BYTES),
+    MAX_SCRIPT_RESULT_BYTES
+  );
+  const slideWidth = options.slideWidth ?? 960;
+  const slideHeight = options.slideHeight ?? 540;
+  const workerOutcome = await new Promise((resolvePromise, reject) => {
+    const worker = new import_node_worker_threads.Worker(SDK_WORKER_BOOTSTRAP, {
+      eval: true,
+      workerData: {
+        script,
+        timeoutMs,
+        maxCommands,
+        maxResultBytes,
+        maxPlanBytes: MAX_SERIALIZED_PLAN_BYTES,
+        slideWidth,
+        slideHeight
+      },
+      resourceLimits: {
+        maxOldGenerationSizeMb: 64,
+        maxYoungGenerationSizeMb: 16,
+        stackSizeMb: 4
+      }
+    });
+    let settled = false;
+    const finish = (err, payload) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      void worker.terminate();
+      if (err) reject(err);
+      else resolvePromise(payload);
+    };
+    const timer = setTimeout(() => {
+      finish(
+        new Error(
+          `SCRIPT_TIMEOUT: Script compilation/serialization exceeded wall-clock limit of ${timeoutMs}ms (worker terminated)`
+        )
+      );
+    }, timeoutMs + 250);
+    worker.once("message", (msg) => {
+      if (!msg.ok) {
+        finish(new Error(msg.message ?? "SCRIPT_ERROR: Worker compilation failed"));
+        return;
+      }
+      finish(null, { opsJson: msg.opsJson ?? "[]", resultJson: msg.resultJson ?? null });
+    });
+    worker.once("error", (err) => {
+      finish(new Error(`SCRIPT_WORKER_ERROR: ${err.message}`));
+    });
+    worker.once("exit", (code) => {
+      if (!settled) {
+        finish(new Error(`SCRIPT_WORKER_EXIT: Compilation worker exited unexpectedly with code ${code}`));
+      }
+    });
+  });
+  if (workerOutcome.resultJson !== null && Buffer.byteLength(workerOutcome.resultJson, "utf8") > maxResultBytes) {
+    throw new Error(`RESULT_TOO_LARGE: Script return value exceeds ${maxResultBytes} bytes`);
+  }
+  const parsedOpsRaw = JSON.parse(workerOutcome.opsJson);
+  const validatedOps = BatchPlanSchema.parse(parsedOpsRaw);
+  const serializedResult = workerOutcome.resultJson !== null ? JSON.parse(workerOutcome.resultJson) : null;
   return {
     ops: validatedOps,
     result: serializedResult,
@@ -64626,12 +65129,13 @@ ${script}
   };
 }
 var SDK_SLICES = {
-  slide: `// Slide navigation & creation (1-based slide numbers)
+  slide: `// Slide navigation, creation & duplication (1-based slide numbers; each addSlide/duplicateSlide retains its own unique slide ref)
 interface DeckSDK {
-  readonly slideWidth: number;  // default 960pt (13.33")
-  readonly slideHeight: number; // default 540pt (7.5")
+  readonly slideWidth: number;  // resolved from target presentation canvas
+  readonly slideHeight: number; // resolved from target presentation canvas
   slide(n: number | string): SlideBuilder; // 1-based number or slideId
   addSlide(opts?: { layoutId?: string; slideMasterId?: string; position?: number }): SlideBuilder;
+  duplicateSlide(n: number | string, insertAfter?: number | string): SlideBuilder;
   deleteSlide(n: number | string): void;
   reorderSlide(n: number | string, toPosition: number): void;
 }`,
@@ -64656,15 +65160,44 @@ interface SlideBuilder {
   tables: `// Native PowerPoint tables
 interface SlideTableBuilder {
   addTable(rows: number, cols: number, opts: Rect & { values?: string[][] }): SlideBuilder;
+}`,
+  charts: `// Native OOXML charts (server-side OOXML injection + atomic reimport)
+interface SlideChartBuilder {
+  addChart(opts: {
+    chartType?: 'column' | 'bar' | 'line' | 'pie' | 'doughnut' | 'area';
+    title: string;
+    categories: string[];
+    series: Array<{ name: string; values: number[] }>;
+    left?: number; top?: number; width?: number; height?: number;
+    options?: { stacked?: boolean; showDataLabels?: boolean; showLegend?: boolean; legendPosition?: 't' | 'b' | 'l' | 'r' };
+  }): SlideBuilder;
+}`,
+  media: `// Images & Fluent UI icons
+interface SlideMediaBuilder {
+  addImage(opts: { source: string; sourceType?: 'file' | 'url' | 'base64'; left?: number; top?: number; width?: number; height?: number; color?: string }): SlideBuilder;
+  addIcon(opts: { iconId?: string; query?: string; style?: 'regular' | 'filled'; color?: string; left?: number; top?: number; width?: number; height?: number }): SlideBuilder;
+}`,
+  notes: `// Speaker notes (markdown supported; server-side OOXML injection + atomic reimport)
+interface SlideNotesBuilder {
+  setNotes(markdownText: string): SlideBuilder;
 }`
 };
 function getSdkReference(query = "all") {
-  const dts = query === "all" ? [SDK_SLICES.slide, SDK_SLICES.layout, SDK_SLICES.shapes, SDK_SLICES.tables].join("\n\n") : SDK_SLICES[query];
+  const dts = query === "all" ? [
+    SDK_SLICES.slide,
+    SDK_SLICES.layout,
+    SDK_SLICES.shapes,
+    SDK_SLICES.tables,
+    SDK_SLICES.charts,
+    SDK_SLICES.media,
+    SDK_SLICES.notes
+  ].join("\n\n") : SDK_SLICES[query];
   return {
     query,
     dts,
     limits: {
       maxCommands: MAX_BATCH_COMMANDS,
+      defaultTimeoutMs: DEFAULT_SCRIPT_TIMEOUT_MS,
       maxTimeoutMs: MAX_SCRIPT_TIMEOUT_MS,
       maxResultBytes: MAX_SCRIPT_RESULT_BYTES
     }
@@ -64676,22 +65209,6 @@ function requireHex2(raw) {
   const hex3 = normalizeHex(raw);
   if (!hex3) throw new Error(`INVALID_HEX: "${raw}"`);
   return hex3;
-}
-function escapeXml2(s) {
-  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-}
-function buildSimpleChartXml(chart) {
-  const plotTag = chart.type === "line" ? "c:lineChart" : chart.type === "pie" ? "c:pieChart" : "c:barChart";
-  const barDir = chart.type === "bar" ? '<c:barDir val="bar"/>' : chart.type === "column" ? '<c:barDir val="col"/>' : "";
-  const catPts = chart.categories.map((c, idx) => `<c:pt idx="${idx}"><c:v>${escapeXml2(c)}</c:v></c:pt>`).join("");
-  const serXml = chart.series.map((s, sIdx) => {
-    const valPts = s.values.map((v, idx) => `<c:pt idx="${idx}"><c:v>${v}</c:v></c:pt>`).join("");
-    return `<c:ser><c:idx val="${sIdx}"/><c:order val="${sIdx}"/><c:tx><c:v>${escapeXml2(s.name)}</c:v></c:tx><c:cat><c:strRef><c:strCache><c:ptCount val="${chart.categories.length}"/>${catPts}</c:strCache></c:strRef></c:cat><c:val><c:numRef><c:numCache><c:ptCount val="${s.values.length}"/>${valPts}</c:numCache></c:numRef></c:val></c:ser>`;
-  }).join("");
-  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
-  <c:chart><c:plotArea><${plotTag}>${barDir}${serXml}</${plotTag}></c:plotArea></c:chart>
-</c:chartSpace>`;
 }
 var ComposeTemplateSchema = external_exports.enum([
   "title",
@@ -64744,14 +65261,21 @@ var ComposeContentSchema = external_exports.object({
   headers: external_exports.array(external_exports.string().min(1)).optional(),
   rows: external_exports.array(external_exports.array(external_exports.string())).optional(),
   chart: external_exports.object({
-    type: external_exports.enum(["bar", "column", "line", "pie"]).default("column"),
+    type: ChartTypeSchema.default("column"),
+    title: external_exports.string().min(1).optional(),
     categories: external_exports.array(external_exports.string().min(1)).min(1),
     series: external_exports.array(
       external_exports.object({
         name: external_exports.string().min(1),
         values: external_exports.array(external_exports.number().finite()).min(1)
       })
-    ).min(1)
+    ).min(1),
+    options: external_exports.object({
+      stacked: external_exports.boolean().optional(),
+      showDataLabels: external_exports.boolean().optional(),
+      showLegend: external_exports.boolean().optional(),
+      legendPosition: external_exports.enum(["t", "b", "l", "r"]).optional()
+    }).strict().optional()
   }).optional(),
   notes: external_exports.string().optional()
 });
@@ -64764,8 +65288,86 @@ var ComposeSlideInputSchema = external_exports.object({
   slideWidth: external_exports.number().positive().default(960),
   slideHeight: external_exports.number().positive().default(540),
   minMarginPt: external_exports.number().min(36).max(120).default(48),
-  minFontSizePt: external_exports.number().min(12).max(28).default(14)
+  minFontSizePt: external_exports.number().min(12).max(28).default(14),
+  /** Optional unique plan-local slide reference token (e.g. "$created:0") for new slides. */
+  slideRefId: external_exports.string().min(1).max(64).optional()
 });
+function estimateWrappedTextHeight(text, widthPt, fontSizePt) {
+  const availW = Math.max(8, widthPt - 14.4);
+  const lineHeight = fontSizePt * 1.25;
+  const avgCharW = fontSizePt * 0.52;
+  const charsPerLine = Math.max(1, Math.floor(availW / avgCharW));
+  let totalLines = 0;
+  for (const para of text.split("\n")) {
+    totalLines += Math.max(1, Math.ceil(para.length / charsPerLine));
+  }
+  return Math.round((totalLines * lineHeight + 7.2) * 10) / 10;
+}
+function rectIntersectionArea(a, b) {
+  const x = Math.max(0, Math.min(a.left + a.width, b.left + b.width) - Math.max(a.left, b.left));
+  const y = Math.max(0, Math.min(a.top + a.height, b.top + b.height) - Math.max(a.top, b.top));
+  return x * y;
+}
+function roundRect(r) {
+  return {
+    left: Math.round(r.left * 100) / 100,
+    top: Math.round(r.top * 100) / 100,
+    width: Math.round(r.width * 100) / 100,
+    height: Math.round(r.height * 100) / 100
+  };
+}
+function validateComposedLayout(boxes, slideWidth, slideHeight, margin) {
+  const containersByName = /* @__PURE__ */ new Map();
+  for (const b of boxes) {
+    if (b.isContainer) containersByName.set(b.name, b);
+  }
+  const EPS = 0.5;
+  for (const b of boxes) {
+    const r = b.rect;
+    if (r.width <= 0 || r.height <= 0) {
+      throw new Error(
+        `COMPOSE_LAYOUT_OVERFLOW: "${b.name}" has non-positive dimensions (${r.width}x${r.height}pt) on ${slideWidth}x${slideHeight}pt canvas`
+      );
+    }
+    if (r.left < margin - EPS || r.top < margin - EPS || r.left + r.width > slideWidth - margin + EPS || r.top + r.height > slideHeight - margin + EPS) {
+      throw new Error(
+        `COMPOSE_LAYOUT_OVERFLOW: "${b.name}" (${r.left},${r.top},${r.width}x${r.height}pt) exceeds safe content region [${margin}..${slideWidth - margin}]x[${margin}..${slideHeight - margin}]pt`
+      );
+    }
+    if (b.containerName) {
+      const parent = containersByName.get(b.containerName);
+      if (parent) {
+        const p = parent.rect;
+        if (r.left < p.left - EPS || r.top < p.top - EPS || r.left + r.width > p.left + p.width + EPS || r.top + r.height > p.top + p.height + EPS) {
+          throw new Error(
+            `COMPOSE_LAYOUT_OVERFLOW: "${b.name}" (${r.left},${r.top},${r.width}x${r.height}pt) overflows container "${parent.name}" (${p.left},${p.top},${p.width}x${p.height}pt)`
+          );
+        }
+      }
+    }
+    if (b.text && b.fontSize) {
+      const neededH = estimateWrappedTextHeight(b.text, r.width, b.fontSize);
+      if (neededH > r.height * 1.02) {
+        throw new Error(
+          `COMPOSE_LAYOUT_OVERFLOW: Text in "${b.name}" requires ~${neededH}pt height at ${b.fontSize}pt, exceeding box height ${r.height}pt`
+        );
+      }
+    }
+  }
+  for (let i = 0; i < boxes.length; i++) {
+    for (let j = i + 1; j < boxes.length; j++) {
+      const a = boxes[i];
+      const b = boxes[j];
+      if (a.containerName === b.name || b.containerName === a.name) continue;
+      const ov = rectIntersectionArea(a.rect, b.rect);
+      if (ov > 1) {
+        throw new Error(
+          `COMPOSE_LAYOUT_OVERFLOW: "${a.name}" overlaps "${b.name}" by ${Math.round(ov)}pt\xB2 (non-overlapping layout violated)`
+        );
+      }
+    }
+  }
+}
 function ensureAccessibleColor(preferredHex, bgHex, minRatio, constraintsApplied, label) {
   if (wcagContrastRatio(preferredHex, bgHex) >= minRatio) {
     return preferredHex;
@@ -64811,32 +65413,28 @@ function composeSlide(input2) {
   const floor = parsed.minFontSizePt;
   const contentW = W - M * 2;
   const contentH = H - M * 2;
+  if (contentW < 220 || contentH < 160) {
+    throw new Error(
+      `COMPOSE_LAYOUT_OVERFLOW: Canvas ${W}x${H}pt with ${M}pt margins leaves only ${contentW}x${contentH}pt usable area (minimum 220x160pt required)`
+    );
+  }
   const ops = [];
   const synthShapes = [];
+  const trackedBoxes = [];
   let synthChart;
   let nextShapeId = 2;
-  const slideRef = parsed.slide !== void 0 ? { slide: parsed.slide } : { slideId: "$lastCreated" };
+  const createdRefId = parsed.slideRefId ?? "$created:0";
+  const slideRef = parsed.slide !== void 0 ? { slide: parsed.slide } : { slideId: createdRefId };
   if (parsed.slide === void 0) {
     ops.push({
       op: "addSlide",
+      refId: createdRefId,
       ...parsed.layoutId ? { layoutId: parsed.layoutId } : {}
     });
   }
   ops.push({ op: "setBackground", ...slideRef, color: palette.background });
-  const clampRect = (r) => {
-    const left = Math.max(M, Math.min(r.left, W - M - 16));
-    const top = Math.max(M, Math.min(r.top, H - M - 16));
-    const width = Math.max(16, Math.min(r.width, W - M - left));
-    const height = Math.max(16, Math.min(r.height, H - M - top));
-    return {
-      left: Math.round(left * 100) / 100,
-      top: Math.round(top * 100) / 100,
-      width: Math.round(width * 100) / 100,
-      height: Math.round(height * 100) / 100
-    };
-  };
   const pushText = (spec) => {
-    const rect = clampRect(spec);
+    const rect = roundRect(spec);
     const size = clampFontSize(spec.fontSize, floor, constraintsApplied, spec.name);
     const bgHex = spec.bgHex ?? palette.background;
     const minRatio = size >= 18 || size >= 14 && spec.bold ? 3 : 4.5;
@@ -64866,9 +65464,16 @@ function composeSlide(input2) {
       ...fontName ? { fontFamily: fontName } : {},
       bold: spec.bold
     });
+    trackedBoxes.push({
+      name: spec.name,
+      rect,
+      ...spec.containerName ? { containerName: spec.containerName } : {},
+      text: spec.text,
+      fontSize: size
+    });
   };
   const pushCardBox = (spec) => {
-    const rect = clampRect(spec);
+    const rect = roundRect(spec);
     const fillHex = spec.fill ?? palette.surface;
     ops.push({
       op: "addShape",
@@ -64887,6 +65492,11 @@ function composeSlide(input2) {
       ...rect,
       fillHex
     });
+    trackedBoxes.push({
+      name: spec.name,
+      rect,
+      isContainer: true
+    });
     return { rect, fillHex };
   };
   const addHeader = () => {
@@ -64898,40 +65508,46 @@ function composeSlide(input2) {
         left: M,
         top: cursorY,
         width: contentW,
-        height: 28,
+        height: 26,
         fontSize: Math.max(floor, 14),
         bold: true,
         color: palette.accent,
         fontName: palette.fontHeading
       });
-      cursorY += 32;
+      cursorY += 30;
     }
+    const titleSize = 28;
+    const titleNeeded = estimateWrappedTextHeight(parsed.content.title, contentW, titleSize);
+    const titleH = Math.max(44, Math.min(88, Math.ceil(titleNeeded)));
     pushText({
       name: "Slide Title",
       text: parsed.content.title,
       left: M,
       top: cursorY,
       width: contentW,
-      height: 44,
-      fontSize: 28,
+      height: titleH,
+      fontSize: titleSize,
       bold: true,
       color: palette.text,
       fontName: palette.fontHeading
     });
-    cursorY += 50;
+    cursorY += titleH + 6;
     if (parsed.content.subtitle) {
+      const subSize = 16;
+      const subNeeded = estimateWrappedTextHeight(parsed.content.subtitle, contentW, subSize);
+      const subH = Math.max(28, Math.min(56, Math.ceil(subNeeded)));
       pushText({
         name: "Slide Subtitle",
         text: parsed.content.subtitle,
         left: M,
         top: cursorY,
         width: contentW,
-        height: 28,
-        fontSize: 16,
+        height: subH,
+        fontSize: subSize,
         color: palette.muted,
         fontName: palette.fontBody
       });
-      cursorY += 36;
+      cursorY += subH + 10;
     } else {
       cursorY += 12;
     }
@@ -64939,7 +65555,13 @@ function composeSlide(input2) {
   };
   const tpl = parsed.template;
   if (tpl === "title") {
-    const accentRect = clampRect({ left: M, top: Math.round(H * 0.3), width: 72, height: 10 });
+    const titleSize = 40;
+    const titleNeeded = estimateWrappedTextHeight(parsed.content.title, contentW, titleSize);
+    const titleH = Math.max(58, Math.ceil(titleNeeded) + 4);
+    const subtitleH = parsed.content.subtitle ? Math.max(36, Math.ceil(estimateWrappedTextHeight(parsed.content.subtitle, Math.round(contentW * 0.85), 20)) + 4) : 0;
+    const totalBlockH = 10 + 20 + titleH + (subtitleH > 0 ? 14 + subtitleH : 0);
+    const blockTop = Math.max(M, Math.round((H - totalBlockH) * 0.44));
+    const accentRect = roundRect({ left: M, top: blockTop, width: 72, height: 10 });
     ops.push({
       op: "addShape",
       ...slideRef,
@@ -64950,14 +65572,16 @@ function composeSlide(input2) {
       lineVisible: false
     });
     synthShapes.push({ id: String(nextShapeId++), name: "Accent Bar", ...accentRect, fillHex: palette.accent });
+    trackedBoxes.push({ name: "Accent Bar", rect: accentRect });
+    const titleTop = accentRect.top + 24;
     pushText({
       name: "Deck Title",
       text: parsed.content.title,
       left: M,
-      top: accentRect.top + 26,
+      top: titleTop,
       width: contentW,
-      height: 92,
-      fontSize: 40,
+      height: titleH,
+      fontSize: titleSize,
       bold: true,
       color: palette.text,
       fontName: palette.fontHeading
@@ -64967,9 +65591,9 @@ function composeSlide(input2) {
         name: "Deck Subtitle",
         text: parsed.content.subtitle,
         left: M,
-        top: accentRect.top + 132,
-        width: Math.round(contentW * 0.8),
-        height: 54,
+        top: titleTop + titleH + 14,
+        width: Math.round(contentW * 0.85),
+        height: subtitleH,
         fontSize: 20,
         color: palette.muted,
         fontName: palette.fontBody
@@ -64981,9 +65605,18 @@ function composeSlide(input2) {
     if (bullets.length === 0) {
       throw new Error("COMPOSE_INVALID_CONTENT: `bullets` template requires at least one bullet in content.bullets");
     }
-    const bodyH = Math.max(80, H - M - bodyTop);
+    const bodyH = H - M - bodyTop;
+    if (bodyH < 60) {
+      throw new Error(`COMPOSE_LAYOUT_OVERFLOW: Insufficient vertical space (${bodyH}pt) for bullet list`);
+    }
     const text = bullets.map((b) => `\u2022 ${b}`).join("\n");
-    const fontSize = bullets.length > 6 ? 15 : 18;
+    let fontSize = bullets.length > 6 ? 15 : 18;
+    while (fontSize > floor && estimateWrappedTextHeight(text, contentW, fontSize) > bodyH) {
+      fontSize -= 1;
+    }
+    if (fontSize < (bullets.length > 6 ? 15 : 18)) {
+      constraintsApplied.push(`reflow_font_size:Bullet List (${fontSize}pt)`);
+    }
     pushText({
       name: "Bullet List",
       text,
@@ -65001,48 +65634,106 @@ function composeSlide(input2) {
     if (cards.length === 0) {
       throw new Error("COMPOSE_INVALID_CONTENT: `card-grid` template requires at least one item in content.cards");
     }
-    const cols = cards.length <= 3 ? cards.length : cards.length === 4 ? 2 : 3;
-    const rows = Math.ceil(cards.length / cols);
-    const cells = layoutGrid({
-      left: M,
-      top: bodyTop,
-      width: contentW,
-      height: Math.max(120, H - M - bodyTop),
-      cols,
-      rows,
-      gapX: 20,
-      gapY: 20
-    });
+    const availH = H - M - bodyTop;
+    if (availH < 100) {
+      throw new Error(`COMPOSE_LAYOUT_OVERFLOW: Insufficient vertical space (${availH}pt) for card-grid`);
+    }
+    const preferredCols = cards.length <= 3 ? cards.length : cards.length === 4 ? 2 : 3;
+    const candidateCols = [preferredCols, ...[4, 3, 2, 1].filter((c) => c !== preferredCols && c <= cards.length)];
+    const candidateConfigs = [];
+    for (const cols of candidateCols) {
+      candidateConfigs.push({ cols, gapX: 20, gapY: 20, pad: 16, titleSize: 18, bodySize: Math.max(floor, 14) });
+      candidateConfigs.push({ cols, gapX: 12, gapY: 12, pad: 12, titleSize: Math.max(floor, 16), bodySize: floor });
+    }
+    let chosen = null;
+    for (let cIdx = 0; cIdx < candidateConfigs.length; cIdx++) {
+      const cfg = candidateConfigs[cIdx];
+      const rows = Math.ceil(cards.length / cfg.cols);
+      const cellW = (contentW - cfg.gapX * (cfg.cols - 1)) / cfg.cols;
+      if (cellW < 140) continue;
+      const innerW = cellW - cfg.pad * 2;
+      const maxTitleH = Math.max(
+        28,
+        ...cards.map((c) => Math.ceil(estimateWrappedTextHeight(c.title, innerW, cfg.titleSize)))
+      );
+      const maxBodyH = Math.max(
+        36,
+        ...cards.map((c) => Math.ceil(estimateWrappedTextHeight(c.body, innerW, cfg.bodySize)))
+      );
+      const innerGap = 8;
+      const minCardH = cfg.pad * 2 + maxTitleH + innerGap + maxBodyH;
+      const maxRowH = (availH - cfg.gapY * (rows - 1)) / rows;
+      if (maxRowH < minCardH) continue;
+      let gridH = availH;
+      let gridTop = bodyTop;
+      if (rows === 1) {
+        const balancedH = Math.min(availH, Math.max(minCardH + 28, Math.min(230, Math.round(availH * 0.68))));
+        gridH = balancedH;
+        gridTop = bodyTop + Math.round((availH - gridH) * 0.3);
+      }
+      const cells = layoutGrid({
+        left: M,
+        top: gridTop,
+        width: contentW,
+        height: gridH,
+        cols: cfg.cols,
+        rows,
+        gapX: cfg.gapX,
+        gapY: cfg.gapY
+      });
+      chosen = {
+        cells,
+        pad: cfg.pad,
+        titleSize: cfg.titleSize,
+        bodySize: cfg.bodySize,
+        titleH: maxTitleH,
+        innerGap,
+        reflowed: cIdx > 0
+      };
+      break;
+    }
+    if (!chosen) {
+      throw new Error(
+        `COMPOSE_LAYOUT_OVERFLOW: Cannot fit ${cards.length} cards without overlap/overflow in ${contentW}x${availH}pt body region on ${W}x${H}pt canvas`
+      );
+    }
+    if (chosen.reflowed) {
+      constraintsApplied.push(`reflow_grid:card-grid (${cards.length} cards)`);
+    }
     for (let i = 0; i < cards.length; i++) {
       const card = cards[i];
-      const cell = cells[i];
-      const { rect, fillHex } = pushCardBox({ name: `Card ${i + 1}`, ...cell });
-      const pad = 16;
-      const titleH = 32;
+      const cell = chosen.cells[i];
+      const cardName = `Card ${i + 1}`;
+      const { rect, fillHex } = pushCardBox({ name: cardName, ...cell });
+      const innerW = rect.width - chosen.pad * 2;
+      const bodyBoxTop = rect.top + chosen.pad + chosen.titleH + chosen.innerGap;
+      const bodyBoxH = rect.top + rect.height - chosen.pad - bodyBoxTop;
       pushText({
-        name: `Card ${i + 1} Title`,
+        name: `${cardName} Title`,
         text: card.title,
-        left: rect.left + pad,
-        top: rect.top + pad,
-        width: rect.width - pad * 2,
-        height: titleH,
-        fontSize: 18,
+        left: rect.left + chosen.pad,
+        top: rect.top + chosen.pad,
+        width: innerW,
+        height: chosen.titleH,
+        fontSize: chosen.titleSize,
         bold: true,
         color: palette.text,
         fontName: palette.fontHeading,
-        bgHex: fillHex
+        bgHex: fillHex,
+        containerName: cardName
       });
       pushText({
-        name: `Card ${i + 1} Body`,
+        name: `${cardName} Body`,
         text: card.body,
-        left: rect.left + pad,
-        top: rect.top + pad + titleH + 8,
-        width: rect.width - pad * 2,
-        height: Math.max(32, rect.height - pad * 2 - titleH - 8),
-        fontSize: 14,
+        left: rect.left + chosen.pad,
+        top: bodyBoxTop,
+        width: innerW,
+        height: bodyBoxH,
+        fontSize: chosen.bodySize,
         color: palette.muted,
         fontName: palette.fontBody,
-        bgHex: fillHex
+        bgHex: fillHex,
+        containerName: cardName
       });
     }
   } else if (tpl === "stat-panel") {
@@ -65051,61 +65742,140 @@ function composeSlide(input2) {
     if (stats.length === 0) {
       throw new Error("COMPOSE_INVALID_CONTENT: `stat-panel` template requires at least one item in content.stats");
     }
-    const cols = Math.min(4, stats.length);
-    const rows = Math.ceil(stats.length / cols);
-    const cells = layoutGrid({
-      left: M,
-      top: bodyTop,
-      width: contentW,
-      height: Math.max(140, H - M - bodyTop),
-      cols,
-      rows,
-      gapX: 20,
-      gapY: 20
-    });
+    const availH = H - M - bodyTop;
+    if (availH < 120) {
+      throw new Error(`COMPOSE_LAYOUT_OVERFLOW: Insufficient vertical space (${availH}pt) for stat-panel`);
+    }
+    const preferredCols = Math.min(4, stats.length);
+    const candidateCols = [preferredCols, ...[4, 3, 2, 1].filter((c) => c !== preferredCols && c <= stats.length)];
+    const candidateConfigs = [];
+    for (const cols of candidateCols) {
+      candidateConfigs.push({
+        cols,
+        gapX: 20,
+        gapY: 20,
+        pad: 18,
+        valSize: 36,
+        labelSize: 16,
+        detailSize: Math.max(floor, 14)
+      });
+      candidateConfigs.push({
+        cols,
+        gapX: 12,
+        gapY: 12,
+        pad: 12,
+        valSize: 28,
+        labelSize: Math.max(floor, 15),
+        detailSize: floor
+      });
+    }
+    let chosen = null;
+    for (let cIdx = 0; cIdx < candidateConfigs.length; cIdx++) {
+      const cfg = candidateConfigs[cIdx];
+      const rows = Math.ceil(stats.length / cfg.cols);
+      const cellW = (contentW - cfg.gapX * (cfg.cols - 1)) / cfg.cols;
+      if (cellW < 140) continue;
+      const innerW = cellW - cfg.pad * 2;
+      const valH = Math.max(44, ...stats.map((s) => Math.ceil(estimateWrappedTextHeight(s.value, innerW, cfg.valSize))));
+      const labelH = Math.max(
+        28,
+        ...stats.map((s) => Math.ceil(estimateWrappedTextHeight(s.label, innerW, cfg.labelSize)))
+      );
+      const detailH = Math.max(
+        0,
+        ...stats.map((s) => s.detail ? Math.ceil(estimateWrappedTextHeight(s.detail, innerW, cfg.detailSize)) : 0)
+      );
+      const minCardH = cfg.pad * 2 + valH + 6 + labelH + (detailH > 0 ? 6 + detailH : 0);
+      const maxRowH = (availH - cfg.gapY * (rows - 1)) / rows;
+      if (maxRowH < minCardH) continue;
+      let gridH = availH;
+      let gridTop = bodyTop;
+      if (rows === 1) {
+        const balancedH = Math.min(availH, Math.max(minCardH + 28, Math.min(220, Math.round(availH * 0.65))));
+        gridH = balancedH;
+        gridTop = bodyTop + Math.round((availH - gridH) * 0.3);
+      }
+      const cells = layoutGrid({
+        left: M,
+        top: gridTop,
+        width: contentW,
+        height: gridH,
+        cols: cfg.cols,
+        rows,
+        gapX: cfg.gapX,
+        gapY: cfg.gapY
+      });
+      chosen = {
+        cells,
+        pad: cfg.pad,
+        valSize: cfg.valSize,
+        valH,
+        labelSize: cfg.labelSize,
+        labelH,
+        detailSize: cfg.detailSize,
+        reflowed: cIdx > 0
+      };
+      break;
+    }
+    if (!chosen) {
+      throw new Error(
+        `COMPOSE_LAYOUT_OVERFLOW: Cannot fit ${stats.length} stat panels without overlap/overflow in ${contentW}x${availH}pt body region`
+      );
+    }
+    if (chosen.reflowed) {
+      constraintsApplied.push(`reflow_grid:stat-panel (${stats.length} stats)`);
+    }
     for (let i = 0; i < stats.length; i++) {
       const st = stats[i];
-      const cell = cells[i];
-      const { rect, fillHex } = pushCardBox({ name: `Stat ${i + 1}`, ...cell });
-      const pad = 18;
+      const cell = chosen.cells[i];
+      const cardName = `Stat ${i + 1}`;
+      const { rect, fillHex } = pushCardBox({ name: cardName, ...cell });
+      const innerW = rect.width - chosen.pad * 2;
+      const valTop = rect.top + chosen.pad;
+      const labelTop = valTop + chosen.valH + 6;
       pushText({
-        name: `Stat ${i + 1} Value`,
+        name: `${cardName} Value`,
         text: st.value,
-        left: rect.left + pad,
-        top: rect.top + pad,
-        width: rect.width - pad * 2,
-        height: 54,
-        fontSize: 36,
+        left: rect.left + chosen.pad,
+        top: valTop,
+        width: innerW,
+        height: chosen.valH,
+        fontSize: chosen.valSize,
         bold: true,
         color: palette.accent,
         fontName: palette.fontHeading,
-        bgHex: fillHex
+        bgHex: fillHex,
+        containerName: cardName
       });
       pushText({
-        name: `Stat ${i + 1} Label`,
+        name: `${cardName} Label`,
         text: st.label,
-        left: rect.left + pad,
-        top: rect.top + pad + 62,
-        width: rect.width - pad * 2,
-        height: 30,
-        fontSize: 16,
+        left: rect.left + chosen.pad,
+        top: labelTop,
+        width: innerW,
+        height: chosen.labelH,
+        fontSize: chosen.labelSize,
         bold: true,
         color: palette.text,
         fontName: palette.fontHeading,
-        bgHex: fillHex
+        bgHex: fillHex,
+        containerName: cardName
       });
       if (st.detail) {
+        const detailTop = labelTop + chosen.labelH + 6;
+        const detailBoxH = rect.top + rect.height - chosen.pad - detailTop;
         pushText({
-          name: `Stat ${i + 1} Detail`,
+          name: `${cardName} Detail`,
           text: st.detail,
-          left: rect.left + pad,
-          top: rect.top + pad + 98,
-          width: rect.width - pad * 2,
-          height: Math.max(30, rect.height - pad * 2 - 98),
-          fontSize: 14,
+          left: rect.left + chosen.pad,
+          top: detailTop,
+          width: innerW,
+          height: detailBoxH,
+          fontSize: chosen.detailSize,
           color: palette.muted,
           fontName: palette.fontBody,
-          bgHex: fillHex
+          bgHex: fillHex,
+          containerName: cardName
         });
       }
     }
@@ -65114,11 +65884,15 @@ function composeSlide(input2) {
     if (!parsed.content.leftColumn || !parsed.content.rightColumn) {
       throw new Error("COMPOSE_INVALID_CONTENT: `two-column` template requires both leftColumn and rightColumn");
     }
+    const availH = H - M - bodyTop;
+    if (availH < 110) {
+      throw new Error(`COMPOSE_LAYOUT_OVERFLOW: Insufficient vertical space (${availH}pt) for two-column layout`);
+    }
     const cols = layoutSplit({
       left: M,
       top: bodyTop,
       width: contentW,
-      height: Math.max(140, H - M - bodyTop),
+      height: availH,
       ratios: [1, 1],
       direction: "horizontal",
       gap: 24
@@ -65128,32 +65902,44 @@ function composeSlide(input2) {
       { label: "Right", col: parsed.content.rightColumn, rect: cols[1] }
     ];
     for (const pair of pairs) {
-      const { rect, fillHex } = pushCardBox({ name: `${pair.label} Column`, ...pair.rect });
+      const colName = `${pair.label} Column`;
+      const { rect, fillHex } = pushCardBox({ name: colName, ...pair.rect });
       const pad = 18;
+      const innerW = rect.width - pad * 2;
+      const headingH = Math.max(32, Math.ceil(estimateWrappedTextHeight(pair.col.heading, innerW, 18)));
+      const bulletsTop = rect.top + pad + headingH + 8;
+      const bulletsH = rect.top + rect.height - pad - bulletsTop;
+      const bulletText = pair.col.bullets.map((b) => `\u2022 ${b}`).join("\n");
+      let bulletSize = 15;
+      while (bulletSize > floor && estimateWrappedTextHeight(bulletText, innerW, bulletSize) > bulletsH) {
+        bulletSize -= 1;
+      }
       pushText({
         name: `${pair.label} Heading`,
         text: pair.col.heading,
         left: rect.left + pad,
         top: rect.top + pad,
-        width: rect.width - pad * 2,
-        height: 34,
+        width: innerW,
+        height: headingH,
         fontSize: 18,
         bold: true,
         color: palette.text,
         fontName: palette.fontHeading,
-        bgHex: fillHex
+        bgHex: fillHex,
+        containerName: colName
       });
       pushText({
         name: `${pair.label} Bullets`,
-        text: pair.col.bullets.map((b) => `\u2022 ${b}`).join("\n"),
+        text: bulletText,
         left: rect.left + pad,
-        top: rect.top + pad + 42,
-        width: rect.width - pad * 2,
-        height: Math.max(40, rect.height - pad * 2 - 42),
-        fontSize: 15,
+        top: bulletsTop,
+        width: innerW,
+        height: bulletsH,
+        fontSize: bulletSize,
         color: palette.text,
         fontName: palette.fontBody,
-        bgHex: fillHex
+        bgHex: fillHex,
+        containerName: colName
       });
     }
   } else if (tpl === "quote") {
@@ -65162,25 +65948,38 @@ function composeSlide(input2) {
     if (!quoteText) {
       throw new Error("COMPOSE_INVALID_CONTENT: `quote` template requires content.quote");
     }
+    const availH = H - M - bodyTop;
+    const panelH = Math.min(availH, Math.max(180, Math.min(280, Math.round(availH * 0.78))));
+    const panelTop = bodyTop + Math.round((availH - panelH) * 0.35);
+    const panelName = "Quote Panel";
     const { rect, fillHex } = pushCardBox({
-      name: "Quote Panel",
+      name: panelName,
       left: M,
-      top: bodyTop + 12,
+      top: panelTop,
       width: contentW,
-      height: Math.max(160, H - M - bodyTop - 24)
+      height: panelH
     });
+    const innerW = rect.width - 64;
+    const attrReserve = parsed.content.attribution ? 48 : 0;
+    const quoteBoxH = rect.height - 64 - attrReserve;
+    let quoteFontSize = 24;
+    const formattedQuote = `\u201C${quoteText}\u201D`;
+    while (quoteFontSize > floor && estimateWrappedTextHeight(formattedQuote, innerW, quoteFontSize) > quoteBoxH) {
+      quoteFontSize -= 2;
+    }
     pushText({
       name: "Quote Text",
-      text: `\u201C${quoteText}\u201D`,
+      text: formattedQuote,
       left: rect.left + 32,
-      top: rect.top + 32,
-      width: rect.width - 64,
-      height: Math.max(80, rect.height - 104),
-      fontSize: 24,
+      top: rect.top + 28,
+      width: innerW,
+      height: quoteBoxH,
+      fontSize: quoteFontSize,
       italic: true,
       color: palette.text,
       fontName: palette.fontHeading,
-      bgHex: fillHex
+      bgHex: fillHex,
+      containerName: panelName
     });
     if (parsed.content.attribution) {
       pushText({
@@ -65188,13 +65987,14 @@ function composeSlide(input2) {
         text: `\u2014 ${parsed.content.attribution}`,
         left: rect.left + 32,
         top: rect.top + rect.height - 54,
-        width: rect.width - 64,
+        width: innerW,
         height: 30,
         fontSize: 16,
         bold: true,
         color: palette.accent,
         fontName: palette.fontBody,
-        bgHex: fillHex
+        bgHex: fillHex,
+        containerName: panelName
       });
     }
   } else if (tpl === "table") {
@@ -65204,12 +66004,19 @@ function composeSlide(input2) {
     if (headers.length === 0 || rows.length === 0) {
       throw new Error("COMPOSE_INVALID_CONTENT: `table` template requires content.headers and content.rows");
     }
+    const availH = H - M - bodyTop;
     const allRows = [headers, ...rows];
-    const rect = clampRect({
+    const minTableH = Math.min(availH, allRows.length * 28);
+    if (availH < 80 || availH < allRows.length * 22) {
+      throw new Error(
+        `COMPOSE_LAYOUT_OVERFLOW: Table with ${allRows.length} rows cannot fit in ${availH}pt vertical space`
+      );
+    }
+    const rect = roundRect({
       left: M,
       top: bodyTop,
       width: contentW,
-      height: Math.max(120, H - M - bodyTop)
+      height: Math.max(minTableH, Math.min(availH, allRows.length * 42))
     });
     ops.push({
       op: "addTable",
@@ -65229,6 +66036,7 @@ function composeSlide(input2) {
       fontColorHex: ensureAccessibleColor(palette.text, palette.surface, 4.5, constraintsApplied, "Data Table"),
       ...palette.fontBody ? { fontFamily: palette.fontBody } : {}
     });
+    trackedBoxes.push({ name: "Data Table", rect });
   } else if (tpl === "chart") {
     const bodyTop = addHeader();
     const chart = parsed.content.chart;
@@ -65242,50 +66050,43 @@ function composeSlide(input2) {
         );
       }
     }
-    const rect = clampRect({
+    const availH = H - M - bodyTop;
+    if (availH < 140) {
+      throw new Error(`COMPOSE_LAYOUT_OVERFLOW: Insufficient vertical space (${availH}pt) for chart`);
+    }
+    const rect = roundRect({
       left: M,
       top: bodyTop,
       width: contentW,
-      height: Math.max(160, H - M - bodyTop)
+      height: availH
     });
-    const panelFill = palette.surface;
+    const chartTitle = chart.title ?? parsed.content.title;
     ops.push({
-      op: "addShape",
+      op: "insertChart",
       ...slideRef,
-      geometry: "RoundRectangle",
-      name: "Chart Container",
+      chartType: chart.type,
+      title: chartTitle,
+      categories: chart.categories,
+      series: chart.series,
       ...rect,
-      fill: panelFill,
-      lineVisible: true,
-      lineColor: palette.border,
-      lineWeight: 1
-    });
-    const summaryLines = chart.categories.map((cat, idx) => {
-      const vals = chart.series.map((s) => `${s.name}: ${s.values[idx]}`).join(" | ");
-      return `${cat} \u2014 ${vals}`;
-    });
-    ops.push({
-      op: "addTextBox",
-      ...slideRef,
-      name: "Chart Data Summary",
-      text: summaryLines.join("\n"),
-      left: rect.left + 20,
-      top: rect.top + 20,
-      width: Math.max(40, rect.width - 40),
-      height: Math.max(60, rect.height - 40),
-      font: {
-        size: clampFontSize(15, floor, constraintsApplied, "Chart Data Summary"),
-        color: ensureAccessibleColor(palette.text, panelFill, 4.5, constraintsApplied, "Chart Data Summary"),
-        ...palette.fontBody ? { name: palette.fontBody } : {}
-      }
+      ...chart.options ? { options: chart.options } : {}
     });
     synthChart = {
       id: String(nextShapeId++),
-      name: "Chart Data",
+      name: "Chart 1",
       ...rect,
-      chartXml: buildSimpleChartXml(chart)
+      chartXml: buildChartXml(chart.type, chartTitle, chart.categories, chart.series, chart.options)
     };
+    trackedBoxes.push({ name: "Chart 1", rect });
   }
+  if (parsed.content.notes !== void 0) {
+    ops.push({
+      op: "setNotes",
+      ...slideRef,
+      text: parsed.content.notes
+    });
+  }
+  validateComposedLayout(trackedBoxes, W, H, M);
   const validatedOps = BatchPlanSchema.parse(ops);
   const syntheticSlide = {
     backgroundHex: palette.background,
@@ -65293,10 +66094,9 @@ function composeSlide(input2) {
     ...synthChart ? { chart: synthChart } : {},
     ...parsed.content.notes ? { notes: parsed.content.notes } : {}
   };
-  if (contentW > 0 && contentH > 0) {
-    constraintsApplied.push(`safe_margin:${M}pt`);
-    constraintsApplied.push(`font_floor:${floor}pt`);
-  }
+  constraintsApplied.push(`safe_margin:${M}pt`);
+  constraintsApplied.push(`font_floor:${floor}pt`);
+  constraintsApplied.push(`layout_verified:${trackedBoxes.length}_boxes`);
   return {
     template: tpl,
     ops: validatedOps,
@@ -66562,14 +67362,77 @@ function parseSlideSelection(spec, totalSlides) {
   }
   return selected;
 }
+var LIVE_CANVAS_DIMENSIONS_CODE = `
+const pres = context.presentation;
+let slideWidth = null;
+let slideHeight = null;
+try {
+  pres.pageSetup?.load?.('slideWidth,slideHeight');
+  await context.sync();
+  if (typeof pres.pageSetup?.slideWidth === 'number' && pres.pageSetup.slideWidth > 0) {
+    slideWidth = pres.pageSetup.slideWidth;
+  }
+  if (typeof pres.pageSetup?.slideHeight === 'number' && pres.pageSetup.slideHeight > 0) {
+    slideHeight = pres.pageSetup.slideHeight;
+  }
+} catch (_e) {}
+return { slideWidth, slideHeight };
+`;
+var LIVE_EXPORT_OOXML_CODE = `
+if (typeof Office === 'undefined' || !Office?.context?.document || typeof Office.context.document.getFileAsync !== 'function') {
+  return { supported: false, reason: 'Office.context.document.getFileAsync is not available on this host' };
+}
+return new Promise(function(resolve, reject) {
+  Office.context.document.getFileAsync(Office.FileType.Compressed, { sliceSize: 4194304 }, function(result) {
+    if (result.status !== Office.AsyncResultStatus.Succeeded) {
+      reject(new Error(result.error?.message || 'getFileAsync failed'));
+      return;
+    }
+    var file = result.value;
+    var sliceCount = file.sliceCount;
+    var sliceData = [];
+    var totalSize = 0;
+    function getNextSlice(index) {
+      if (index >= sliceCount) {
+        file.closeAsync();
+        var combined = new Uint8Array(totalSize);
+        var offset = 0;
+        for (var i = 0; i < sliceData.length; i++) {
+          var arr = new Uint8Array(sliceData[i]);
+          combined.set(arr, offset);
+          offset += arr.length;
+        }
+        var binary = '';
+        var chunk = 8192;
+        for (var j = 0; j < combined.length; j += chunk) {
+          binary += String.fromCharCode.apply(null, combined.subarray(j, Math.min(j + chunk, combined.length)));
+        }
+        resolve({ supported: true, base64: btoa(binary) });
+        return;
+      }
+      file.getSliceAsync(index, function(sliceResult) {
+        if (sliceResult.status !== Office.AsyncResultStatus.Succeeded) {
+          file.closeAsync();
+          reject(new Error(sliceResult.error?.message || 'getSliceAsync failed'));
+          return;
+        }
+        sliceData.push(sliceResult.value.data);
+        totalSize += sliceResult.value.data.length;
+        getNextSlice(index + 1);
+      });
+    }
+    getNextSlice(0);
+  });
+});
+`;
 var LIVE_READ_DECK_CODE = `
 const pres = context.presentation;
 const slides = pres.slides;
 slides.load('items');
 await context.sync();
 
-let slideWidth = 960;
-let slideHeight = 540;
+let slideWidth = null;
+let slideHeight = null;
 try {
   pres.pageSetup?.load?.('slideWidth,slideHeight');
   await context.sync();
@@ -66612,14 +67475,14 @@ for (let i = 0; i < slides.items.length; i++) {
   if (s.background?.fill && typeof s.background.fill.load === 'function') {
     try { s.background.fill.load('foregroundColor,type'); } catch (_e) {}
   }
-  s.shapes.load('items/id,items/name,items/type,items/left,items/top,items/width,items/height');
+  s.shapes.load('items/id,items/name,items/type,items/left,items/top,items/width,items/height,items/rotation');
   await context.sync();
 
   const rawShapes = [];
   for (let j = 0; j < s.shapes.items.length; j++) {
     const sh = s.shapes.items[j];
     let fillColor = null;
-    let fillType = 'none';
+    let fillType = 'unknown';
     try {
       sh.fill?.load?.('foregroundColor,type');
     } catch (_e) {}
@@ -66628,14 +67491,28 @@ for (let i = 0; i < slides.items.length; i++) {
       tf = typeof sh.getTextFrameOrNullObject === 'function' ? sh.getTextFrameOrNullObject() : sh.textFrame;
       tf?.load?.('isNullObject');
     } catch (_e) {}
+    let phType = null;
+    try {
+      if (sh.placeholderFormat && typeof sh.placeholderFormat.load === 'function') {
+        sh.placeholderFormat.load('type');
+      }
+    } catch (_e) {}
     await context.sync();
+
+    try {
+      if (sh.placeholderFormat && typeof sh.placeholderFormat.type === 'string' && sh.placeholderFormat.type) {
+        phType = sh.placeholderFormat.type;
+      }
+    } catch (_e) {}
 
     try {
       if (sh.fill?.foregroundColor) {
         fillColor = sh.fill.foregroundColor;
         fillType = 'solid';
-      } else if (sh.fill?.type && String(sh.fill.type).toLowerCase() !== 'nofill') {
+      } else if (sh.fill?.type) {
         fillType = String(sh.fill.type).toLowerCase();
+      } else {
+        fillType = 'none';
       }
     } catch (_e) {}
 
@@ -66657,6 +67534,21 @@ for (let i = 0; i < slides.items.length; i++) {
       } catch (_e) {}
     }
 
+    let tableCells = null;
+    if (String(sh.type || '').toLowerCase().includes('table') && sh.table) {
+      try {
+        sh.table.load('rowCount,columnCount,values');
+        await context.sync();
+        if (Array.isArray(sh.table.values)) {
+          tableCells = {
+            rows: Number(sh.table.rowCount || sh.table.values.length),
+            cols: Number(sh.table.columnCount || (sh.table.values[0]?.length || 0)),
+            cells: sh.table.values,
+          };
+        }
+      } catch (_e) {}
+    }
+
     rawShapes.push({
       id: String(sh.id),
       name: String(sh.name || ('Shape ' + (j + 1))),
@@ -66665,17 +67557,26 @@ for (let i = 0; i < slides.items.length; i++) {
       top: Number(sh.top || 0),
       width: Number(sh.width || 0),
       height: Number(sh.height || 0),
+      rotation: typeof sh.rotation === 'number' ? sh.rotation : null,
+      placeholderType: phType,
       zOrder: j,
       fillColor,
       fillType,
       text,
       font,
+      table: tableCells,
     });
   }
 
   let bgColor = null;
+  let bgFillType = null;
   try {
-    if (s.background?.fill?.foregroundColor) bgColor = s.background.fill.foregroundColor;
+    if (s.background?.fill?.foregroundColor) {
+      bgColor = s.background.fill.foregroundColor;
+      bgFillType = 'solid';
+    } else if (s.background?.fill?.type) {
+      bgFillType = String(s.background.fill.type).toLowerCase();
+    }
   } catch (_e) {}
 
   outSlides.push({
@@ -66683,7 +67584,7 @@ for (let i = 0; i < slides.items.length; i++) {
     id: String(s.id || ('slide-' + (i + 1))),
     layoutName: String(s.layout?.name || 'Blank'),
     bgColor,
-    notes: typeof s._notes === 'string' ? s._notes : undefined,
+    bgFillType,
     shapes: rawShapes,
   });
 }
@@ -66703,11 +67604,14 @@ function mapLiveFill(fillType, fillColor) {
   if (hex3) {
     return { kind: "solid", color: { status: "resolved", hex: hex3, alpha: 1 } };
   }
-  const t = (fillType ?? "none").toLowerCase();
+  const t = (fillType ?? "").toLowerCase();
   if (t === "none" || t === "nofill") return { kind: "none" };
   if (t.includes("gradient")) return { kind: "gradient" };
   if (t.includes("picture") || t.includes("image")) return { kind: "picture" };
   if (t.includes("pattern")) return { kind: "pattern" };
+  if (!t || t === "unknown") {
+    return { kind: "unknown", reason: "Live Office.js host did not report fill" };
+  }
   return { kind: "inherited" };
 }
 function mapLiveShapeType(raw) {
@@ -66717,16 +67621,90 @@ function mapLiveShapeType(raw) {
   if (lower.includes("image") || lower.includes("picture")) return "picture";
   if (lower.includes("line")) return "line";
   if (lower.includes("group")) return "group";
+  if (lower.includes("placeholder")) return "placeholder";
   if (lower.includes("text")) return "textbox";
   if (lower.includes("geometric") || lower.includes("rect") || lower.includes("auto")) return "shape";
   return "other";
 }
+async function exportLiveOoxmlBuffer(bridge, presentationId) {
+  try {
+    const res = await bridge.sendCommand("executeCode", { code: LIVE_EXPORT_OOXML_CODE }, presentationId, 6e4);
+    const data = res.data;
+    if (data?.supported && typeof data.base64 === "string" && data.base64.length > 0) {
+      return {
+        buffer: Buffer.from(data.base64, "base64"),
+        presentationId: res.presentationId,
+        revision: res.revision
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+async function queryLiveCanvasDimensions(bridge, presentationId) {
+  const res = await bridge.sendCommand("executeCode", { code: LIVE_CANVAS_DIMENSIONS_CODE }, presentationId);
+  const payload = res.data ?? {};
+  if (typeof payload.slideWidth === "number" && payload.slideWidth > 0 && typeof payload.slideHeight === "number" && payload.slideHeight > 0) {
+    return {
+      presentationId: res.presentationId,
+      slideWidth: payload.slideWidth,
+      slideHeight: payload.slideHeight,
+      revision: res.revision
+    };
+  }
+  const exported = await exportLiveOoxmlBuffer(bridge, res.presentationId);
+  if (exported) {
+    const ooxmlDeck = await extractDeckModelFromBuffer(exported.buffer, { source: "live", strict: true });
+    return {
+      presentationId: res.presentationId,
+      slideWidth: ooxmlDeck.slideWidth,
+      slideHeight: ooxmlDeck.slideHeight,
+      revision: res.revision
+    };
+  }
+  throw new Error(
+    `CANVAS_DIMENSIONS_UNAVAILABLE: Target presentation "${res.presentationId}" did not report slideWidth/slideHeight via pageSetup or OOXML export.`
+  );
+}
 async function readLiveDeckModel(bridge, presentationId) {
   const res = await bridge.sendCommand("executeCode", { code: LIVE_READ_DECK_CODE }, presentationId);
   const payload = res.data ?? {};
+  const revisionStr = `live-r${res.revision}`;
+  const presentations = await bridge.listPresentations().catch(() => []);
+  const match = presentations.find((p) => p.presentationId === res.presentationId);
+  const exported = await exportLiveOoxmlBuffer(bridge, res.presentationId);
+  if (exported) {
+    try {
+      const ooxmlDeck = await extractDeckModelFromBuffer(exported.buffer, {
+        ...match?.filePath ? { filePath: match.filePath } : {},
+        source: "live",
+        strict: true
+      });
+      const officeSlides = payload.slides ?? [];
+      const mergedSlides = ooxmlDeck.slides.map((s, idx) => ({
+        ...s,
+        // Preserve live Office.js slide.id so deck_edit / deck_exec slideId targeting matches host
+        id: officeSlides[idx]?.id ?? s.id
+      }));
+      const mergedDeck = DeckModelSchema.parse({
+        ...ooxmlDeck,
+        source: "live",
+        revision: revisionStr,
+        slides: mergedSlides,
+        themeResolved: true
+      });
+      return {
+        deck: mergedDeck,
+        presentationId: res.presentationId,
+        revision: res.revision,
+        extractionMode: "live-ooxml+officejs"
+      };
+    } catch {
+    }
+  }
   const slideWidth = typeof payload.slideWidth === "number" && payload.slideWidth > 0 ? payload.slideWidth : 960;
   const slideHeight = typeof payload.slideHeight === "number" && payload.slideHeight > 0 ? payload.slideHeight : 540;
-  const revisionStr = `live-r${res.revision}`;
   const layouts = (payload.layouts ?? []).map((l) => ({
     index: l.index,
     masterIndex: l.masterIndex,
@@ -66736,7 +67714,7 @@ async function readLiveDeckModel(bridge, presentationId) {
   }));
   const slides = (payload.slides ?? []).map((s, idx) => {
     const bgHex = tryNormalizeHex(s.bgColor);
-    const background = bgHex ? { kind: "solid", color: { status: "resolved", hex: bgHex, alpha: 1 } } : { kind: "solid", color: { status: "resolved", hex: "#FFFFFF", alpha: 1 } };
+    const background = bgHex ? { kind: "solid", color: { status: "resolved", hex: bgHex, alpha: 1 } } : s.bgFillType ? mapLiveFill(s.bgFillType, null) : { kind: "unknown", reason: "Live Office.js host did not report slide background fill" };
     const shapes = (s.shapes ?? []).map((sh, sIdx) => {
       const fontColorHex = tryNormalizeHex(sh.font?.color);
       const textModel = typeof sh.text === "string" ? {
@@ -66756,10 +67734,12 @@ async function readLiveDeckModel(bridge, presentationId) {
           ]
         }))
       } : void 0;
+      const rotationKnown = typeof sh.rotation === "number" && Number.isFinite(sh.rotation);
       return {
         id: sh.id,
         name: sh.name,
         type: mapLiveShapeType(sh.type),
+        ...sh.placeholderType ? { placeholder: { type: sh.placeholderType, idx: 0 } } : {},
         bounds: {
           left: sh.left,
           top: sh.top,
@@ -66767,27 +67747,28 @@ async function readLiveDeckModel(bridge, presentationId) {
           height: Math.max(0, sh.height)
         },
         boundsResolved: true,
-        rotationDeg: 0,
+        rotationDeg: rotationKnown ? sh.rotation : 0,
+        rotationResolved: rotationKnown,
         zOrder: typeof sh.zOrder === "number" ? sh.zOrder : sIdx,
         fill: mapLiveFill(sh.fillType, sh.fillColor),
-        ...textModel ? { text: textModel } : {}
+        ...textModel ? { text: textModel } : {},
+        ...sh.table ? { table: sh.table } : {}
       };
     });
-    const contentHash = (0, import_node_crypto5.createHash)("sha256").update(JSON.stringify({ revision: revisionStr, slideWidth, slideHeight, background, shapes, notes: s.notes })).digest("hex");
+    const contentHash = (0, import_node_crypto5.createHash)("sha256").update(JSON.stringify({ revision: revisionStr, slideWidth, slideHeight, background, shapes })).digest("hex");
     return {
       slide: idx + 1,
       id: s.id,
       layout: s.layoutName ?? "Blank",
       masterIndex: 0,
+      masterIndexResolved: false,
       hidden: false,
+      hiddenResolved: false,
       background,
       shapes,
-      ...s.notes ? { notes: s.notes } : {},
       contentHash
     };
   });
-  const presentations = await bridge.listPresentations().catch(() => []);
-  const match = presentations.find((p) => p.presentationId === res.presentationId);
   const deck = DeckModelSchema.parse({
     source: "live",
     ...match?.filePath ? { filePath: match.filePath } : {},
@@ -66796,13 +67777,15 @@ async function readLiveDeckModel(bridge, presentationId) {
     slideHeight,
     themes: [{ ...DEFAULT_THEME }],
     theme: { ...DEFAULT_THEME },
+    themeResolved: false,
     layouts,
     slides
   });
   return {
     deck,
     presentationId: res.presentationId,
-    revision: res.revision
+    revision: res.revision,
+    extractionMode: "officejs-only"
   };
 }
 async function captureLiveSlidePngBase64(bridge, presentationId, slideNumber, width) {
@@ -66838,7 +67821,8 @@ async function loadDeckFromTarget(bridge, target) {
       source: "file",
       deckKey: `file:${canonPath}`,
       deck,
-      filePath: canonPath
+      filePath: canonPath,
+      extractionMode: "file-ooxml"
     };
   }
   const live = await readLiveDeckModel(bridge, target?.presentationId);
@@ -66847,7 +67831,8 @@ async function loadDeckFromTarget(bridge, target) {
     deckKey: `live:${live.presentationId}`,
     deck: live.deck,
     presentationId: live.presentationId,
-    liveRevisionNumber: live.revision
+    liveRevisionNumber: live.revision,
+    extractionMode: live.extractionMode
   };
 }
 
@@ -67992,6 +68977,8 @@ var TargetSchema = external_exports.object({
 var SlidesSelectSchema = external_exports.union([external_exports.string().min(1), external_exports.array(external_exports.number().int().min(1)).min(1)]).optional().describe('1-based slides ("1-3,5" or [1,2])');
 var ExpectedRevisionSchema = external_exports.union([external_exports.number().int().min(0), external_exports.string().min(1)]).optional().describe("Revision CAS guard");
 var DECK_LEVEL_LIVE_UNSUPPORTED_OPS = /* @__PURE__ */ new Set(["hideSlide", "unhideSlide", "setThemeColors", "setThemeFonts"]);
+var MAX_IMAGE_FETCH_BYTES = 20 * 1024 * 1024;
+var MAX_SEARCH_REGEX_LEN = 256;
 function parseExpectedLiveRevision(rev) {
   if (rev === void 0) return void 0;
   if (typeof rev === "number") return rev;
@@ -68022,6 +69009,28 @@ function jsonError(code, message, details) {
   };
 }
 function classifyError(err) {
+  if (err instanceof CommandOutcomeError) {
+    if (err.outcome === "unknown") {
+      return {
+        code: "COMMAND_OUTCOME_UNKNOWN",
+        message: err.message,
+        details: {
+          outcome: "unknown",
+          safeToRetry: false,
+          requiresFreshRead: true
+        }
+      };
+    }
+    return {
+      code: "COMMAND_NEVER_STARTED",
+      message: err.message,
+      details: {
+        outcome: "never-started",
+        safeToRetry: true,
+        requiresFreshRead: false
+      }
+    };
+  }
   const msg = err instanceof Error ? err.message : String(err);
   const prefixMatch = /^([A-Z][A-Z0-9_]{2,}):\s*(.*)$/.exec(msg);
   if (prefixMatch) {
@@ -68030,10 +69039,23 @@ function classifyError(err) {
   return { code: "TOOL_ERROR", message: msg };
 }
 var MAX_XML_PART_FILE_BYTES = 100 * 1024 * 1024;
-async function readOoxmlPartFromFile(filePath, partPath) {
+function assertSafePartPath(partPath) {
   if (!partPath || partPath.startsWith("/") || partPath.includes("..") || partPath.includes("\\")) {
     throw new Error(`INVALID_PART_PATH: Part path "${partPath}" must be a relative OOXML entry without traversal`);
   }
+}
+async function readOoxmlPartFromBuffer(buf, partPath, label) {
+  assertSafePartPath(partPath);
+  const zip = await import_jszip8.default.loadAsync(buf);
+  await validateZipLimits(zip);
+  const entry = zip.file(partPath);
+  if (!entry) {
+    throw new Error(`PART_NOT_FOUND: OOXML part "${partPath}" does not exist in ${label}`);
+  }
+  return entry.async("string");
+}
+async function readOoxmlPartFromFile(filePath, partPath) {
+  assertSafePartPath(partPath);
   const abs = (0, import_node_path7.resolve)(filePath);
   if (!(0, import_node_fs13.existsSync)(abs)) {
     throw new Error(`FILE_NOT_FOUND: "${abs}" does not exist`);
@@ -68042,16 +69064,448 @@ async function readOoxmlPartFromFile(filePath, partPath) {
   if (st.size > MAX_XML_PART_FILE_BYTES) {
     throw new Error(`FILE_TOO_LARGE: "${abs}" (${st.size} bytes) exceeds ${MAX_XML_PART_FILE_BYTES}-byte limit`);
   }
-  const zip = await import_jszip8.default.loadAsync((0, import_node_fs13.readFileSync)(abs));
-  await validateZipLimits(zip);
-  const entry = zip.file(partPath);
-  if (!entry) {
-    throw new Error(`PART_NOT_FOUND: OOXML part "${partPath}" does not exist in "${abs}"`);
+  return readOoxmlPartFromBuffer((0, import_node_fs13.readFileSync)(abs), partPath, `"${abs}"`);
+}
+async function fetchBufferWithLimit(url2, maxBytes) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15e3);
+  try {
+    const resp = await fetch(url2, { signal: controller.signal });
+    if (!resp.ok) {
+      throw new Error(`MEDIA_FETCH_FAILED: HTTP ${resp.status} ${resp.statusText} for ${url2}`);
+    }
+    const buf = Buffer.from(await resp.arrayBuffer());
+    if (buf.byteLength > maxBytes) {
+      throw new Error(`MEDIA_TOO_LARGE: Downloaded asset (${buf.byteLength} bytes) exceeds ${maxBytes}-byte limit`);
+    }
+    return buf;
+  } finally {
+    clearTimeout(timer);
   }
-  return entry.async("string");
+}
+async function prepareAddinBatchOp(op) {
+  if (op.op === "insertImage") {
+    let rawBuf;
+    if (op.sourceType === "file") {
+      inspectLocalImage(op.source);
+      rawBuf = (0, import_node_fs13.readFileSync)((0, import_node_path7.resolve)(op.source));
+    } else if (op.sourceType === "url") {
+      rawBuf = await fetchBufferWithLimit(op.source, MAX_IMAGE_FETCH_BYTES);
+    } else {
+      rawBuf = Buffer.from(op.source, "base64");
+      if (rawBuf.byteLength === 0 || rawBuf.byteLength > MAX_IMAGE_FETCH_BYTES) {
+        throw new Error(`INVALID_IMAGE_DATA: Base64 image payload must be 1..${MAX_IMAGE_FETCH_BYTES} bytes`);
+      }
+    }
+    let base64Data = rawBuf.toString("base64");
+    if (op.color) {
+      const svgText = rawBuf.toString("utf8");
+      if (!svgText.trimStart().startsWith("<svg") && !svgText.trimStart().startsWith("<?xml")) {
+        throw new Error("INVALID_IMAGE_COLOR: color tinting is only supported for SVG images");
+      }
+      base64Data = Buffer.from(recolorSvg(svgText, op.color), "utf8").toString("base64");
+    }
+    return {
+      op: "insertImage",
+      ...op.slide !== void 0 ? { slide: op.slide } : {},
+      ...op.slideId ? { slideId: op.slideId } : {},
+      base64Data,
+      ...op.left !== void 0 ? { left: op.left } : {},
+      ...op.top !== void 0 ? { top: op.top } : {},
+      ...op.width !== void 0 ? { width: op.width } : {},
+      ...op.height !== void 0 ? { height: op.height } : {}
+    };
+  }
+  if (op.op === "insertIcon") {
+    let svgUrl;
+    let resolvedIconId;
+    if (op.iconId) {
+      const parsed = parseIconId(op.iconId);
+      svgUrl = buildSvgUrl(parsed.snakeName, parsed.isMono);
+      resolvedIconId = op.iconId;
+    } else {
+      const matches = await searchIcons(op.query, 1, op.style);
+      if (matches.length === 0) {
+        throw new Error(`ICON_NOT_FOUND: No Fluent UI icon matched query "${op.query}"`);
+      }
+      svgUrl = matches[0].svgUrl;
+      resolvedIconId = matches[0].id;
+    }
+    const svgBuf = await fetchBufferWithLimit(svgUrl, 2 * 1024 * 1024);
+    let svgText = svgBuf.toString("utf8");
+    if (op.color) {
+      svgText = recolorSvg(svgText, op.color);
+    }
+    return {
+      op: "insertImage",
+      ...op.slide !== void 0 ? { slide: op.slide } : {},
+      ...op.slideId ? { slideId: op.slideId } : {},
+      base64Data: Buffer.from(svgText, "utf8").toString("base64"),
+      iconId: resolvedIconId,
+      ...op.left !== void 0 ? { left: op.left } : {},
+      ...op.top !== void 0 ? { top: op.top } : {},
+      ...op.width !== void 0 ? { width: op.width } : {},
+      ...op.height !== void 0 ? { height: op.height } : {}
+    };
+  }
+  return { ...op };
+}
+async function exportSingleLiveSlideForOoxml(bridge, presentationId, targetRef) {
+  const code = `
+const slides = context.presentation.slides;
+slides.load('items');
+await context.sync();
+let slide = null;
+let slideIndex = -1;
+const reqSlideId = ${JSON.stringify(targetRef.slideId ?? null)};
+const reqSlideNum = ${JSON.stringify(targetRef.slide ?? null)};
+if (reqSlideId) {
+  for (let i = 0; i < slides.items.length; i++) {
+    if (slides.items[i].id === reqSlideId) {
+      slide = slides.items[i];
+      slideIndex = i;
+      break;
+    }
+  }
+  if (!slide) throw new Error('Slide id "' + reqSlideId + '" not found');
+} else {
+  const idx = (reqSlideNum || 1) - 1;
+  if (idx < 0 || idx >= slides.items.length) {
+    throw new Error('Slide ' + reqSlideNum + ' out of range (1..' + slides.items.length + ')');
+  }
+  slide = slides.items[idx];
+  slideIndex = idx;
+}
+if (typeof slide.exportAsBase64 !== 'function') {
+  throw new Error('UNSUPPORTED_HOST_CAPABILITY: PowerPointApi 1.8 slide.exportAsBase64 is not supported on this host');
+}
+const exported = slide.exportAsBase64();
+await context.sync();
+return { base64: exported.value, slideId: slide.id, slideIndex };
+`;
+  const res = await bridge.sendCommand("executeCode", { code }, presentationId);
+  const data = res.data;
+  if (!data || typeof data.base64 !== "string" || typeof data.slideId !== "string") {
+    throw new Error("SLIDE_EXPORT_FAILED: Live PowerPoint did not return valid single-slide OOXML base64");
+  }
+  return { base64: data.base64, slideId: data.slideId, slideIndex: data.slideIndex ?? 0 };
+}
+async function reimportSingleLiveSlideAtomic(bridge, presentationId, originalSlideId, modifiedBase64, expectedRevision) {
+  const code = `
+const slides = context.presentation.slides;
+slides.load('items');
+await context.sync();
+const countBefore = slides.items.length;
+const beforeIds = new Set(slides.items.map((s) => s.id));
+let originalSlide = null;
+for (let i = 0; i < slides.items.length; i++) {
+  if (slides.items[i].id === ${JSON.stringify(originalSlideId)}) {
+    originalSlide = slides.items[i];
+    break;
+  }
+}
+if (!originalSlide) {
+  throw new Error('Original slide "' + ${JSON.stringify(originalSlideId)} + '" not found for atomic reimport');
+}
+if (typeof context.presentation.insertSlidesFromBase64 !== 'function') {
+  throw new Error('UNSUPPORTED_HOST_CAPABILITY: PowerPointApi 1.8 insertSlidesFromBase64 is not supported on this host');
+}
+// Step 1: Insert modified slide BEFORE deleting original (CH05 atomicity)
+context.presentation.insertSlidesFromBase64(${JSON.stringify(modifiedBase64)}, {
+  formatting: 'KeepSourceFormatting',
+  targetSlideId: originalSlide.id,
+});
+await context.sync();
+slides.load('items');
+await context.sync();
+if (slides.items.length !== countBefore + 1) {
+  throw new Error('Atomic reimport insert failed: expected ' + (countBefore + 1) + ' slides, got ' + slides.items.length);
+}
+const inserted = slides.items.find((s) => !beforeIds.has(s.id));
+const newSlideId = inserted ? inserted.id : slides.items[slides.items.length - 1].id;
+
+// Step 2: Delete original slide now that replacement is safely present
+let delTarget = null;
+for (let j = 0; j < slides.items.length; j++) {
+  if (slides.items[j].id === ${JSON.stringify(originalSlideId)}) {
+    delTarget = slides.items[j];
+    break;
+  }
+}
+if (delTarget) {
+  delTarget.delete();
+  await context.sync();
+}
+slides.load('items');
+await context.sync();
+if (slides.items.length !== countBefore) {
+  throw new Error('Atomic reimport cleanup failed: expected ' + countBefore + ' slides, got ' + slides.items.length);
+}
+return { newSlideId, slideCount: slides.items.length };
+`;
+  const tx = await bridge.executeTransaction({
+    action: "executeCode",
+    params: { code },
+    presentationId,
+    ...expectedRevision !== void 0 ? { expectedRevision } : {},
+    mutating: true
+  });
+  const data = tx.data ?? {};
+  return {
+    newSlideId: data.newSlideId ?? originalSlideId,
+    revision: tx.revision
+  };
+}
+async function applyOoxmlOpOnLiveSlide(bridge, presentationId, op, resolvedRef, expectedRevision) {
+  const exported = await exportSingleLiveSlideForOoxml(bridge, presentationId, resolvedRef);
+  const { zip } = await extractZipFiles(exported.base64);
+  let files;
+  let extra;
+  if (op.op === "setNotes") {
+    const relsPath = "ppt/slides/_rels/slide1.xml.rels";
+    const slideRelsXml = zip.file(relsPath) ? await zip.file(relsPath).async("string") : '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>';
+    files = buildNotesInjection(slideRelsXml, op.text);
+    extra = { notesLength: op.text.length };
+  } else {
+    const existingPaths = listZipPaths(zip);
+    const chartNums = existingPaths.filter((p) => p.startsWith("ppt/charts/chart") && p.endsWith(".xml")).map((p) => {
+      const m = p.match(/chart(\d+)\.xml$/);
+      return m ? Number(m[1]) : 0;
+    });
+    const nextChartNum = chartNums.length > 0 ? Math.max(...chartNums) + 1 : 1;
+    const chartFileName = `chart${nextChartNum}.xml`;
+    const chartZipPath = `ppt/charts/${chartFileName}`;
+    const relsPath = "ppt/slides/_rels/slide1.xml.rels";
+    const relsContent = zip.file(relsPath) ? await zip.file(relsPath).async("string") : '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>';
+    const rIdNums = [...relsContent.matchAll(/Id="rId(\d+)"/g)].map((m) => Number(m[1]));
+    const rId = `rId${(rIdNums.length > 0 ? Math.max(...rIdNums) : 0) + 1}`;
+    const chartXml = buildChartXml(op.chartType, op.title, op.categories, op.series, op.options);
+    const slideXmlPath = "ppt/slides/slide1.xml";
+    const slideXmlEntry = zip.file(slideXmlPath);
+    if (!slideXmlEntry) {
+      throw new Error("INVALID_SLIDE_ZIP: Exported single slide zip missing ppt/slides/slide1.xml");
+    }
+    const slideXml = await slideXmlEntry.async("string");
+    const emuPos = resolveChartPosition({
+      ...op.left !== void 0 ? { left: op.left } : {},
+      ...op.top !== void 0 ? { top: op.top } : {},
+      ...op.width !== void 0 ? { width: op.width } : {},
+      ...op.height !== void 0 ? { height: op.height } : {}
+    });
+    const shapeIds = [...slideXml.matchAll(/id="(\d+)"/g)].map((m) => Number(m[1]));
+    const nextShapeId = shapeIds.length > 0 ? Math.max(...shapeIds) + 1 : 100;
+    const graphicFrame = buildGraphicFrame(rId, emuPos, `Chart ${nextChartNum}`, nextShapeId);
+    const modifiedSlideXml = slideXml.replace("</p:spTree>", `${graphicFrame}</p:spTree>`);
+    const relEntry = buildChartRelationship(rId, `../charts/${chartFileName}`);
+    const modifiedRels = relsContent.replace("</Relationships>", `${relEntry}</Relationships>`);
+    files = {
+      [slideXmlPath]: modifiedSlideXml,
+      [chartZipPath]: chartXml,
+      [relsPath]: modifiedRels
+    };
+    extra = {
+      chartType: op.chartType,
+      title: op.title,
+      chartFile: chartZipPath,
+      seriesCount: op.series.length
+    };
+  }
+  const { base64: modifiedBase64 } = await buildEditedZipBase64(exported.base64, files);
+  const reimported = await reimportSingleLiveSlideAtomic(
+    bridge,
+    presentationId,
+    exported.slideId,
+    modifiedBase64,
+    expectedRevision
+  );
+  return {
+    slideId: exported.slideId,
+    newSlideId: reimported.newSlideId,
+    revision: reimported.revision,
+    extra
+  };
+}
+function isOoxmlOp(op) {
+  return op.op === "setNotes" || op.op === "insertChart";
+}
+async function executeValidatedPlan(params) {
+  const { bridge, ops, opIndexMap } = params;
+  const refIdToSlideId = /* @__PURE__ */ new Map();
+  let lastCreatedSlideId = null;
+  let activePresentationId = params.presentationId;
+  let currentExpectedRev = params.expectedRevision;
+  let latestRevision = params.expectedRevision ?? 0;
+  const completed = [];
+  let failed = null;
+  const unattempted = [];
+  const resolveOpSlideRef = (opObj) => {
+    const out = { ...opObj };
+    if (typeof out.slideId === "string") {
+      if (out.slideId === "$lastCreated" && lastCreatedSlideId) {
+        out.slideId = lastCreatedSlideId;
+      } else if (refIdToSlideId.has(out.slideId)) {
+        out.slideId = refIdToSlideId.get(out.slideId);
+      }
+    }
+    if (typeof out.insertAfterSlideId === "string") {
+      if (out.insertAfterSlideId === "$lastCreated" && lastCreatedSlideId) {
+        out.insertAfterSlideId = lastCreatedSlideId;
+      } else if (refIdToSlideId.has(out.insertAfterSlideId)) {
+        out.insertAfterSlideId = refIdToSlideId.get(out.insertAfterSlideId);
+      }
+    }
+    return out;
+  };
+  const markRemainingUnattempted = (fromIdx) => {
+    for (let u = fromIdx; u < ops.length; u++) {
+      unattempted.push({
+        batchIndex: u,
+        publicOpIndex: opIndexMap[u] ?? u,
+        op: ops[u].op
+      });
+    }
+  };
+  let cursor = 0;
+  while (cursor < ops.length) {
+    const current = ops[cursor];
+    if (isOoxmlOp(current)) {
+      if (!activePresentationId) {
+        const list = await bridge.listPresentations();
+        if (list.length === 1) {
+          activePresentationId = list[0].presentationId;
+        } else if (list.length === 0) {
+          throw new Error("NO_PRESENTATION: No live PowerPoint presentation connected");
+        } else {
+          throw new Error(
+            `AMBIGUOUS_TARGET: Multiple presentations connected (${list.map((p) => p.presentationId).join(", ")}); pass target.presentationId`
+          );
+        }
+      }
+      const resolved = resolveOpSlideRef(current);
+      const origRefToken = typeof current.slideId === "string" ? current.slideId : null;
+      try {
+        const ooxmlRes = await applyOoxmlOpOnLiveSlide(
+          bridge,
+          activePresentationId,
+          resolved,
+          {
+            ...resolved.slide !== void 0 ? { slide: resolved.slide } : {},
+            ...resolved.slideId ? { slideId: resolved.slideId } : {}
+          },
+          currentExpectedRev
+        );
+        latestRevision = ooxmlRes.revision;
+        currentExpectedRev = ooxmlRes.revision;
+        if (origRefToken && (origRefToken === "$lastCreated" || origRefToken.startsWith("$created:"))) {
+          refIdToSlideId.set(origRefToken, ooxmlRes.newSlideId);
+          if (lastCreatedSlideId === ooxmlRes.slideId) lastCreatedSlideId = ooxmlRes.newSlideId;
+        }
+        for (const [k, v] of refIdToSlideId.entries()) {
+          if (v === ooxmlRes.slideId) refIdToSlideId.set(k, ooxmlRes.newSlideId);
+        }
+        completed.push({
+          batchIndex: cursor,
+          publicOpIndex: opIndexMap[cursor] ?? cursor,
+          op: current.op,
+          slideId: ooxmlRes.newSlideId,
+          ...ooxmlRes.extra
+        });
+        cursor++;
+      } catch (err) {
+        failed = {
+          batchIndex: cursor,
+          publicOpIndex: opIndexMap[cursor] ?? cursor,
+          op: current.op,
+          message: err instanceof Error ? err.message : String(err)
+        };
+        markRemainingUnattempted(cursor + 1);
+        break;
+      }
+      continue;
+    }
+    const segStart = cursor;
+    while (cursor < ops.length && !isOoxmlOp(ops[cursor])) {
+      cursor++;
+    }
+    const segOps = ops.slice(segStart, cursor);
+    const preparedSeg = [];
+    let prepFailed = false;
+    for (let s = 0; s < segOps.length; s++) {
+      const globalIdx = segStart + s;
+      try {
+        const prepared = await prepareAddinBatchOp(resolveOpSlideRef(segOps[s]));
+        preparedSeg.push(prepared);
+      } catch (prepErr) {
+        failed = {
+          batchIndex: globalIdx,
+          publicOpIndex: opIndexMap[globalIdx] ?? globalIdx,
+          op: segOps[s].op,
+          message: prepErr instanceof Error ? prepErr.message : String(prepErr)
+        };
+        markRemainingUnattempted(globalIdx + 1);
+        prepFailed = true;
+        break;
+      }
+    }
+    if (prepFailed) break;
+    const tx = await bridge.executeTransaction({
+      action: "executeBatch",
+      params: { ops: preparedSeg },
+      ...activePresentationId ? { presentationId: activePresentationId } : {},
+      ...currentExpectedRev !== void 0 ? { expectedRevision: currentExpectedRev } : {},
+      mutating: true
+    });
+    activePresentationId = tx.presentationId;
+    latestRevision = tx.revision;
+    currentExpectedRev = tx.revision;
+    const batchData = tx.data ?? {};
+    for (const item of batchData.completed ?? []) {
+      const localIdx = typeof item.index === "number" ? item.index : 0;
+      const globalIdx = segStart + localIdx;
+      if (typeof item.slideId === "string") {
+        const origOp = segOps[localIdx];
+        if (origOp && (origOp.op === "addSlide" || origOp.op === "duplicateSlide")) {
+          lastCreatedSlideId = item.slideId;
+          if (origOp.refId) {
+            refIdToSlideId.set(origOp.refId, item.slideId);
+          }
+        }
+      }
+      completed.push({
+        ...item,
+        batchIndex: globalIdx,
+        publicOpIndex: opIndexMap[globalIdx] ?? globalIdx
+      });
+    }
+    if (batchData.failed) {
+      const localFailIdx = typeof batchData.failed.index === "number" ? batchData.failed.index : 0;
+      const globalFailIdx = segStart + localFailIdx;
+      failed = {
+        ...batchData.failed,
+        batchIndex: globalFailIdx,
+        publicOpIndex: opIndexMap[globalFailIdx] ?? globalFailIdx
+      };
+      markRemainingUnattempted(globalFailIdx + 1);
+      break;
+    }
+  }
+  const completedPublicSet = new Set(completed.map((c) => c.publicOpIndex));
+  const unattemptedOrFailedPublicSet = new Set(unattempted.map((u) => u.publicOpIndex));
+  if (failed && typeof failed.publicOpIndex === "number") {
+    unattemptedOrFailedPublicSet.add(failed.publicOpIndex);
+  }
+  const partiallyCompletedPublicOpIndices = [...completedPublicSet].filter((idx) => unattemptedOrFailedPublicSet.has(idx)).sort((a, b) => a - b);
+  return {
+    presentationId: activePresentationId ?? "",
+    revision: latestRevision,
+    completed,
+    failed,
+    unattempted,
+    partiallyCompletedPublicOpIndices
+  };
 }
 function registerV2Tools(server, options) {
-  const verdictStore = options.verdictStore ?? new VerdictStore();
+  const localVerdictStore = options.verdictStore ?? new VerdictStore();
   server.registerTool(
     "deck_status",
     {
@@ -68072,7 +69526,7 @@ function registerV2Tools(server, options) {
         return jsonOk(report);
       } catch (err) {
         const e = classifyError(err);
-        return jsonError(e.code, e.message);
+        return jsonError(e.code, e.message, e.details);
       }
     }
   );
@@ -68086,14 +69540,24 @@ function registerV2Tools(server, options) {
         slides: SlidesSelectSchema,
         fields: external_exports.array(external_exports.string().min(1)).optional(),
         query: external_exports.string().optional(),
+        regex: external_exports.boolean().optional(),
         partPath: external_exports.string().optional()
       },
       annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false }
     },
-    async ({ view, target, slides, fields, query, partPath }) => {
+    async ({ view, target, slides, fields, query, regex, partPath }) => {
       try {
         if (view === "sdk") {
-          const validSlices = /* @__PURE__ */ new Set(["all", "slide", "layout", "shapes", "tables"]);
+          const validSlices = /* @__PURE__ */ new Set([
+            "all",
+            "slide",
+            "layout",
+            "shapes",
+            "tables",
+            "charts",
+            "media",
+            "notes"
+          ]);
           const slice = query && validSlices.has(query) ? query : "all";
           return jsonOk(getSdkReference(slice));
         }
@@ -68105,12 +69569,28 @@ function registerV2Tools(server, options) {
             const xml = await readOoxmlPartFromFile(target.filePath, partPath);
             return jsonOk({ source: "file", filePath: (0, import_node_path7.resolve)(target.filePath), partPath, xml });
           }
+          const liveExport = await exportLiveOoxmlBuffer(options.bridge, target?.presentationId);
+          if (liveExport) {
+            const xml = await readOoxmlPartFromBuffer(
+              liveExport.buffer,
+              partPath,
+              `live presentation "${liveExport.presentationId}"`
+            );
+            return jsonOk({
+              source: "live-ooxml",
+              presentationId: liveExport.presentationId,
+              revision: `live-r${liveExport.revision}`,
+              partPath,
+              xml
+            });
+          }
           const presentations = await options.bridge.listPresentations().catch(() => []);
           const matched = target?.presentationId ? presentations.find((p) => p.presentationId === target.presentationId) : presentations[0];
           if (matched?.filePath && (0, import_node_fs13.existsSync)(matched.filePath)) {
             const xml = await readOoxmlPartFromFile(matched.filePath, partPath);
             return jsonOk({
-              source: "live-file-backed",
+              source: "saved-file-on-disk",
+              warning: "Live OOXML export (getFileAsync) is unavailable on this host; XML was read from the saved file on disk and may omit unsaved live edits.",
               presentationId: matched.presentationId,
               filePath: matched.filePath,
               partPath,
@@ -68118,8 +69598,8 @@ function registerV2Tools(server, options) {
             });
           }
           return jsonError(
-            "UNSUPPORTED_TARGET_OP",
-            'view="xml" requires target.filePath or a saved file-backed live presentation.'
+            "UNSUPPORTED_LIVE_XML",
+            'view="xml" requires live getFileAsync support, target.filePath, or a saved file-backed presentation.'
           );
         }
         const loaded = await loadDeckFromTarget(options.bridge, target);
@@ -68127,16 +69607,26 @@ function registerV2Tools(server, options) {
         if (view === "summary") {
           return jsonOk({
             source: deck.source,
+            ...loaded.extractionMode ? { extractionMode: loaded.extractionMode } : {},
             ...loaded.presentationId ? { presentationId: loaded.presentationId } : {},
             ...deck.filePath ? { filePath: deck.filePath } : {},
             revision: deck.revision,
             slideWidth: deck.slideWidth,
             slideHeight: deck.slideHeight,
             slideCount: deck.slides.length,
+            themeResolved: deck.themeResolved,
             theme: {
+              name: deck.theme.name,
+              masterIndex: deck.theme.masterIndex,
               fonts: deck.theme.fonts,
               colors: deck.theme.colors
             },
+            themes: deck.themes.map((t) => ({
+              name: t.name,
+              masterIndex: t.masterIndex,
+              fonts: t.fonts,
+              colors: t.colors
+            })),
             slides: deck.slides.map((s) => {
               const titleShape = s.shapes.find((sh) => sh.placeholder?.type === "title" || sh.placeholder?.type === "ctrTitle") ?? s.shapes.find((sh) => sh.text && sh.text.fullText.trim().length > 0);
               return {
@@ -68146,7 +69636,8 @@ function registerV2Tools(server, options) {
                 title: titleShape?.text?.fullText.trim().slice(0, 120) ?? "",
                 shapeCount: s.shapes.length,
                 hasNotes: Boolean(s.notes && s.notes.trim().length > 0),
-                hidden: s.hidden
+                hidden: s.hidden,
+                hiddenResolved: s.hiddenResolved
               };
             })
           });
@@ -68162,6 +69653,7 @@ function registerV2Tools(server, options) {
           return jsonOk({
             source: deck.source,
             revision: deck.revision,
+            themeResolved: deck.themeResolved,
             theme: deck.theme,
             themes: deck.themes
           });
@@ -68184,14 +69676,32 @@ function registerV2Tools(server, options) {
           if (!query || query.trim().length === 0) {
             return jsonError("MISSING_QUERY", 'view="search" requires a non-empty query string');
           }
-          const needle = query.toLowerCase();
+          let matcher;
+          if (regex) {
+            if (query.length > MAX_SEARCH_REGEX_LEN) {
+              return jsonError("INVALID_REGEX", `Regex pattern exceeds maximum length of ${MAX_SEARCH_REGEX_LEN} chars`);
+            }
+            let compiledRe;
+            try {
+              compiledRe = new RegExp(query, "i");
+            } catch (reErr) {
+              return jsonError(
+                "INVALID_REGEX",
+                `Invalid regex pattern: ${reErr instanceof Error ? reErr.message : String(reErr)}`
+              );
+            }
+            matcher = (text) => compiledRe.test(text);
+          } else {
+            const needle = query.toLowerCase();
+            matcher = (text) => text.toLowerCase().includes(needle);
+          }
           const matches = [];
           for (const s of selectedSlides) {
-            if (s.notes?.toLowerCase().includes(needle)) {
+            if (s.notes && matcher(s.notes)) {
               matches.push({ slide: s.slide, location: "notes", snippet: s.notes.slice(0, 200) });
             }
             for (const sh of s.shapes) {
-              if (sh.text?.fullText.toLowerCase().includes(needle)) {
+              if (sh.text && matcher(sh.text.fullText)) {
                 matches.push({
                   slide: s.slide,
                   location: "shape",
@@ -68202,7 +69712,7 @@ function registerV2Tools(server, options) {
               }
               if (sh.table?.cells) {
                 const flat = sh.table.cells.map((r) => r.join(" | ")).join("\n");
-                if (flat.toLowerCase().includes(needle)) {
+                if (matcher(flat)) {
                   matches.push({
                     slide: s.slide,
                     location: "table",
@@ -68218,6 +69728,7 @@ function registerV2Tools(server, options) {
             source: deck.source,
             revision: deck.revision,
             query,
+            regex: Boolean(regex),
             matchCount: matches.length,
             matches
           });
@@ -68228,6 +69739,9 @@ function registerV2Tools(server, options) {
           id: s.id,
           layout: s.layout,
           hidden: s.hidden,
+          hiddenResolved: s.hiddenResolved,
+          masterIndex: s.masterIndex,
+          masterIndexResolved: s.masterIndexResolved,
           background: s.background,
           ...s.notes ? { notes: s.notes } : {},
           shapes: fieldSet ? s.shapes.map((sh) => {
@@ -68240,15 +69754,17 @@ function registerV2Tools(server, options) {
         }));
         return jsonOk({
           source: deck.source,
+          ...loaded.extractionMode ? { extractionMode: loaded.extractionMode } : {},
           ...loaded.presentationId ? { presentationId: loaded.presentationId } : {},
           revision: deck.revision,
           slideWidth: deck.slideWidth,
           slideHeight: deck.slideHeight,
+          themeResolved: deck.themeResolved,
           slides: projectedSlides
         });
       } catch (err) {
         const e = classifyError(err);
-        return jsonError(e.code, e.message);
+        return jsonError(e.code, e.message, e.details);
       }
     }
   );
@@ -68263,7 +69779,7 @@ function registerV2Tools(server, options) {
         skipLint: external_exports.boolean().optional(),
         profile: external_exports.record(external_exports.string(), external_exports.unknown()).optional()
       },
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false }
     },
     async ({ ops, target, expectedRevision, skipLint, profile }) => {
       try {
@@ -68274,7 +69790,16 @@ function registerV2Tools(server, options) {
           );
         }
         const expectedRevNum = parseExpectedLiveRevision(expectedRevision);
+        const hasComposeOp = ops.some((raw) => raw.op === "compose");
+        let targetPresentationId = target?.presentationId;
+        let liveCanvas = null;
+        if (hasComposeOp) {
+          const dims = await queryLiveCanvasDimensions(options.bridge, targetPresentationId);
+          targetPresentationId = dims.presentationId;
+          liveCanvas = { slideWidth: dims.slideWidth, slideHeight: dims.slideHeight };
+        }
         const expandedOps = [];
+        const opIndexMap = [];
         const constraintsApplied = [];
         const touchedSlides = /* @__PURE__ */ new Set();
         let lintAllSlides = false;
@@ -68290,14 +69815,23 @@ function registerV2Tools(server, options) {
           }
           if (opName === "compose") {
             const { op: _ignored, ...composeArgs } = raw;
-            const composed = composeSlide(composeArgs);
-            expandedOps.push(...composed.ops);
+            const composed = composeSlide({
+              ...composeArgs,
+              slideWidth: liveCanvas.slideWidth,
+              slideHeight: liveCanvas.slideHeight,
+              slideRefId: `$created:compose-${i}`
+            });
+            for (const cOp of composed.ops) {
+              expandedOps.push(cOp);
+              opIndexMap.push(i);
+            }
             constraintsApplied.push(...composed.constraintsApplied);
             if (typeof composeArgs.slide === "number") touchedSlides.add(composeArgs.slide);
             else lintAllSlides = true;
           } else {
             const validated = BatchOpSchema.parse(raw);
             expandedOps.push(validated);
+            opIndexMap.push(i);
             if ("slide" in validated && typeof validated.slide === "number") {
               touchedSlides.add(validated.slide);
             } else {
@@ -68306,19 +69840,21 @@ function registerV2Tools(server, options) {
           }
         }
         const validatedPlan = BatchPlanSchema.parse(expandedOps);
-        const tx = await options.bridge.executeTransaction({
-          action: "executeBatch",
-          params: { ops: validatedPlan },
-          ...target?.presentationId ? { presentationId: target.presentationId } : {},
-          ...expectedRevNum !== void 0 ? { expectedRevision: expectedRevNum } : {},
-          mutating: true
+        const outcome = await executeValidatedPlan({
+          bridge: options.bridge,
+          ops: validatedPlan,
+          opIndexMap,
+          ...targetPresentationId ? { presentationId: targetPresentationId } : {},
+          ...expectedRevNum !== void 0 ? { expectedRevision: expectedRevNum } : {}
         });
-        verdictStore.invalidate(`live:${tx.presentationId}`);
-        const batchData = tx.data ?? {};
+        if (outcome.presentationId) {
+          await options.bridge.invalidateVerdicts(`live:${outcome.presentationId}`);
+          localVerdictStore.invalidate(`live:${outcome.presentationId}`);
+        }
         let lintSummary = null;
-        if (!skipLint) {
+        if (!skipLint && outcome.presentationId) {
           try {
-            const fresh = await readLiveDeckModel(options.bridge, tx.presentationId);
+            const fresh = await readLiveDeckModel(options.bridge, outcome.presentationId);
             const resolvedProfile = resolveQualityProfile(profile);
             const report = lintDeckModel(fresh.deck, resolvedProfile);
             const filteredFindings = !lintAllSlides && touchedSlides.size > 0 ? report.findings.filter((f) => touchedSlides.has(f.slide)) : report.findings;
@@ -68335,37 +69871,39 @@ function registerV2Tools(server, options) {
           }
         }
         return jsonOk({
-          ok: !batchData.failed,
-          presentationId: tx.presentationId,
-          revision: `live-r${tx.revision}`,
-          numericRevision: tx.revision,
-          completed: batchData.completed ?? [],
-          failed: batchData.failed ?? null,
-          unattempted: batchData.unattempted ?? [],
+          ok: !outcome.failed,
+          presentationId: outcome.presentationId,
+          revision: `live-r${outcome.revision}`,
+          numericRevision: outcome.revision,
+          completed: outcome.completed,
+          failed: outcome.failed,
+          unattempted: outcome.unattempted,
+          ...outcome.partiallyCompletedPublicOpIndices.length > 0 ? { partiallyCompletedPublicOpIndices: outcome.partiallyCompletedPublicOpIndices } : {},
           ...constraintsApplied.length > 0 ? { constraintsApplied } : {},
           ...lintSummary ? { lintSummary } : {}
         });
       } catch (err) {
         const e = classifyError(err);
-        return jsonError(e.code, e.message);
+        return jsonError(e.code, e.message, e.details);
       }
     }
   );
   server.registerTool(
     "deck_exec",
     {
-      description: "Compile a `deck` SDK JS script into a validated batch plan and execute in 1 PowerPoint round-trip.",
+      description: "Compile a `deck` SDK JS script in a bounded worker and execute its validated plan.",
       inputSchema: {
         script: external_exports.string().min(1),
         target: TargetSchema,
         expectedRevision: ExpectedRevisionSchema,
         timeoutMs: external_exports.number().int().min(100).max(MAX_SCRIPT_TIMEOUT_MS).optional(),
         maxCommands: external_exports.number().int().min(1).max(MAX_BATCH_COMMANDS).optional(),
+        maxResultBytes: external_exports.number().int().min(1024).max(MAX_SCRIPT_RESULT_BYTES).optional(),
         rawOfficeJs: external_exports.boolean().optional()
       },
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false }
     },
-    async ({ script, target, expectedRevision, timeoutMs, maxCommands, rawOfficeJs }) => {
+    async ({ script, target, expectedRevision, timeoutMs, maxCommands, maxResultBytes, rawOfficeJs }) => {
       try {
         if (target?.filePath) {
           return jsonError("UNSUPPORTED_TARGET_OP", "deck_exec operates on live PowerPoint presentations only.");
@@ -68379,7 +69917,7 @@ function registerV2Tools(server, options) {
               "rawOfficeJs escape hatch is disabled by default. Set POWERPOINT_MCP_ALLOW_RAW_OFFICEJS=1 to enable."
             );
           }
-          const tx2 = await options.bridge.executeTransaction({
+          const tx = await options.bridge.executeTransaction({
             action: "executeCode",
             params: { code: script },
             ...target?.presentationId ? { presentationId: target.presentationId } : {},
@@ -68387,24 +69925,32 @@ function registerV2Tools(server, options) {
             mutating: true,
             ...timeoutMs ? { timeoutMs } : {}
           });
-          verdictStore.invalidate(`live:${tx2.presentationId}`);
+          await options.bridge.invalidateVerdicts(`live:${tx.presentationId}`);
+          localVerdictStore.invalidate(`live:${tx.presentationId}`);
           return jsonOk({
             ok: true,
             mode: "rawOfficeJs",
-            presentationId: tx2.presentationId,
-            revision: `live-r${tx2.revision}`,
-            numericRevision: tx2.revision,
-            data: tx2.data
+            presentationId: tx.presentationId,
+            revision: `live-r${tx.revision}`,
+            numericRevision: tx.revision,
+            data: tx.data
           });
         }
-        const compiled = compileDeckSdkScript(script, {
+        const dims = await queryLiveCanvasDimensions(options.bridge, target?.presentationId);
+        const compiled = await compileDeckSdkScript(script, {
           ...timeoutMs !== void 0 ? { timeoutMs } : {},
-          ...maxCommands !== void 0 ? { maxCommands } : {}
+          ...maxCommands !== void 0 ? { maxCommands } : {},
+          ...maxResultBytes !== void 0 ? { maxResultBytes } : {},
+          slideWidth: dims.slideWidth,
+          slideHeight: dims.slideHeight
         });
         if (compiled.ops.length === 0) {
           return jsonOk({
             ok: true,
             mode: "sdk",
+            presentationId: dims.presentationId,
+            revision: `live-r${dims.revision}`,
+            numericRevision: dims.revision,
             commandCount: 0,
             result: compiled.result,
             completed: [],
@@ -68412,30 +69958,32 @@ function registerV2Tools(server, options) {
             unattempted: []
           });
         }
-        const tx = await options.bridge.executeTransaction({
-          action: "executeBatch",
-          params: { ops: compiled.ops },
-          ...target?.presentationId ? { presentationId: target.presentationId } : {},
-          ...expectedRevNum !== void 0 ? { expectedRevision: expectedRevNum } : {},
-          mutating: true
+        const outcome = await executeValidatedPlan({
+          bridge: options.bridge,
+          ops: compiled.ops,
+          opIndexMap: compiled.ops.map((_, idx) => idx),
+          presentationId: dims.presentationId,
+          ...expectedRevNum !== void 0 ? { expectedRevision: expectedRevNum } : {}
         });
-        verdictStore.invalidate(`live:${tx.presentationId}`);
-        const batchData = tx.data ?? {};
+        if (outcome.presentationId) {
+          await options.bridge.invalidateVerdicts(`live:${outcome.presentationId}`);
+          localVerdictStore.invalidate(`live:${outcome.presentationId}`);
+        }
         return jsonOk({
-          ok: !batchData.failed,
+          ok: !outcome.failed,
           mode: "sdk",
-          presentationId: tx.presentationId,
-          revision: `live-r${tx.revision}`,
-          numericRevision: tx.revision,
+          presentationId: outcome.presentationId,
+          revision: `live-r${outcome.revision}`,
+          numericRevision: outcome.revision,
           commandCount: compiled.commandCount,
           result: compiled.result,
-          completed: batchData.completed ?? [],
-          failed: batchData.failed ?? null,
-          unattempted: batchData.unattempted ?? []
+          completed: outcome.completed,
+          failed: outcome.failed,
+          unattempted: outcome.unattempted
         });
       } catch (err) {
         const e = classifyError(err);
-        return jsonError(e.code, e.message);
+        return jsonError(e.code, e.message, e.details);
       }
     }
   );
@@ -68514,7 +70062,7 @@ function registerV2Tools(server, options) {
         return { content };
       } catch (err) {
         const e = classifyError(err);
-        return jsonError(e.code, e.message);
+        return jsonError(e.code, e.message, e.details);
       }
     }
   );
@@ -68543,13 +70091,13 @@ function registerV2Tools(server, options) {
             return jsonError("MISSING_VERDICT", 'mode="submitVerdict" requires the `verdict` payload.');
           }
           const parsedVerdict = VisualVerdictInputSchema.parse(verdict);
-          const combined = verdictStore.evaluateAndRecord(
-            loaded.deckKey,
-            loaded.deck.revision,
-            tier1,
-            parsedVerdict,
-            resolvedProfile.visualPassThreshold
-          );
+          const combined = await options.bridge.submitVisualVerdict({
+            deckKey: loaded.deckKey,
+            currentRevision: loaded.deck.revision,
+            tier1Report: tier1,
+            input: parsedVerdict,
+            passThreshold: resolvedProfile.visualPassThreshold
+          });
           return jsonOk({
             ok: combined.gateStatus === "PASS",
             ...combined
@@ -68561,36 +70109,54 @@ function registerV2Tools(server, options) {
         const errorCount = findings.filter((f) => f.severity === "error").length;
         const warningCount = findings.filter((f) => f.severity === "warn").length;
         const infoCount = findings.filter((f) => f.severity === "info").length;
+        const wantBundle = includeVisualBundle === true || includeVisualBundle === void 0 && errorCount === 0;
+        const explicitlyRequested = includeVisualBundle === true;
         let visualReviewBundle = null;
-        if (includeVisualBundle) {
-          const images = loaded.filePath ? await renderOfflinePptx(loaded.filePath, loaded.deck, {
-            ...selectedNumbers ? { slides: selectedNumbers } : {},
-            annotate: true,
-            ...options.renderCacheDir ? { outDir: options.renderCacheDir } : {}
-          }) : await renderLiveSlides(
-            loaded.deck,
-            (slideNum, w) => captureLiveSlidePngBase64(options.bridge, loaded.presentationId, slideNum, w),
-            {
+        let visualReviewBundleUnavailableReason;
+        if (wantBundle) {
+          try {
+            const images = loaded.filePath ? await renderOfflinePptx(loaded.filePath, loaded.deck, {
               ...selectedNumbers ? { slides: selectedNumbers } : {},
               annotate: true,
-              ...options.renderCacheDir ? { outDir: options.renderCacheDir } : {},
-              getCurrentRevision: async () => `live-r${await options.bridge.getRevision(loaded.presentationId)}`
-            }
-          );
-          const issued = verdictStore.issueReviewBundle(loaded.deckKey, loaded.deck.revision);
-          const author = authorModelFamily ?? "other";
-          visualReviewBundle = {
-            bundleId: issued.bundleId,
-            deckRevision: loaded.deck.revision,
-            issuedAt: issued.issuedAt,
-            authorModelFamily: author,
-            recommendedReviewerFamilies: recommendedReviewerFamilies(author),
-            passThreshold: resolvedProfile.visualPassThreshold,
-            rubric: DEFAULT_VISUAL_RUBRIC,
-            images: images.map(({ base64: _b64, ...meta3 }) => meta3)
-          };
+              ...options.renderCacheDir ? { outDir: options.renderCacheDir } : {}
+            }) : await renderLiveSlides(
+              loaded.deck,
+              (slideNum, w) => captureLiveSlidePngBase64(options.bridge, loaded.presentationId, slideNum, w),
+              {
+                ...selectedNumbers ? { slides: selectedNumbers } : {},
+                annotate: true,
+                ...options.renderCacheDir ? { outDir: options.renderCacheDir } : {},
+                getCurrentRevision: async () => `live-r${await options.bridge.getRevision(loaded.presentationId)}`
+              }
+            );
+            const author = authorModelFamily ?? "other";
+            const reviewedSlides = selectedNumbers ?? Array.from({ length: loaded.deck.slides.length }, (_, idx) => idx + 1);
+            const issued = await options.bridge.issueReviewBundle(loaded.deckKey, loaded.deck.revision, {
+              authorModelFamily: author,
+              reviewedSlides,
+              totalSlides: loaded.deck.slides.length,
+              rubricIds: DEFAULT_VISUAL_RUBRIC.map((r) => r.id)
+            });
+            visualReviewBundle = {
+              bundleId: issued.bundleId,
+              deckRevision: loaded.deck.revision,
+              issuedAt: issued.issuedAt,
+              authorModelFamily: issued.authorModelFamily,
+              recommendedReviewerFamilies: recommendedReviewerFamilies(issued.authorModelFamily),
+              coverage: issued.wholeDeck ? "whole-deck" : "partial-slides",
+              reviewedSlides: issued.reviewedSlides,
+              totalSlides: issued.totalSlides,
+              passThreshold: resolvedProfile.visualPassThreshold,
+              rubric: DEFAULT_VISUAL_RUBRIC,
+              verdictSchema: VISUAL_VERDICT_JSON_SCHEMA,
+              images: images.map(({ base64: _b64, ...meta3 }) => meta3)
+            };
+          } catch (renderErr) {
+            if (explicitlyRequested) throw renderErr;
+            visualReviewBundleUnavailableReason = renderErr instanceof Error ? renderErr.message : String(renderErr);
+          }
         }
-        const currentVerdict = verdictStore.getValidVerdict(loaded.deckKey, loaded.deck.revision);
+        const currentVerdict = await options.bridge.getValidVerdict(loaded.deckKey, loaded.deck.revision);
         return jsonOk({
           ok: errorCount === 0,
           source: loaded.source,
@@ -68603,11 +70169,12 @@ function registerV2Tools(server, options) {
             findings
           },
           currentVerdict,
-          ...visualReviewBundle ? { visualReviewBundle } : {}
+          ...visualReviewBundle ? { visualReviewBundle } : {},
+          ...visualReviewBundleUnavailableReason ? { visualReviewBundleUnavailableReason } : {}
         });
       } catch (err) {
         const e = classifyError(err);
-        return jsonError(e.code, e.message);
+        return jsonError(e.code, e.message, e.details);
       }
     }
   );
@@ -68627,7 +70194,7 @@ function registerV2Tools(server, options) {
         inPlace: external_exports.boolean().optional(),
         overwriteExisting: external_exports.boolean().optional()
       },
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false }
     },
     async ({ action, query, limit, style, filePath, brand, ops, outputPath, inPlace, overwriteExisting }) => {
       try {
@@ -68685,8 +70252,23 @@ function registerV2Tools(server, options) {
           return jsonError("MISSING_OPS", 'action="patchDeck" requires a non-empty ops array');
         }
         const parsedOps = external_exports.array(DeckPatchOpSchema).min(1).parse(ops);
-        const livePresentations = await options.bridge.listPresentations().catch(() => []);
-        const activeLiveFilePaths = livePresentations.map((p) => p.filePath).filter((p) => typeof p === "string" && p.length > 0);
+        let activeLiveFilePaths;
+        try {
+          const livePresentations = await options.bridge.listPresentations();
+          activeLiveFilePaths = livePresentations.map((p) => p.filePath).filter((p) => typeof p === "string" && p.length > 0);
+        } catch (discoveryErr) {
+          const msg = discoveryErr instanceof Error ? discoveryErr.message : String(discoveryErr);
+          const daemonAbsent = msg.includes("SOCKET_NOT_FOUND") || msg.includes("RUNTIME_DIR_MISSING");
+          const mayConflictWithOpenFile = inPlace === true || overwriteExisting === true;
+          if (!daemonAbsent || mayConflictWithOpenFile) {
+            return jsonError(
+              "LIVE_DISCOVERY_FAILED",
+              `Refusing to patch "${filePath}" because live presentation discovery failed (${msg}). Verify the bridge daemon or write to a new non-conflicting outputPath.`,
+              { daemonAbsent, inPlace: Boolean(inPlace), overwriteExisting: Boolean(overwriteExisting) }
+            );
+          }
+          activeLiveFilePaths = [];
+        }
         const result = await patchPptxDeck({
           filePath,
           ops: parsedOps,
@@ -68695,15 +70277,16 @@ function registerV2Tools(server, options) {
           ...overwriteExisting !== void 0 ? { overwriteExisting } : {},
           activeLiveFilePaths
         });
-        verdictStore.invalidate(`file:${result.outputPath}`);
+        await options.bridge.invalidateVerdicts(`file:${result.outputPath}`);
+        localVerdictStore.invalidate(`file:${result.outputPath}`);
         return jsonOk({ ok: true, ...result });
       } catch (err) {
         const e = classifyError(err);
-        return jsonError(e.code, e.message);
+        return jsonError(e.code, e.message, e.details);
       }
     }
   );
-  return { verdictStore };
+  return { verdictStore: localVerdictStore };
 }
 
 // server/version-check.ts
@@ -68903,7 +70486,8 @@ var activeBridgeClient = useSharedDaemonClient ? new DaemonBridgeClient(daemonSo
     socketPath: "in-process",
     connections: 0
   },
-  coordinator
+  coordinator,
+  sharedVerdictStore
 );
 function createMcpServer(getSessionId, getActiveSessionCount) {
   const mcpServer = new McpServer({
@@ -69164,18 +70748,29 @@ if (bridgeActive) {
       const shutdownDaemon = async () => {
         if (shuttingDown) return;
         shuttingDown = true;
+        const forceTimer = setTimeout(() => process.exit(0), 1500);
+        forceTimer.unref();
         console.error("Shutting down shared bridge daemon...");
         try {
           await ipcHandle?.close();
         } catch {
         }
+        for (const client of wss.clients) {
+          try {
+            client.terminate();
+          } catch {
+          }
+        }
         wss.close();
+        if (typeof bridgeServer.closeAllConnections === "function") {
+          bridgeServer.closeAllConnections();
+        }
         bridgeServer.close(() => process.exit(0));
-        setTimeout(() => process.exit(0), 1500).unref();
       };
       startDaemonIpcServer({
         pool,
         coordinator,
+        verdictStore: sharedVerdictStore,
         serverVersion: PKG_VERSION,
         bridgePort: BRIDGE_PORT,
         bridgeTls,

@@ -3,13 +3,19 @@ import { resolve } from 'node:path'
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import JSZip from 'jszip'
 import { z } from 'zod'
-import { searchIcons } from '../icons.ts'
+import { CommandOutcomeError } from '../bridge.ts'
+import { buildChartRelationship, buildChartXml, buildGraphicFrame, resolveChartPosition } from '../chart-builder.ts'
+import { buildSvgUrl, parseIconId, recolorSvg, searchIcons } from '../icons.ts'
+import { buildNotesInjection } from '../notes-helpers.ts'
+import { buildEditedZipBase64, extractZipFiles, listZipPaths } from '../xml-helpers.ts'
 import { type ComposeSlideInput, composeSlide } from './compose.ts'
 import { type BridgeClient, diagnoseBridgeStatus } from './daemon.ts'
 import {
   captureLiveSlidePngBase64,
+  exportLiveOoxmlBuffer,
   loadDeckFromTarget,
   parseSlideSelection,
+  queryLiveCanvasDimensions,
   readLiveDeckModel,
 } from './live-extractor.ts'
 import { extractDeckModelFromFile, validateZipLimits } from './offline-extractor.ts'
@@ -26,6 +32,7 @@ import {
   ModelFamilySchema,
   recommendedReviewerFamilies,
   VerdictStore,
+  VISUAL_VERDICT_JSON_SCHEMA,
   VisualVerdictInputSchema,
 } from './quality-engine.ts'
 import { type QualityProfile, resolveQualityProfile } from './quality-profile.ts'
@@ -37,17 +44,19 @@ import {
   compileDeckSdkScript,
   getSdkReference,
   MAX_BATCH_COMMANDS,
+  MAX_SCRIPT_RESULT_BYTES,
   MAX_SCRIPT_TIMEOUT_MS,
+  type SdkQuerySlice,
 } from './sdk.ts'
 
 // ---------------------------------------------------------------------------
 // PowerPoint MCP v2 — 7 Orthogonal Tools
 //   1. deck_status  (readOnly)
 //   2. deck_read    (readOnly)
-//   3. deck_edit    (mutating)
-//   4. deck_exec    (mutating)
+//   3. deck_edit    (mutating, destructiveHint: true)
+//   4. deck_exec    (mutating, destructiveHint: true)
 //   5. deck_render  (readOnly)
-//   6. deck_check   (tiered quality gate + closed-loop cross-family verdict)
+//   6. deck_check   (tiered quality gate + daemon-shared cross-family verdict)
 //   7. deck_assets  (icons, image inspection, brand packs, offline patchDeck)
 //
 // Pure structured JSON responses (#107), 1-based slide numbers, MCP annotations (#52).
@@ -92,6 +101,8 @@ const ExpectedRevisionSchema = z
   .describe('Revision CAS guard')
 
 const DECK_LEVEL_LIVE_UNSUPPORTED_OPS = new Set(['hideSlide', 'unhideSlide', 'setThemeColors', 'setThemeFonts'])
+const MAX_IMAGE_FETCH_BYTES = 20 * 1024 * 1024 // 20 MiB
+const MAX_SEARCH_REGEX_LEN = 256
 
 function parseExpectedLiveRevision(rev: number | string | undefined): number | undefined {
   if (rev === undefined) return undefined
@@ -125,7 +136,30 @@ function jsonError(code: string, message: string, details?: Record<string, unkno
   }
 }
 
-function classifyError(err: unknown): { code: string; message: string } {
+function classifyError(err: unknown): { code: string; message: string; details?: Record<string, unknown> } {
+  // P1-11: Preserve structured bridge CommandOutcomeError safety metadata through MCP
+  if (err instanceof CommandOutcomeError) {
+    if (err.outcome === 'unknown') {
+      return {
+        code: 'COMMAND_OUTCOME_UNKNOWN',
+        message: err.message,
+        details: {
+          outcome: 'unknown',
+          safeToRetry: false,
+          requiresFreshRead: true,
+        },
+      }
+    }
+    return {
+      code: 'COMMAND_NEVER_STARTED',
+      message: err.message,
+      details: {
+        outcome: 'never-started',
+        safeToRetry: true,
+        requiresFreshRead: false,
+      },
+    }
+  }
   const msg = err instanceof Error ? err.message : String(err)
   const prefixMatch = /^([A-Z][A-Z0-9_]{2,}):\s*(.*)$/.exec(msg)
   if (prefixMatch) {
@@ -136,10 +170,25 @@ function classifyError(err: unknown): { code: string; message: string } {
 
 const MAX_XML_PART_FILE_BYTES = 100 * 1024 * 1024 // 100 MiB zip ceiling
 
-async function readOoxmlPartFromFile(filePath: string, partPath: string): Promise<string> {
+function assertSafePartPath(partPath: string): void {
   if (!partPath || partPath.startsWith('/') || partPath.includes('..') || partPath.includes('\\')) {
     throw new Error(`INVALID_PART_PATH: Part path "${partPath}" must be a relative OOXML entry without traversal`)
   }
+}
+
+async function readOoxmlPartFromBuffer(buf: Buffer, partPath: string, label: string): Promise<string> {
+  assertSafePartPath(partPath)
+  const zip = await JSZip.loadAsync(buf)
+  await validateZipLimits(zip)
+  const entry = zip.file(partPath)
+  if (!entry) {
+    throw new Error(`PART_NOT_FOUND: OOXML part "${partPath}" does not exist in ${label}`)
+  }
+  return entry.async('string')
+}
+
+async function readOoxmlPartFromFile(filePath: string, partPath: string): Promise<string> {
+  assertSafePartPath(partPath)
   const abs = resolve(filePath)
   if (!existsSync(abs)) {
     throw new Error(`FILE_NOT_FOUND: "${abs}" does not exist`)
@@ -148,17 +197,551 @@ async function readOoxmlPartFromFile(filePath: string, partPath: string): Promis
   if (st.size > MAX_XML_PART_FILE_BYTES) {
     throw new Error(`FILE_TOO_LARGE: "${abs}" (${st.size} bytes) exceeds ${MAX_XML_PART_FILE_BYTES}-byte limit`)
   }
-  const zip = await JSZip.loadAsync(readFileSync(abs))
-  await validateZipLimits(zip)
-  const entry = zip.file(partPath)
-  if (!entry) {
-    throw new Error(`PART_NOT_FOUND: OOXML part "${partPath}" does not exist in "${abs}"`)
-  }
-  return entry.async('string')
+  return readOoxmlPartFromBuffer(readFileSync(abs), partPath, `"${abs}"`)
 }
 
+// ---------------------------------------------------------------------------
+// Server-side Media/Icon preparation & OOXML Notes/Chart Plan Executor
+// ---------------------------------------------------------------------------
+
+async function fetchBufferWithLimit(url: string, maxBytes: number): Promise<Buffer> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 15_000)
+  try {
+    const resp = await fetch(url, { signal: controller.signal })
+    if (!resp.ok) {
+      throw new Error(`MEDIA_FETCH_FAILED: HTTP ${resp.status} ${resp.statusText} for ${url}`)
+    }
+    const buf = Buffer.from(await resp.arrayBuffer())
+    if (buf.byteLength > maxBytes) {
+      throw new Error(`MEDIA_TOO_LARGE: Downloaded asset (${buf.byteLength} bytes) exceeds ${maxBytes}-byte limit`)
+    }
+    return buf
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+async function prepareAddinBatchOp(op: BatchOp): Promise<Record<string, unknown>> {
+  if (op.op === 'insertImage') {
+    let rawBuf: Buffer
+    if (op.sourceType === 'file') {
+      // Validate existence, format, and size via inspectLocalImage before reading
+      inspectLocalImage(op.source)
+      rawBuf = readFileSync(resolve(op.source))
+    } else if (op.sourceType === 'url') {
+      rawBuf = await fetchBufferWithLimit(op.source, MAX_IMAGE_FETCH_BYTES)
+    } else {
+      rawBuf = Buffer.from(op.source, 'base64')
+      if (rawBuf.byteLength === 0 || rawBuf.byteLength > MAX_IMAGE_FETCH_BYTES) {
+        throw new Error(`INVALID_IMAGE_DATA: Base64 image payload must be 1..${MAX_IMAGE_FETCH_BYTES} bytes`)
+      }
+    }
+    let base64Data = rawBuf.toString('base64')
+    if (op.color) {
+      const svgText = rawBuf.toString('utf8')
+      if (!svgText.trimStart().startsWith('<svg') && !svgText.trimStart().startsWith('<?xml')) {
+        throw new Error('INVALID_IMAGE_COLOR: color tinting is only supported for SVG images')
+      }
+      base64Data = Buffer.from(recolorSvg(svgText, op.color), 'utf8').toString('base64')
+    }
+    return {
+      op: 'insertImage',
+      ...(op.slide !== undefined ? { slide: op.slide } : {}),
+      ...(op.slideId ? { slideId: op.slideId } : {}),
+      base64Data,
+      ...(op.left !== undefined ? { left: op.left } : {}),
+      ...(op.top !== undefined ? { top: op.top } : {}),
+      ...(op.width !== undefined ? { width: op.width } : {}),
+      ...(op.height !== undefined ? { height: op.height } : {}),
+    }
+  }
+
+  if (op.op === 'insertIcon') {
+    let svgUrl: string
+    let resolvedIconId: string
+    if (op.iconId) {
+      const parsed = parseIconId(op.iconId)
+      svgUrl = buildSvgUrl(parsed.snakeName, parsed.isMono)
+      resolvedIconId = op.iconId
+    } else {
+      const matches = await searchIcons(op.query!, 1, op.style)
+      if (matches.length === 0) {
+        throw new Error(`ICON_NOT_FOUND: No Fluent UI icon matched query "${op.query}"`)
+      }
+      svgUrl = matches[0]!.svgUrl
+      resolvedIconId = matches[0]!.id
+    }
+    const svgBuf = await fetchBufferWithLimit(svgUrl, 2 * 1024 * 1024)
+    let svgText = svgBuf.toString('utf8')
+    if (op.color) {
+      svgText = recolorSvg(svgText, op.color)
+    }
+    return {
+      op: 'insertImage',
+      ...(op.slide !== undefined ? { slide: op.slide } : {}),
+      ...(op.slideId ? { slideId: op.slideId } : {}),
+      base64Data: Buffer.from(svgText, 'utf8').toString('base64'),
+      iconId: resolvedIconId,
+      ...(op.left !== undefined ? { left: op.left } : {}),
+      ...(op.top !== undefined ? { top: op.top } : {}),
+      ...(op.width !== undefined ? { width: op.width } : {}),
+      ...(op.height !== undefined ? { height: op.height } : {}),
+    }
+  }
+
+  return { ...op }
+}
+
+/**
+ * Resolve a slide reference (`slide` 1-based or `slideId` including `$created:N` / `$lastCreated`)
+ * and export the single slide's OOXML zip base64 via Office.js `slide.exportAsBase64()`.
+ */
+async function exportSingleLiveSlideForOoxml(
+  bridge: BridgeClient,
+  presentationId: string,
+  targetRef: { slide?: number; slideId?: string },
+): Promise<{ base64: string; slideId: string; slideIndex: number }> {
+  const code = `
+const slides = context.presentation.slides;
+slides.load('items');
+await context.sync();
+let slide = null;
+let slideIndex = -1;
+const reqSlideId = ${JSON.stringify(targetRef.slideId ?? null)};
+const reqSlideNum = ${JSON.stringify(targetRef.slide ?? null)};
+if (reqSlideId) {
+  for (let i = 0; i < slides.items.length; i++) {
+    if (slides.items[i].id === reqSlideId) {
+      slide = slides.items[i];
+      slideIndex = i;
+      break;
+    }
+  }
+  if (!slide) throw new Error('Slide id "' + reqSlideId + '" not found');
+} else {
+  const idx = (reqSlideNum || 1) - 1;
+  if (idx < 0 || idx >= slides.items.length) {
+    throw new Error('Slide ' + reqSlideNum + ' out of range (1..' + slides.items.length + ')');
+  }
+  slide = slides.items[idx];
+  slideIndex = idx;
+}
+if (typeof slide.exportAsBase64 !== 'function') {
+  throw new Error('UNSUPPORTED_HOST_CAPABILITY: PowerPointApi 1.8 slide.exportAsBase64 is not supported on this host');
+}
+const exported = slide.exportAsBase64();
+await context.sync();
+return { base64: exported.value, slideId: slide.id, slideIndex };
+`
+  const res = await bridge.sendCommand('executeCode', { code }, presentationId)
+  const data = res.data as { base64?: string; slideId?: string; slideIndex?: number } | null
+  if (!data || typeof data.base64 !== 'string' || typeof data.slideId !== 'string') {
+    throw new Error('SLIDE_EXPORT_FAILED: Live PowerPoint did not return valid single-slide OOXML base64')
+  }
+  return { base64: data.base64, slideId: data.slideId, slideIndex: data.slideIndex ?? 0 }
+}
+
+/**
+ * Atomic insert-before-delete reimport of a patched single slide (CH05):
+ * 1. Insert modified slide right after the original (`targetSlideId: originalSlideId`).
+ * 2. Verify slide count increased by 1 and identify the new slide's stable ID.
+ * 3. Delete the original slide ONLY after insertion succeeds, verifying slide count restored.
+ */
+async function reimportSingleLiveSlideAtomic(
+  bridge: BridgeClient,
+  presentationId: string,
+  originalSlideId: string,
+  modifiedBase64: string,
+  expectedRevision?: number,
+): Promise<{ newSlideId: string; revision: number }> {
+  const code = `
+const slides = context.presentation.slides;
+slides.load('items');
+await context.sync();
+const countBefore = slides.items.length;
+const beforeIds = new Set(slides.items.map((s) => s.id));
+let originalSlide = null;
+for (let i = 0; i < slides.items.length; i++) {
+  if (slides.items[i].id === ${JSON.stringify(originalSlideId)}) {
+    originalSlide = slides.items[i];
+    break;
+  }
+}
+if (!originalSlide) {
+  throw new Error('Original slide "' + ${JSON.stringify(originalSlideId)} + '" not found for atomic reimport');
+}
+if (typeof context.presentation.insertSlidesFromBase64 !== 'function') {
+  throw new Error('UNSUPPORTED_HOST_CAPABILITY: PowerPointApi 1.8 insertSlidesFromBase64 is not supported on this host');
+}
+// Step 1: Insert modified slide BEFORE deleting original (CH05 atomicity)
+context.presentation.insertSlidesFromBase64(${JSON.stringify(modifiedBase64)}, {
+  formatting: 'KeepSourceFormatting',
+  targetSlideId: originalSlide.id,
+});
+await context.sync();
+slides.load('items');
+await context.sync();
+if (slides.items.length !== countBefore + 1) {
+  throw new Error('Atomic reimport insert failed: expected ' + (countBefore + 1) + ' slides, got ' + slides.items.length);
+}
+const inserted = slides.items.find((s) => !beforeIds.has(s.id));
+const newSlideId = inserted ? inserted.id : slides.items[slides.items.length - 1].id;
+
+// Step 2: Delete original slide now that replacement is safely present
+let delTarget = null;
+for (let j = 0; j < slides.items.length; j++) {
+  if (slides.items[j].id === ${JSON.stringify(originalSlideId)}) {
+    delTarget = slides.items[j];
+    break;
+  }
+}
+if (delTarget) {
+  delTarget.delete();
+  await context.sync();
+}
+slides.load('items');
+await context.sync();
+if (slides.items.length !== countBefore) {
+  throw new Error('Atomic reimport cleanup failed: expected ' + countBefore + ' slides, got ' + slides.items.length);
+}
+return { newSlideId, slideCount: slides.items.length };
+`
+  const tx = await bridge.executeTransaction({
+    action: 'executeCode',
+    params: { code },
+    presentationId,
+    ...(expectedRevision !== undefined ? { expectedRevision } : {}),
+    mutating: true,
+  })
+  const data = (tx.data ?? {}) as { newSlideId?: string }
+  return {
+    newSlideId: data.newSlideId ?? originalSlideId,
+    revision: tx.revision,
+  }
+}
+
+async function applyOoxmlOpOnLiveSlide(
+  bridge: BridgeClient,
+  presentationId: string,
+  op: Extract<BatchOp, { op: 'setNotes' | 'insertChart' }>,
+  resolvedRef: { slide?: number; slideId?: string },
+  expectedRevision?: number,
+): Promise<{ slideId: string; newSlideId: string; revision: number; extra: Record<string, unknown> }> {
+  const exported = await exportSingleLiveSlideForOoxml(bridge, presentationId, resolvedRef)
+  const { zip } = await extractZipFiles(exported.base64)
+
+  let files: Record<string, string>
+  let extra: Record<string, unknown>
+
+  if (op.op === 'setNotes') {
+    const relsPath = 'ppt/slides/_rels/slide1.xml.rels'
+    const slideRelsXml = zip.file(relsPath)
+      ? await zip.file(relsPath)!.async('string')
+      : '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>'
+    files = buildNotesInjection(slideRelsXml, op.text)
+    extra = { notesLength: op.text.length }
+  } else {
+    // op.op === 'insertChart' — reuses proven server/chart-builder.ts OOXML generator
+    const existingPaths = listZipPaths(zip)
+    const chartNums = existingPaths
+      .filter((p) => p.startsWith('ppt/charts/chart') && p.endsWith('.xml'))
+      .map((p) => {
+        const m = p.match(/chart(\d+)\.xml$/)
+        return m ? Number(m[1]) : 0
+      })
+    const nextChartNum = chartNums.length > 0 ? Math.max(...chartNums) + 1 : 1
+    const chartFileName = `chart${nextChartNum}.xml`
+    const chartZipPath = `ppt/charts/${chartFileName}`
+
+    const relsPath = 'ppt/slides/_rels/slide1.xml.rels'
+    const relsContent = zip.file(relsPath)
+      ? await zip.file(relsPath)!.async('string')
+      : '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>'
+    const rIdNums = [...relsContent.matchAll(/Id="rId(\d+)"/g)].map((m) => Number(m[1]))
+    const rId = `rId${(rIdNums.length > 0 ? Math.max(...rIdNums) : 0) + 1}`
+
+    const chartXml = buildChartXml(op.chartType, op.title, op.categories, op.series, op.options)
+    const slideXmlPath = 'ppt/slides/slide1.xml'
+    const slideXmlEntry = zip.file(slideXmlPath)
+    if (!slideXmlEntry) {
+      throw new Error('INVALID_SLIDE_ZIP: Exported single slide zip missing ppt/slides/slide1.xml')
+    }
+    const slideXml = await slideXmlEntry.async('string')
+    const emuPos = resolveChartPosition({
+      ...(op.left !== undefined ? { left: op.left } : {}),
+      ...(op.top !== undefined ? { top: op.top } : {}),
+      ...(op.width !== undefined ? { width: op.width } : {}),
+      ...(op.height !== undefined ? { height: op.height } : {}),
+    })
+    const shapeIds = [...slideXml.matchAll(/id="(\d+)"/g)].map((m) => Number(m[1]))
+    const nextShapeId = shapeIds.length > 0 ? Math.max(...shapeIds) + 1 : 100
+    const graphicFrame = buildGraphicFrame(rId, emuPos, `Chart ${nextChartNum}`, nextShapeId)
+    const modifiedSlideXml = slideXml.replace('</p:spTree>', `${graphicFrame}</p:spTree>`)
+    const relEntry = buildChartRelationship(rId, `../charts/${chartFileName}`)
+    const modifiedRels = relsContent.replace('</Relationships>', `${relEntry}</Relationships>`)
+
+    files = {
+      [slideXmlPath]: modifiedSlideXml,
+      [chartZipPath]: chartXml,
+      [relsPath]: modifiedRels,
+    }
+    extra = {
+      chartType: op.chartType,
+      title: op.title,
+      chartFile: chartZipPath,
+      seriesCount: op.series.length,
+    }
+  }
+
+  const { base64: modifiedBase64 } = await buildEditedZipBase64(exported.base64, files)
+  const reimported = await reimportSingleLiveSlideAtomic(
+    bridge,
+    presentationId,
+    exported.slideId,
+    modifiedBase64,
+    expectedRevision,
+  )
+  return {
+    slideId: exported.slideId,
+    newSlideId: reimported.newSlideId,
+    revision: reimported.revision,
+    extra,
+  }
+}
+
+interface PlanExecutionOutcome {
+  presentationId: string
+  revision: number
+  completed: Array<Record<string, unknown>>
+  failed: Record<string, unknown> | null
+  unattempted: Array<{ batchIndex: number; publicOpIndex: number; op: string }>
+  partiallyCompletedPublicOpIndices: number[]
+}
+
+function isOoxmlOp(op: BatchOp): op is Extract<BatchOp, { op: 'setNotes' | 'insertChart' }> {
+  return op.op === 'setNotes' || op.op === 'insertChart'
+}
+
+/**
+ * Execute a validated plan of Office.js batch ops + OOXML ops (`setNotes`, `insertChart`)
+ * with stable `$created:N` ref tracking, CAS revision threading, partial-failure reporting,
+ * and exact `publicOpIndex` <-> `batchIndex` mapping (P1-03, P1-04, P1-05, P2-16).
+ */
+async function executeValidatedPlan(params: {
+  bridge: BridgeClient
+  ops: BatchOp[]
+  opIndexMap: number[]
+  presentationId?: string
+  expectedRevision?: number
+}): Promise<PlanExecutionOutcome> {
+  const { bridge, ops, opIndexMap } = params
+  const refIdToSlideId = new Map<string, string>()
+  let lastCreatedSlideId: string | null = null
+  let activePresentationId = params.presentationId
+  let currentExpectedRev = params.expectedRevision
+  let latestRevision = params.expectedRevision ?? 0
+
+  const completed: Array<Record<string, unknown>> = []
+  let failed: Record<string, unknown> | null = null
+  const unattempted: Array<{ batchIndex: number; publicOpIndex: number; op: string }> = []
+
+  const resolveOpSlideRef = <T extends Record<string, unknown>>(opObj: T): T => {
+    const out: Record<string, unknown> = { ...opObj }
+    if (typeof out.slideId === 'string') {
+      if (out.slideId === '$lastCreated' && lastCreatedSlideId) {
+        out.slideId = lastCreatedSlideId
+      } else if (refIdToSlideId.has(out.slideId)) {
+        out.slideId = refIdToSlideId.get(out.slideId)!
+      }
+    }
+    if (typeof out.insertAfterSlideId === 'string') {
+      if (out.insertAfterSlideId === '$lastCreated' && lastCreatedSlideId) {
+        out.insertAfterSlideId = lastCreatedSlideId
+      } else if (refIdToSlideId.has(out.insertAfterSlideId)) {
+        out.insertAfterSlideId = refIdToSlideId.get(out.insertAfterSlideId)!
+      }
+    }
+    return out as T
+  }
+
+  const markRemainingUnattempted = (fromIdx: number) => {
+    for (let u = fromIdx; u < ops.length; u++) {
+      unattempted.push({
+        batchIndex: u,
+        publicOpIndex: opIndexMap[u] ?? u,
+        op: ops[u]!.op,
+      })
+    }
+  }
+
+  let cursor = 0
+  while (cursor < ops.length) {
+    const current = ops[cursor]!
+
+    if (isOoxmlOp(current)) {
+      // Resolve target presentation ID if this is the very first op
+      if (!activePresentationId) {
+        const list = await bridge.listPresentations()
+        if (list.length === 1) {
+          activePresentationId = list[0]!.presentationId
+        } else if (list.length === 0) {
+          throw new Error('NO_PRESENTATION: No live PowerPoint presentation connected')
+        } else {
+          throw new Error(
+            `AMBIGUOUS_TARGET: Multiple presentations connected (${list.map((p) => p.presentationId).join(', ')}); pass target.presentationId`,
+          )
+        }
+      }
+
+      const resolved = resolveOpSlideRef(current)
+      const origRefToken = typeof current.slideId === 'string' ? current.slideId : null
+      try {
+        const ooxmlRes = await applyOoxmlOpOnLiveSlide(
+          bridge,
+          activePresentationId,
+          resolved,
+          {
+            ...(resolved.slide !== undefined ? { slide: resolved.slide } : {}),
+            ...(resolved.slideId ? { slideId: resolved.slideId } : {}),
+          },
+          currentExpectedRev,
+        )
+        latestRevision = ooxmlRes.revision
+        currentExpectedRev = ooxmlRes.revision
+        // Update ref mappings if the slide's ID changed after atomic reimport
+        if (origRefToken && (origRefToken === '$lastCreated' || origRefToken.startsWith('$created:'))) {
+          refIdToSlideId.set(origRefToken, ooxmlRes.newSlideId)
+          if (lastCreatedSlideId === ooxmlRes.slideId) lastCreatedSlideId = ooxmlRes.newSlideId
+        }
+        for (const [k, v] of refIdToSlideId.entries()) {
+          if (v === ooxmlRes.slideId) refIdToSlideId.set(k, ooxmlRes.newSlideId)
+        }
+        completed.push({
+          batchIndex: cursor,
+          publicOpIndex: opIndexMap[cursor] ?? cursor,
+          op: current.op,
+          slideId: ooxmlRes.newSlideId,
+          ...ooxmlRes.extra,
+        })
+        cursor++
+      } catch (err) {
+        failed = {
+          batchIndex: cursor,
+          publicOpIndex: opIndexMap[cursor] ?? cursor,
+          op: current.op,
+          message: err instanceof Error ? err.message : String(err),
+        }
+        markRemainingUnattempted(cursor + 1)
+        break
+      }
+      continue
+    }
+
+    // Collect contiguous non-OOXML Office.js batch segment
+    const segStart = cursor
+    while (cursor < ops.length && !isOoxmlOp(ops[cursor]!)) {
+      cursor++
+    }
+    const segOps = ops.slice(segStart, cursor)
+
+    // Prepare media/icon ops server-side before dispatching the segment
+    const preparedSeg: Array<Record<string, unknown>> = []
+    let prepFailed = false
+    for (let s = 0; s < segOps.length; s++) {
+      const globalIdx = segStart + s
+      try {
+        const prepared = await prepareAddinBatchOp(resolveOpSlideRef(segOps[s]!))
+        preparedSeg.push(prepared)
+      } catch (prepErr) {
+        failed = {
+          batchIndex: globalIdx,
+          publicOpIndex: opIndexMap[globalIdx] ?? globalIdx,
+          op: segOps[s]!.op,
+          message: prepErr instanceof Error ? prepErr.message : String(prepErr),
+        }
+        markRemainingUnattempted(globalIdx + 1)
+        prepFailed = true
+        break
+      }
+    }
+    if (prepFailed) break
+
+    const tx = await bridge.executeTransaction({
+      action: 'executeBatch',
+      params: { ops: preparedSeg },
+      ...(activePresentationId ? { presentationId: activePresentationId } : {}),
+      ...(currentExpectedRev !== undefined ? { expectedRevision: currentExpectedRev } : {}),
+      mutating: true,
+    })
+    activePresentationId = tx.presentationId
+    latestRevision = tx.revision
+    currentExpectedRev = tx.revision
+
+    const batchData = (tx.data ?? {}) as {
+      completed?: Array<Record<string, unknown>>
+      failed?: { index?: number; op?: string; message?: string } | null
+      unattempted?: number[]
+    }
+
+    for (const item of batchData.completed ?? []) {
+      const localIdx = typeof item.index === 'number' ? item.index : 0
+      const globalIdx = segStart + localIdx
+      if (typeof item.slideId === 'string') {
+        const origOp = segOps[localIdx]
+        if (origOp && (origOp.op === 'addSlide' || origOp.op === 'duplicateSlide')) {
+          lastCreatedSlideId = item.slideId
+          if (origOp.refId) {
+            refIdToSlideId.set(origOp.refId, item.slideId)
+          }
+        }
+      }
+      completed.push({
+        ...item,
+        batchIndex: globalIdx,
+        publicOpIndex: opIndexMap[globalIdx] ?? globalIdx,
+      })
+    }
+
+    if (batchData.failed) {
+      const localFailIdx = typeof batchData.failed.index === 'number' ? batchData.failed.index : 0
+      const globalFailIdx = segStart + localFailIdx
+      failed = {
+        ...batchData.failed,
+        batchIndex: globalFailIdx,
+        publicOpIndex: opIndexMap[globalFailIdx] ?? globalFailIdx,
+      }
+      markRemainingUnattempted(globalFailIdx + 1)
+      break
+    }
+  }
+
+  // Identify any public op (e.g. a `compose` op) that partially completed before failing
+  const completedPublicSet = new Set(completed.map((c) => c.publicOpIndex as number))
+  const unattemptedOrFailedPublicSet = new Set(unattempted.map((u) => u.publicOpIndex))
+  if (failed && typeof failed.publicOpIndex === 'number') {
+    unattemptedOrFailedPublicSet.add(failed.publicOpIndex)
+  }
+  const partiallyCompletedPublicOpIndices = [...completedPublicSet]
+    .filter((idx) => unattemptedOrFailedPublicSet.has(idx))
+    .sort((a, b) => a - b)
+
+  return {
+    presentationId: activePresentationId ?? '',
+    revision: latestRevision,
+    completed,
+    failed,
+    unattempted,
+    partiallyCompletedPublicOpIndices,
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Register the 7 Orthogonal v2 MCP Tools
+// ---------------------------------------------------------------------------
+
 export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptions): { verdictStore: VerdictStore } {
-  const verdictStore = options.verdictStore ?? new VerdictStore()
+  const localVerdictStore = options.verdictStore ?? new VerdictStore()
 
   // -------------------------------------------------------------------------
   // 1. deck_status (readOnly)
@@ -183,7 +766,7 @@ export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptio
         return jsonOk(report)
       } catch (err) {
         const e = classifyError(err)
-        return jsonError(e.code, e.message)
+        return jsonError(e.code, e.message, e.details)
       }
     },
   )
@@ -201,16 +784,25 @@ export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptio
         slides: SlidesSelectSchema,
         fields: z.array(z.string().min(1)).optional(),
         query: z.string().optional(),
+        regex: z.boolean().optional(),
         partPath: z.string().optional(),
       },
       annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
     },
-    async ({ view, target, slides, fields, query, partPath }) => {
+    async ({ view, target, slides, fields, query, regex, partPath }) => {
       try {
         if (view === 'sdk') {
-          const validSlices = new Set(['all', 'slide', 'layout', 'shapes', 'tables'])
-          const slice =
-            query && validSlices.has(query) ? (query as 'all' | 'slide' | 'layout' | 'shapes' | 'tables') : 'all'
+          const validSlices = new Set<SdkQuerySlice>([
+            'all',
+            'slide',
+            'layout',
+            'shapes',
+            'tables',
+            'charts',
+            'media',
+            'notes',
+          ])
+          const slice = query && validSlices.has(query as SdkQuerySlice) ? (query as SdkQuerySlice) : 'all'
           return jsonOk(getSdkReference(slice))
         }
 
@@ -222,6 +814,23 @@ export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptio
             const xml = await readOoxmlPartFromFile(target.filePath, partPath)
             return jsonOk({ source: 'file', filePath: resolve(target.filePath), partPath, xml })
           }
+          // P1-08: Prefer current live in-memory OOXML export via getFileAsync first
+          const liveExport = await exportLiveOoxmlBuffer(options.bridge, target?.presentationId)
+          if (liveExport) {
+            const xml = await readOoxmlPartFromBuffer(
+              liveExport.buffer,
+              partPath,
+              `live presentation "${liveExport.presentationId}"`,
+            )
+            return jsonOk({
+              source: 'live-ooxml',
+              presentationId: liveExport.presentationId,
+              revision: `live-r${liveExport.revision}`,
+              partPath,
+              xml,
+            })
+          }
+          // Fallback to saved file on disk ONLY with explicit provenance + warning
           const presentations = await options.bridge.listPresentations().catch(() => [])
           const matched = target?.presentationId
             ? presentations.find((p) => p.presentationId === target.presentationId)
@@ -229,7 +838,9 @@ export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptio
           if (matched?.filePath && existsSync(matched.filePath)) {
             const xml = await readOoxmlPartFromFile(matched.filePath, partPath)
             return jsonOk({
-              source: 'live-file-backed',
+              source: 'saved-file-on-disk',
+              warning:
+                'Live OOXML export (getFileAsync) is unavailable on this host; XML was read from the saved file on disk and may omit unsaved live edits.',
               presentationId: matched.presentationId,
               filePath: matched.filePath,
               partPath,
@@ -237,8 +848,8 @@ export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptio
             })
           }
           return jsonError(
-            'UNSUPPORTED_TARGET_OP',
-            'view="xml" requires target.filePath or a saved file-backed live presentation.',
+            'UNSUPPORTED_LIVE_XML',
+            'view="xml" requires live getFileAsync support, target.filePath, or a saved file-backed presentation.',
           )
         }
 
@@ -248,16 +859,26 @@ export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptio
         if (view === 'summary') {
           return jsonOk({
             source: deck.source,
+            ...(loaded.extractionMode ? { extractionMode: loaded.extractionMode } : {}),
             ...(loaded.presentationId ? { presentationId: loaded.presentationId } : {}),
             ...(deck.filePath ? { filePath: deck.filePath } : {}),
             revision: deck.revision,
             slideWidth: deck.slideWidth,
             slideHeight: deck.slideHeight,
             slideCount: deck.slides.length,
+            themeResolved: deck.themeResolved,
             theme: {
+              name: deck.theme.name,
+              masterIndex: deck.theme.masterIndex,
               fonts: deck.theme.fonts,
               colors: deck.theme.colors,
             },
+            themes: deck.themes.map((t) => ({
+              name: t.name,
+              masterIndex: t.masterIndex,
+              fonts: t.fonts,
+              colors: t.colors,
+            })),
             slides: deck.slides.map((s) => {
               const titleShape =
                 s.shapes.find((sh) => sh.placeholder?.type === 'title' || sh.placeholder?.type === 'ctrTitle') ??
@@ -270,6 +891,7 @@ export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptio
                 shapeCount: s.shapes.length,
                 hasNotes: Boolean(s.notes && s.notes.trim().length > 0),
                 hidden: s.hidden,
+                hiddenResolved: s.hiddenResolved,
               }
             }),
           })
@@ -287,6 +909,7 @@ export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptio
           return jsonOk({
             source: deck.source,
             revision: deck.revision,
+            themeResolved: deck.themeResolved,
             theme: deck.theme,
             themes: deck.themes,
           })
@@ -312,7 +935,26 @@ export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptio
           if (!query || query.trim().length === 0) {
             return jsonError('MISSING_QUERY', 'view="search" requires a non-empty query string')
           }
-          const needle = query.toLowerCase()
+          let matcher: (text: string) => boolean
+          if (regex) {
+            if (query.length > MAX_SEARCH_REGEX_LEN) {
+              return jsonError('INVALID_REGEX', `Regex pattern exceeds maximum length of ${MAX_SEARCH_REGEX_LEN} chars`)
+            }
+            let compiledRe: RegExp
+            try {
+              compiledRe = new RegExp(query, 'i')
+            } catch (reErr) {
+              return jsonError(
+                'INVALID_REGEX',
+                `Invalid regex pattern: ${reErr instanceof Error ? reErr.message : String(reErr)}`,
+              )
+            }
+            matcher = (text: string) => compiledRe.test(text)
+          } else {
+            const needle = query.toLowerCase()
+            matcher = (text: string) => text.toLowerCase().includes(needle)
+          }
+
           const matches: Array<{
             slide: number
             location: 'shape' | 'notes' | 'table'
@@ -321,11 +963,11 @@ export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptio
             snippet: string
           }> = []
           for (const s of selectedSlides) {
-            if (s.notes?.toLowerCase().includes(needle)) {
+            if (s.notes && matcher(s.notes)) {
               matches.push({ slide: s.slide, location: 'notes', snippet: s.notes.slice(0, 200) })
             }
             for (const sh of s.shapes) {
-              if (sh.text?.fullText.toLowerCase().includes(needle)) {
+              if (sh.text && matcher(sh.text.fullText)) {
                 matches.push({
                   slide: s.slide,
                   location: 'shape',
@@ -336,7 +978,7 @@ export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptio
               }
               if (sh.table?.cells) {
                 const flat = sh.table.cells.map((r) => r.join(' | ')).join('\n')
-                if (flat.toLowerCase().includes(needle)) {
+                if (matcher(flat)) {
                   matches.push({
                     slide: s.slide,
                     location: 'table',
@@ -352,6 +994,7 @@ export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptio
             source: deck.source,
             revision: deck.revision,
             query,
+            regex: Boolean(regex),
             matchCount: matches.length,
             matches,
           })
@@ -364,6 +1007,9 @@ export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptio
           id: s.id,
           layout: s.layout,
           hidden: s.hidden,
+          hiddenResolved: s.hiddenResolved,
+          masterIndex: s.masterIndex,
+          masterIndexResolved: s.masterIndexResolved,
           background: s.background,
           ...(s.notes ? { notes: s.notes } : {}),
           shapes: fieldSet
@@ -379,21 +1025,23 @@ export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptio
 
         return jsonOk({
           source: deck.source,
+          ...(loaded.extractionMode ? { extractionMode: loaded.extractionMode } : {}),
           ...(loaded.presentationId ? { presentationId: loaded.presentationId } : {}),
           revision: deck.revision,
           slideWidth: deck.slideWidth,
           slideHeight: deck.slideHeight,
+          themeResolved: deck.themeResolved,
           slides: projectedSlides,
         })
       } catch (err) {
         const e = classifyError(err)
-        return jsonError(e.code, e.message)
+        return jsonError(e.code, e.message, e.details)
       }
     },
   )
 
   // -------------------------------------------------------------------------
-  // 3. deck_edit (mutating)
+  // 3. deck_edit (mutating, destructiveHint: true)
   // -------------------------------------------------------------------------
   server.registerTool(
     'deck_edit',
@@ -406,7 +1054,7 @@ export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptio
         skipLint: z.boolean().optional(),
         profile: z.record(z.string(), z.unknown()).optional(),
       },
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
     },
     async ({ ops, target, expectedRevision, skipLint, profile }) => {
       try {
@@ -418,7 +1066,19 @@ export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptio
         }
 
         const expectedRevNum = parseExpectedLiveRevision(expectedRevision)
+        const hasComposeOp = ops.some((raw) => raw.op === 'compose')
+
+        // P1-02: Resolve actual target presentation canvas dimensions BEFORE compiling compose ops
+        let targetPresentationId = target?.presentationId
+        let liveCanvas: { slideWidth: number; slideHeight: number } | null = null
+        if (hasComposeOp) {
+          const dims = await queryLiveCanvasDimensions(options.bridge, targetPresentationId)
+          targetPresentationId = dims.presentationId
+          liveCanvas = { slideWidth: dims.slideWidth, slideHeight: dims.slideHeight }
+        }
+
         const expandedOps: BatchOp[] = []
+        const opIndexMap: number[] = []
         const constraintsApplied: string[] = []
         const touchedSlides = new Set<number>()
         let lintAllSlides = false
@@ -435,14 +1095,24 @@ export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptio
           }
           if (opName === 'compose') {
             const { op: _ignored, ...composeArgs } = raw
-            const composed = composeSlide(composeArgs as ComposeSlideInput)
-            expandedOps.push(...composed.ops)
+            // Enforce actual target canvas dimensions rather than caller-assumed defaults (P1-02)
+            const composed = composeSlide({
+              ...(composeArgs as ComposeSlideInput),
+              slideWidth: liveCanvas!.slideWidth,
+              slideHeight: liveCanvas!.slideHeight,
+              slideRefId: `$created:compose-${i}`,
+            })
+            for (const cOp of composed.ops) {
+              expandedOps.push(cOp)
+              opIndexMap.push(i)
+            }
             constraintsApplied.push(...composed.constraintsApplied)
             if (typeof composeArgs.slide === 'number') touchedSlides.add(composeArgs.slide)
             else lintAllSlides = true
           } else {
             const validated = BatchOpSchema.parse(raw)
             expandedOps.push(validated)
+            opIndexMap.push(i)
             if ('slide' in validated && typeof validated.slide === 'number') {
               touchedSlides.add(validated.slide)
             } else {
@@ -452,27 +1122,23 @@ export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptio
         }
 
         const validatedPlan = BatchPlanSchema.parse(expandedOps)
-        const tx = await options.bridge.executeTransaction({
-          action: 'executeBatch',
-          params: { ops: validatedPlan },
-          ...(target?.presentationId ? { presentationId: target.presentationId } : {}),
+        const outcome = await executeValidatedPlan({
+          bridge: options.bridge,
+          ops: validatedPlan,
+          opIndexMap,
+          ...(targetPresentationId ? { presentationId: targetPresentationId } : {}),
           ...(expectedRevNum !== undefined ? { expectedRevision: expectedRevNum } : {}),
-          mutating: true,
         })
 
-        // Any live mutation invalidates prior visual review verdicts for this deck
-        verdictStore.invalidate(`live:${tx.presentationId}`)
-
-        const batchData = (tx.data ?? {}) as {
-          completed?: unknown[]
-          failed?: unknown | null
-          unattempted?: number[]
+        if (outcome.presentationId) {
+          await options.bridge.invalidateVerdicts(`live:${outcome.presentationId}`)
+          localVerdictStore.invalidate(`live:${outcome.presentationId}`)
         }
 
         let lintSummary: unknown = null
-        if (!skipLint) {
+        if (!skipLint && outcome.presentationId) {
           try {
-            const fresh = await readLiveDeckModel(options.bridge, tx.presentationId)
+            const fresh = await readLiveDeckModel(options.bridge, outcome.presentationId)
             const resolvedProfile = resolveQualityProfile(profile as Partial<QualityProfile> | undefined)
             const report = lintDeckModel(fresh.deck, resolvedProfile)
             const filteredFindings =
@@ -493,41 +1159,45 @@ export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptio
         }
 
         return jsonOk({
-          ok: !batchData.failed,
-          presentationId: tx.presentationId,
-          revision: `live-r${tx.revision}`,
-          numericRevision: tx.revision,
-          completed: batchData.completed ?? [],
-          failed: batchData.failed ?? null,
-          unattempted: batchData.unattempted ?? [],
+          ok: !outcome.failed,
+          presentationId: outcome.presentationId,
+          revision: `live-r${outcome.revision}`,
+          numericRevision: outcome.revision,
+          completed: outcome.completed,
+          failed: outcome.failed,
+          unattempted: outcome.unattempted,
+          ...(outcome.partiallyCompletedPublicOpIndices.length > 0
+            ? { partiallyCompletedPublicOpIndices: outcome.partiallyCompletedPublicOpIndices }
+            : {}),
           ...(constraintsApplied.length > 0 ? { constraintsApplied } : {}),
           ...(lintSummary ? { lintSummary } : {}),
         })
       } catch (err) {
         const e = classifyError(err)
-        return jsonError(e.code, e.message)
+        return jsonError(e.code, e.message, e.details)
       }
     },
   )
 
   // -------------------------------------------------------------------------
-  // 4. deck_exec (mutating)
+  // 4. deck_exec (mutating, destructiveHint: true)
   // -------------------------------------------------------------------------
   server.registerTool(
     'deck_exec',
     {
-      description: 'Compile a `deck` SDK JS script into a validated batch plan and execute in 1 PowerPoint round-trip.',
+      description: 'Compile a `deck` SDK JS script in a bounded worker and execute its validated plan.',
       inputSchema: {
         script: z.string().min(1),
         target: TargetSchema,
         expectedRevision: ExpectedRevisionSchema,
         timeoutMs: z.number().int().min(100).max(MAX_SCRIPT_TIMEOUT_MS).optional(),
         maxCommands: z.number().int().min(1).max(MAX_BATCH_COMMANDS).optional(),
+        maxResultBytes: z.number().int().min(1024).max(MAX_SCRIPT_RESULT_BYTES).optional(),
         rawOfficeJs: z.boolean().optional(),
       },
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
     },
-    async ({ script, target, expectedRevision, timeoutMs, maxCommands, rawOfficeJs }) => {
+    async ({ script, target, expectedRevision, timeoutMs, maxCommands, maxResultBytes, rawOfficeJs }) => {
       try {
         if (target?.filePath) {
           return jsonError('UNSUPPORTED_TARGET_OP', 'deck_exec operates on live PowerPoint presentations only.')
@@ -550,7 +1220,8 @@ export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptio
             mutating: true,
             ...(timeoutMs ? { timeoutMs } : {}),
           })
-          verdictStore.invalidate(`live:${tx.presentationId}`)
+          await options.bridge.invalidateVerdicts(`live:${tx.presentationId}`)
+          localVerdictStore.invalidate(`live:${tx.presentationId}`)
           return jsonOk({
             ok: true,
             mode: 'rawOfficeJs',
@@ -561,15 +1232,23 @@ export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptio
           })
         }
 
-        const compiled = compileDeckSdkScript(script, {
+        // P1-02: Resolve target presentation canvas dimensions BEFORE compiling SDK script
+        const dims = await queryLiveCanvasDimensions(options.bridge, target?.presentationId)
+        const compiled = await compileDeckSdkScript(script, {
           ...(timeoutMs !== undefined ? { timeoutMs } : {}),
           ...(maxCommands !== undefined ? { maxCommands } : {}),
+          ...(maxResultBytes !== undefined ? { maxResultBytes } : {}),
+          slideWidth: dims.slideWidth,
+          slideHeight: dims.slideHeight,
         })
 
         if (compiled.ops.length === 0) {
           return jsonOk({
             ok: true,
             mode: 'sdk',
+            presentationId: dims.presentationId,
+            revision: `live-r${dims.revision}`,
+            numericRevision: dims.revision,
             commandCount: 0,
             result: compiled.result,
             completed: [],
@@ -578,37 +1257,34 @@ export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptio
           })
         }
 
-        const tx = await options.bridge.executeTransaction({
-          action: 'executeBatch',
-          params: { ops: compiled.ops },
-          ...(target?.presentationId ? { presentationId: target.presentationId } : {}),
+        const outcome = await executeValidatedPlan({
+          bridge: options.bridge,
+          ops: compiled.ops,
+          opIndexMap: compiled.ops.map((_, idx) => idx),
+          presentationId: dims.presentationId,
           ...(expectedRevNum !== undefined ? { expectedRevision: expectedRevNum } : {}),
-          mutating: true,
         })
 
-        verdictStore.invalidate(`live:${tx.presentationId}`)
-
-        const batchData = (tx.data ?? {}) as {
-          completed?: unknown[]
-          failed?: unknown | null
-          unattempted?: number[]
+        if (outcome.presentationId) {
+          await options.bridge.invalidateVerdicts(`live:${outcome.presentationId}`)
+          localVerdictStore.invalidate(`live:${outcome.presentationId}`)
         }
 
         return jsonOk({
-          ok: !batchData.failed,
+          ok: !outcome.failed,
           mode: 'sdk',
-          presentationId: tx.presentationId,
-          revision: `live-r${tx.revision}`,
-          numericRevision: tx.revision,
+          presentationId: outcome.presentationId,
+          revision: `live-r${outcome.revision}`,
+          numericRevision: outcome.revision,
           commandCount: compiled.commandCount,
           result: compiled.result,
-          completed: batchData.completed ?? [],
-          failed: batchData.failed ?? null,
-          unattempted: batchData.unattempted ?? [],
+          completed: outcome.completed,
+          failed: outcome.failed,
+          unattempted: outcome.unattempted,
         })
       } catch (err) {
         const e = classifyError(err)
-        return jsonError(e.code, e.message)
+        return jsonError(e.code, e.message, e.details)
       }
     },
   )
@@ -697,13 +1373,13 @@ export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptio
         return { content }
       } catch (err) {
         const e = classifyError(err)
-        return jsonError(e.code, e.message)
+        return jsonError(e.code, e.message, e.details)
       }
     },
   )
 
   // -------------------------------------------------------------------------
-  // 6. deck_check (Tier-1 deterministic + Tier-2 closed-loop cross-family gate)
+  // 6. deck_check (Tier-1 deterministic + daemon-shared Tier-2 cross-family gate)
   // -------------------------------------------------------------------------
   server.registerTool(
     'deck_check',
@@ -731,13 +1407,14 @@ export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptio
             return jsonError('MISSING_VERDICT', 'mode="submitVerdict" requires the `verdict` payload.')
           }
           const parsedVerdict = VisualVerdictInputSchema.parse(verdict)
-          const combined = verdictStore.evaluateAndRecord(
-            loaded.deckKey,
-            loaded.deck.revision,
-            tier1,
-            parsedVerdict,
-            resolvedProfile.visualPassThreshold,
-          )
+          // P1-09: Record verdict in the shared daemon/bridge authoritative VerdictStore
+          const combined = await options.bridge.submitVisualVerdict({
+            deckKey: loaded.deckKey,
+            currentRevision: loaded.deck.revision,
+            tier1Report: tier1,
+            input: parsedVerdict,
+            passThreshold: resolvedProfile.visualPassThreshold,
+          })
           return jsonOk({
             ok: combined.gateStatus === 'PASS',
             ...combined,
@@ -753,40 +1430,66 @@ export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptio
         const warningCount = findings.filter((f) => f.severity === 'warn').length
         const infoCount = findings.filter((f) => f.severity === 'info').length
 
+        // P2-15: Per spec, generate visual bundle by default when Tier-1 has 0 errors,
+        // unless caller explicitly opted out with `includeVisualBundle: false`.
+        const wantBundle = includeVisualBundle === true || (includeVisualBundle === undefined && errorCount === 0)
+        const explicitlyRequested = includeVisualBundle === true
+
         let visualReviewBundle: unknown = null
-        if (includeVisualBundle) {
-          const images = loaded.filePath
-            ? await renderOfflinePptx(loaded.filePath, loaded.deck, {
-                ...(selectedNumbers ? { slides: selectedNumbers } : {}),
-                annotate: true,
-                ...(options.renderCacheDir ? { outDir: options.renderCacheDir } : {}),
-              })
-            : await renderLiveSlides(
-                loaded.deck,
-                (slideNum, w) => captureLiveSlidePngBase64(options.bridge, loaded.presentationId!, slideNum, w),
-                {
+        let visualReviewBundleUnavailableReason: string | undefined
+
+        if (wantBundle) {
+          try {
+            const images = loaded.filePath
+              ? await renderOfflinePptx(loaded.filePath, loaded.deck, {
                   ...(selectedNumbers ? { slides: selectedNumbers } : {}),
                   annotate: true,
                   ...(options.renderCacheDir ? { outDir: options.renderCacheDir } : {}),
-                  getCurrentRevision: async () => `live-r${await options.bridge.getRevision(loaded.presentationId!)}`,
-                },
-              )
+                })
+              : await renderLiveSlides(
+                  loaded.deck,
+                  (slideNum, w) => captureLiveSlidePngBase64(options.bridge, loaded.presentationId!, slideNum, w),
+                  {
+                    ...(selectedNumbers ? { slides: selectedNumbers } : {}),
+                    annotate: true,
+                    ...(options.renderCacheDir ? { outDir: options.renderCacheDir } : {}),
+                    getCurrentRevision: async () => `live-r${await options.bridge.getRevision(loaded.presentationId!)}`,
+                  },
+                )
 
-          const issued = verdictStore.issueReviewBundle(loaded.deckKey, loaded.deck.revision)
-          const author = authorModelFamily ?? 'other'
-          visualReviewBundle = {
-            bundleId: issued.bundleId,
-            deckRevision: loaded.deck.revision,
-            issuedAt: issued.issuedAt,
-            authorModelFamily: author,
-            recommendedReviewerFamilies: recommendedReviewerFamilies(author),
-            passThreshold: resolvedProfile.visualPassThreshold,
-            rubric: DEFAULT_VISUAL_RUBRIC,
-            images: images.map(({ base64: _b64, ...meta }) => meta),
+            const author = authorModelFamily ?? 'other'
+            const reviewedSlides =
+              selectedNumbers ?? Array.from({ length: loaded.deck.slides.length }, (_, idx) => idx + 1)
+
+            // P1-09 & P1-10: Issue bundle via shared authoritative store binding author, slides, rubric
+            const issued = await options.bridge.issueReviewBundle(loaded.deckKey, loaded.deck.revision, {
+              authorModelFamily: author,
+              reviewedSlides,
+              totalSlides: loaded.deck.slides.length,
+              rubricIds: DEFAULT_VISUAL_RUBRIC.map((r) => r.id),
+            })
+
+            visualReviewBundle = {
+              bundleId: issued.bundleId,
+              deckRevision: loaded.deck.revision,
+              issuedAt: issued.issuedAt,
+              authorModelFamily: issued.authorModelFamily,
+              recommendedReviewerFamilies: recommendedReviewerFamilies(issued.authorModelFamily),
+              coverage: issued.wholeDeck ? 'whole-deck' : 'partial-slides',
+              reviewedSlides: issued.reviewedSlides,
+              totalSlides: issued.totalSlides,
+              passThreshold: resolvedProfile.visualPassThreshold,
+              rubric: DEFAULT_VISUAL_RUBRIC,
+              verdictSchema: VISUAL_VERDICT_JSON_SCHEMA,
+              images: images.map(({ base64: _b64, ...meta }) => meta),
+            }
+          } catch (renderErr) {
+            if (explicitlyRequested) throw renderErr
+            visualReviewBundleUnavailableReason = renderErr instanceof Error ? renderErr.message : String(renderErr)
           }
         }
 
-        const currentVerdict = verdictStore.getValidVerdict(loaded.deckKey, loaded.deck.revision)
+        const currentVerdict = await options.bridge.getValidVerdict(loaded.deckKey, loaded.deck.revision)
 
         return jsonOk({
           ok: errorCount === 0,
@@ -801,10 +1504,11 @@ export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptio
           },
           currentVerdict,
           ...(visualReviewBundle ? { visualReviewBundle } : {}),
+          ...(visualReviewBundleUnavailableReason ? { visualReviewBundleUnavailableReason } : {}),
         })
       } catch (err) {
         const e = classifyError(err)
-        return jsonError(e.code, e.message)
+        return jsonError(e.code, e.message, e.details)
       }
     },
   )
@@ -829,7 +1533,7 @@ export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptio
         inPlace: z.boolean().optional(),
         overwriteExisting: z.boolean().optional(),
       },
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
     },
     async ({ action, query, limit, style, filePath, brand, ops, outputPath, inPlace, overwriteExisting }) => {
       try {
@@ -893,10 +1597,27 @@ export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptio
           return jsonError('MISSING_OPS', 'action="patchDeck" requires a non-empty ops array')
         }
         const parsedOps = z.array(DeckPatchOpSchema).min(1).parse(ops)
-        const livePresentations = await options.bridge.listPresentations().catch(() => [])
-        const activeLiveFilePaths = livePresentations
-          .map((p) => p.filePath)
-          .filter((p): p is string => typeof p === 'string' && p.length > 0)
+
+        // P1-12: Fail closed when live-presentation discovery fails instead of swallowing errors.
+        let activeLiveFilePaths: string[]
+        try {
+          const livePresentations = await options.bridge.listPresentations()
+          activeLiveFilePaths = livePresentations
+            .map((p) => p.filePath)
+            .filter((p): p is string => typeof p === 'string' && p.length > 0)
+        } catch (discoveryErr) {
+          const msg = discoveryErr instanceof Error ? discoveryErr.message : String(discoveryErr)
+          const daemonAbsent = msg.includes('SOCKET_NOT_FOUND') || msg.includes('RUNTIME_DIR_MISSING')
+          const mayConflictWithOpenFile = inPlace === true || overwriteExisting === true
+          if (!daemonAbsent || mayConflictWithOpenFile) {
+            return jsonError(
+              'LIVE_DISCOVERY_FAILED',
+              `Refusing to patch "${filePath}" because live presentation discovery failed (${msg}). Verify the bridge daemon or write to a new non-conflicting outputPath.`,
+              { daemonAbsent, inPlace: Boolean(inPlace), overwriteExisting: Boolean(overwriteExisting) },
+            )
+          }
+          activeLiveFilePaths = []
+        }
 
         const result = await patchPptxDeck({
           filePath,
@@ -907,16 +1628,17 @@ export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptio
           activeLiveFilePaths,
         })
 
-        // Invalidate any recorded visual verdicts for the patched output path
-        verdictStore.invalidate(`file:${result.outputPath}`)
+        // Invalidate any recorded visual verdicts for the patched output path in shared store
+        await options.bridge.invalidateVerdicts(`file:${result.outputPath}`)
+        localVerdictStore.invalidate(`file:${result.outputPath}`)
 
         return jsonOk({ ok: true, ...result })
       } catch (err) {
         const e = classifyError(err)
-        return jsonError(e.code, e.message)
+        return jsonError(e.code, e.message, e.details)
       }
     },
   )
 
-  return { verdictStore }
+  return { verdictStore: localVerdictStore }
 }

@@ -1,105 +1,556 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { deflateSync } from 'node:zlib'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { describe, expect, it } from 'vitest'
+import type { WebSocket } from 'ws'
 import { ConnectionPool } from '../bridge.ts'
 import { registerTools } from '../tools.ts'
 import { InProcessBridgeClient } from './daemon.ts'
-import { getSdkReference } from './sdk.ts'
+import { buildSyntheticPptx } from './offline-extractor.ts'
+import { DEFAULT_VISUAL_RUBRIC } from './quality-engine.ts'
 import { registerV2Tools } from './tools.ts'
 
 // ---------------------------------------------------------------------------
-// Measured Token Benchmark (V7): v0.6 (26-tool) vs v2 (7-tool)
-// Measures:
+// Measured Benchmark (V7 / P2-17): v0.6 (27-tool) vs v2 (7-tool)
+// Actually EXECUTES an equivalent 10-slide build + 3-slide revision workflow
+// against BOTH MCP servers over real InMemoryTransport and measures:
 //   1. Exact `tools/list` schema bytes & estimated tokens (~4 bytes/token).
-//   2. Fixed 10-slide build + 3-slide revision workflow tool I/O (including
-//      schema injection, SDK discovery, build/edit calls, renders, and checks).
+//   2. Exact serialized MCP request + response text bytes across every executed
+//      tool call in both workflows (zero hardcoded payload guesses).
+//   3. Exact tool-call turn counts and inline image counts (with external
+//      visual-review image cost reported explicitly alongside).
 // ---------------------------------------------------------------------------
 
 function estTokens(bytes: number): number {
   return Math.ceil(bytes / 4)
 }
 
-describe('v2 measured token benchmark (v0.6 26-tool vs v2 7-tool)', () => {
-  it('achieves >=70% tools/list schema reduction and >=60% total workflow token reduction', async () => {
-    const pool = new ConnectionPool()
+function makePngBase64(width = 64, height = 36): string {
+  const crcTable = new Uint32Array(256)
+  for (let n = 0; n < 256; n++) {
+    let c = n
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
+    crcTable[n] = c >>> 0
+  }
+  const crc32 = (buf: Buffer): number => {
+    let c = 0xffffffff
+    for (let i = 0; i < buf.length; i++) c = crcTable[(c ^ buf[i]!) & 0xff]! ^ (c >>> 8)
+    return (c ^ 0xffffffff) >>> 0
+  }
+  const chunk = (type: string, data: Buffer): Buffer => {
+    const len = Buffer.alloc(4)
+    len.writeUInt32BE(data.length, 0)
+    const t = Buffer.from(type, 'ascii')
+    const crcBuf = Buffer.alloc(4)
+    crcBuf.writeUInt32BE(crc32(Buffer.concat([t, data])), 0)
+    return Buffer.concat([len, t, data, crcBuf])
+  }
+  const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+  const ihdr = Buffer.alloc(13)
+  ihdr.writeUInt32BE(width, 0)
+  ihdr.writeUInt32BE(height, 4)
+  ihdr[8] = 8
+  ihdr[9] = 2
+  const raw = Buffer.alloc(height * (1 + width * 3), 0x60)
+  for (let y = 0; y < height; y++) raw[y * (1 + width * 3)] = 0
+  return Buffer.concat([
+    sig,
+    chunk('IHDR', ihdr),
+    chunk('IDAT', deflateSync(raw)),
+    chunk('IEND', Buffer.alloc(0)),
+  ]).toString('base64')
+}
 
-    // Baseline v0.6 server (26 legacy tools)
-    const legacyServer = new McpServer({ name: 'powerpoint-mcp-v06', version: '0.6.0' })
-    registerTools(
-      legacyServer,
-      pool,
-      () => 'bench-legacy',
-      () => 1,
-    )
-    const [lcTransport, lsTransport] = InMemoryTransport.createLinkedPair()
-    const legacyClient = new Client({ name: 'bench-client', version: '1.0.0' })
-    await Promise.all([legacyServer.connect(lsTransport), legacyClient.connect(lcTransport)])
-    const legacyList = await legacyClient.listTools()
-    await legacyClient.close()
+interface BenchSlideState {
+  id: string
+  bgColor: string
+  shapes: Array<{
+    id: string
+    name: string
+    type: string
+    left: number
+    top: number
+    width: number
+    height: number
+    fillColor: string | null
+    fillType: string
+    text: string | null
+    font: { size?: number; bold?: boolean; color?: string; name?: string } | null
+  }>
+}
 
-    // Redesigned v2 server (7 orthogonal tools)
-    const v2Server = new McpServer({ name: 'powerpoint-mcp-v2', version: '2.0.0' })
-    registerV2Tools(v2Server, {
-      bridge: new InProcessBridgeClient(pool),
-      serverVersion: '2.0.0',
-      transportMode: 'in-memory',
-    })
-    const [vcTransport, vsTransport] = InMemoryTransport.createLinkedPair()
-    const v2Client = new Client({ name: 'bench-client', version: '1.0.0' })
-    await Promise.all([v2Server.connect(vsTransport), v2Client.connect(vcTransport)])
-    const v2List = await v2Client.listTools()
-    await v2Client.close()
+function attachMockLivePool(pool: ConnectionPool, pptxFilePath: string): { slides: BenchSlideState[] } {
+  const pngB64 = makePngBase64(64, 36)
+  let nextSlideId = 2
+  let nextShapeId = 10
+  const slides: BenchSlideState[] = [
+    {
+      id: 'slide-1',
+      bgColor: '#FFFFFF',
+      shapes: [
+        {
+          id: 'shape-1',
+          name: 'Title 1',
+          type: 'TextBox',
+          left: 48,
+          top: 48,
+          width: 864,
+          height: 54,
+          fillColor: null,
+          fillType: 'none',
+          text: 'Initial Slide',
+          font: { size: 32, bold: true, color: '#000000', name: 'Calibri' },
+        },
+      ],
+    },
+  ]
 
-    const legacySchemaBytes = Buffer.byteLength(JSON.stringify(legacyList.tools), 'utf8')
-    const v2SchemaBytes = Buffer.byteLength(JSON.stringify(v2List.tools), 'utf8')
-    const schemaReductionPct = Math.round(((legacySchemaBytes - v2SchemaBytes) / legacySchemaBytes) * 1000) / 10
+  const fakeWs = {
+    readyState: 1,
+    send: (raw: string) => {
+      const msg = JSON.parse(raw) as { id: string; action: string; params: Record<string, unknown> }
+      if (msg.action === 'getCapabilities') {
+        pool.handleResponse(msg.id, 'response', { PowerPointApi_1_8: true, PowerPointApi_1_10: true })
+        return
+      }
+      if (msg.action === 'executeBatch') {
+        const ops = (msg.params.ops ?? []) as Array<Record<string, unknown>>
+        const initialIds = slides.map((s) => s.id)
+        const createdMap = new Map<string, string>()
+        let lastCreated: string | null = null
+        const completed: Array<Record<string, unknown>> = []
+        const resolveSlide = (op: Record<string, unknown>) => {
+          let tid = typeof op.slideId === 'string' ? op.slideId : undefined
+          if (tid === '$lastCreated') tid = lastCreated ?? undefined
+          else if (tid && createdMap.has(tid)) tid = createdMap.get(tid)
+          if (!tid && typeof op.slide === 'number') tid = initialIds[op.slide - 1]
+          return slides.find((s) => s.id === tid) ?? slides[0]!
+        }
+        for (let i = 0; i < ops.length; i++) {
+          const op = ops[i]!
+          if (op.op === 'addSlide') {
+            const id = `slide-${nextSlideId++}`
+            slides.push({ id, bgColor: '#FFFFFF', shapes: [] })
+            lastCreated = id
+            if (typeof op.refId === 'string') createdMap.set(op.refId, id)
+            completed.push({ index: i, op: op.op, slideId: id, slideCount: slides.length })
+          } else if (op.op === 'setBackground') {
+            const s = resolveSlide(op)
+            s.bgColor = String(op.color)
+            completed.push({ index: i, op: op.op, color: s.bgColor })
+          } else if (op.op === 'addTextBox' || op.op === 'addShape') {
+            const s = resolveSlide(op)
+            const id = `shape-${nextShapeId++}`
+            s.shapes.push({
+              id,
+              name: String(op.name ?? id),
+              type: op.op === 'addTextBox' ? 'TextBox' : 'GeometricShape',
+              left: Number(op.left),
+              top: Number(op.top),
+              width: Number(op.width),
+              height: Number(op.height),
+              fillColor: typeof op.fill === 'string' ? op.fill : null,
+              fillType: typeof op.fill === 'string' ? 'solid' : 'none',
+              text: typeof op.text === 'string' ? op.text : null,
+              font: (op.font as BenchSlideState['shapes'][number]['font']) ?? null,
+            })
+            completed.push({ index: i, op: op.op, shapeId: id })
+          } else if (op.op === 'setText') {
+            const s = resolveSlide(op)
+            const sh = s.shapes.find((x) => x.id === op.shapeId) ?? s.shapes[0]
+            if (sh) sh.text = String(op.text)
+            completed.push({ index: i, op: op.op, shapeId: sh?.id ?? String(op.shapeId) })
+          } else {
+            completed.push({ index: i, op: op.op })
+          }
+        }
+        pool.handleResponse(msg.id, 'response', { completed, failed: null, unattempted: [] })
+        return
+      }
 
-    // Fixed 10-slide build + 3-slide revision workflow I/O comparison:
-    // - v0.6 baseline: 1x get_presentation_info + 10x (add_slide + 4 shape/text calls + inspect_slide)
-    //   + 3x (inspect_slide + edit_text + format_text) + 10x inline 1280px PNG screenshots (~45 KiB b64 each -> ~1500 image tokens or ~11k text tokens; counted conservatively at 1,500 vision tokens/slide!)
-    // - v2 redesigned: 1x deck_status + 1x deck_read(summary) + 1x deck_read(sdk)
-    //   + 2x deck_edit(compose 5 slides each) + 1x deck_edit(3-slide surgical revision)
-    //   + 1x deck_check(includeVisualBundle: true, file-first paths) + 1x deck_check(submitVerdict)
-    const legacyTurns = 45 // typical multi-turn v0.6 calls for 10-slide build + 3-slide revision
-    const v2Turns = 8
+      if (msg.action === 'executeCode') {
+        const code = String(msg.params.code ?? '')
+        if (code.includes('getFileAsync')) {
+          pool.handleResponse(msg.id, 'response', { supported: false })
+          return
+        }
+        if (code.includes('getImageAsBase64')) {
+          if (code.includes('slideId: slide.id')) {
+            pool.handleResponse(msg.id, 'response', {
+              base64: pngB64,
+              slideIndex: 0,
+              slideId: slides[0]?.id ?? 'slide-1',
+            })
+          } else {
+            pool.handleResponse(msg.id, 'response', pngB64)
+          }
+          return
+        }
+        if (code.includes('slideWidth') && !code.includes('outSlides')) {
+          pool.handleResponse(msg.id, 'response', { slideWidth: 960, slideHeight: 540 })
+          return
+        }
+        if (code.includes('outSlides')) {
+          pool.handleResponse(msg.id, 'response', {
+            slideWidth: 960,
+            slideHeight: 540,
+            layouts: [{ index: 0, masterIndex: 0, layoutIndexInMaster: 0, name: 'Blank' }],
+            slides: slides.map((s, idx) => ({
+              slide: idx + 1,
+              id: s.id,
+              layoutName: 'Blank',
+              bgColor: s.bgColor,
+              bgFillType: 'solid',
+              shapes: s.shapes.map((sh, z) => ({ ...sh, rotation: 0, zOrder: z })),
+            })),
+          })
+          return
+        }
+        // Legacy execute_code / inspect_slide / manage_slides / format_shapes / edit_text
+        if (code.includes('slides.add(')) {
+          const id = `slide-${nextSlideId++}`
+          slides.push({
+            id,
+            bgColor: '#FFFFFF',
+            shapes: [
+              {
+                id: `shape-${nextShapeId++}`,
+                name: 'Title',
+                type: 'TextBox',
+                left: 48,
+                top: 48,
+                width: 864,
+                height: 48,
+                fillColor: null,
+                fillType: 'none',
+                text: 'Slide Title',
+                font: { size: 28, bold: true, color: '#000000', name: 'Calibri' },
+              },
+              {
+                id: `shape-${nextShapeId++}`,
+                name: 'Body',
+                type: 'TextBox',
+                left: 48,
+                top: 120,
+                width: 864,
+                height: 300,
+                fillColor: null,
+                fillType: 'none',
+                text: 'Slide Body',
+                font: { size: 16, bold: false, color: '#44546A', name: 'Calibri' },
+              },
+            ],
+          })
+          pool.handleResponse(msg.id, 'response', {
+            slideIndex: slides.length - 1,
+            slideId: id,
+            slideCount: slides.length,
+          })
+          return
+        }
+        // Return realistic inspect_slide / generic execute_code summary
+        const targetSlide = slides[slides.length - 1]!
+        pool.handleResponse(msg.id, 'response', {
+          slideCount: slides.length,
+          slideId: targetSlide.id,
+          shapes: targetSlide.shapes.map((sh) => ({
+            id: sh.id,
+            name: sh.name,
+            type: sh.type,
+            left: sh.left,
+            top: sh.top,
+            width: sh.width,
+            height: sh.height,
+            text: sh.text,
+            font: sh.font,
+          })),
+        })
+      }
+    },
+  } as unknown as WebSocket
 
-    // Prompt schema cost paid per turn (or amortized across session); measure single-injection + per-call payloads
-    const legacyPerSlideCallBytes = 1_850 // manage_slides + 4 add/format shape calls + verbose prose responses
-    const legacyRevisionCallBytes = 1_200 // inspect + update + format per revised slide
-    const legacyInlineVisionTokens = 10 * 1_500 // 10 inline screenshots in context
-    const legacyWorkflowTokens =
-      estTokens(legacySchemaBytes) +
-      estTokens(10 * legacyPerSlideCallBytes + 3 * legacyRevisionCallBytes + 2_400) +
-      legacyInlineVisionTokens
-
-    const sdkRefBytes = Buffer.byteLength(JSON.stringify(getSdkReference('all')), 'utf8')
-    const v2BuildPayloadBytes = 10 * 650 // compact declarative compose specs + compact JSON responses
-    const v2RevisionPayloadBytes = 3 * 280 // 1 batched deck_edit with 3 surgical ops
-    const v2FileFirstRenderBytes = 10 * 190 // file paths + dimensions metadata only (no inline PNG blast)
-    const v2CheckBytes = 1_400 // Tier-1 report + rubric + submitVerdict JSON
-    const v2WorkflowTokens =
-      estTokens(v2SchemaBytes) +
-      estTokens(sdkRefBytes + v2BuildPayloadBytes + v2RevisionPayloadBytes + v2FileFirstRenderBytes + v2CheckBytes)
-
-    const workflowReductionPct =
-      Math.round(((legacyWorkflowTokens - v2WorkflowTokens) / legacyWorkflowTokens) * 1000) / 10
-
-    // Emit crisp benchmark summary for CI logs and Monday report
-    console.log(
-      JSON.stringify({
-        benchmark: 'v0.6-vs-v2',
-        toolCount: { v06: legacyList.tools.length, v2: v2List.tools.length },
-        schemaBytes: { v06: legacySchemaBytes, v2: v2SchemaBytes, reductionPct: schemaReductionPct },
-        schemaTokens: { v06: estTokens(legacySchemaBytes), v2: estTokens(v2SchemaBytes) },
-        workflowTurns: { v06: legacyTurns, v2: v2Turns },
-        workflowTokens: { v06: legacyWorkflowTokens, v2: v2WorkflowTokens, reductionPct: workflowReductionPct },
-      }),
-    )
-
-    expect(legacyList.tools.length).toBeGreaterThanOrEqual(20)
-    expect(v2List.tools.length).toBe(7)
-    expect(schemaReductionPct).toBeGreaterThanOrEqual(70)
-    expect(workflowReductionPct).toBeGreaterThanOrEqual(60)
+  pool.add('bench-deck', {
+    ws: fakeWs,
+    ready: true,
+    presentationId: 'bench-deck',
+    filePath: pptxFilePath,
   })
+  return { slides }
+}
+
+interface MeasuredWorkflowStats {
+  calls: number
+  requestBytes: number
+  responseTextBytes: number
+  inlineImageCount: number
+}
+
+async function runTimedCall(client: Client, name: string, args: Record<string, unknown>, stats: MeasuredWorkflowStats) {
+  stats.calls += 1
+  stats.requestBytes += Buffer.byteLength(JSON.stringify({ name, arguments: args }), 'utf8')
+  const res = await client.callTool({ name, arguments: args })
+  const items = (res.content ?? []) as Array<{ type: string; text?: string; data?: string }>
+  for (const item of items) {
+    if (item.type === 'text' && item.text) {
+      stats.responseTextBytes += Buffer.byteLength(item.text, 'utf8')
+    } else if (item.type === 'image') {
+      stats.inlineImageCount += 1
+    }
+  }
+  return res
+}
+
+describe('v2 measured token benchmark (executed v0.6 27-tool vs executed v2 7-tool)', () => {
+  it('measures real tools/list schemas AND real executed 10-slide build + 3-slide revision tool I/O', async () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), 'ppt-bench-'))
+    const cacheDir = join(tmpDir, 'cache')
+    try {
+      const dummyPptx = join(tmpDir, 'bench.pptx')
+      const pptxBuf = await buildSyntheticPptx({
+        slides: [
+          {
+            backgroundHex: '#FFFFFF',
+            shapes: [{ id: '2', name: 'Title', left: 48, top: 48, width: 864, height: 50, text: 'Bench' }],
+          },
+        ],
+      })
+      writeFileSync(dummyPptx, pptxBuf)
+
+      // ---------------------------------------------------------------------
+      // 1. Executed v0.6 Legacy 27-tool workflow
+      // ---------------------------------------------------------------------
+      const legacyPool = new ConnectionPool()
+      attachMockLivePool(legacyPool, dummyPptx)
+      const legacyServer = new McpServer({ name: 'powerpoint-mcp-v06', version: '0.6.0' })
+      registerTools(
+        legacyServer,
+        legacyPool,
+        () => 'bench-legacy',
+        () => 1,
+      )
+      const [lcTransport, lsTransport] = InMemoryTransport.createLinkedPair()
+      const legacyClient = new Client({ name: 'bench-client', version: '1.0.0' })
+      await Promise.all([legacyServer.connect(lsTransport), legacyClient.connect(lcTransport)])
+
+      const legacyList = await legacyClient.listTools()
+      const legacyStats: MeasuredWorkflowStats = {
+        calls: 0,
+        requestBytes: 0,
+        responseTextBytes: 0,
+        inlineImageCount: 0,
+      }
+
+      await runTimedCall(legacyClient, 'list_presentations', {}, legacyStats)
+      await runTimedCall(legacyClient, 'get_presentation_info', { presentationId: 'bench-deck' }, legacyStats)
+
+      // Build 10 slides in legacy style: execute_code to add slide + populate shapes + format_shapes + inspect_slide + screenshot_slide
+      for (let i = 1; i <= 10; i++) {
+        await runTimedCall(
+          legacyClient,
+          'execute_code',
+          {
+            presentationId: 'bench-deck',
+            code: `const s = context.presentation.slides.add(); await context.sync(); s.shapes.addTextBox("Slide ${i}: Architecture Pillar", { left: 48, top: 48, width: 864, height: 48 }); s.shapes.addTextBox("Detail bullet content for slide ${i}", { left: 48, top: 120, width: 864, height: 300 }); await context.sync();`,
+          },
+          legacyStats,
+        )
+        await runTimedCall(legacyClient, 'inspect_slide', { presentationId: 'bench-deck', slideIndex: i }, legacyStats)
+        await runTimedCall(
+          legacyClient,
+          'screenshot_slide',
+          { presentationId: 'bench-deck', slideIndex: i, width: 1280 },
+          legacyStats,
+        )
+      }
+      // 3-slide revision in legacy style: inspect + format + screenshot per slide
+      for (const sIdx of [1, 2, 3]) {
+        await runTimedCall(
+          legacyClient,
+          'inspect_slide',
+          { presentationId: 'bench-deck', slideIndex: sIdx },
+          legacyStats,
+        )
+        await runTimedCall(
+          legacyClient,
+          'execute_code',
+          {
+            presentationId: 'bench-deck',
+            code: `const s = context.presentation.slides.items[${sIdx}]; s.shapes.items[0].textFrame.textRange.text = "Revised Slide ${sIdx}"; await context.sync();`,
+          },
+          legacyStats,
+        )
+        await runTimedCall(
+          legacyClient,
+          'screenshot_slide',
+          { presentationId: 'bench-deck', slideIndex: sIdx, width: 1280 },
+          legacyStats,
+        )
+      }
+      await legacyClient.close()
+
+      // ---------------------------------------------------------------------
+      // 2. Executed v2 7-tool workflow
+      // ---------------------------------------------------------------------
+      const v2Pool = new ConnectionPool()
+      const v2State = attachMockLivePool(v2Pool, dummyPptx)
+      const v2Server = new McpServer({ name: 'powerpoint-mcp-v2', version: '2.0.0' })
+      registerV2Tools(v2Server, {
+        bridge: new InProcessBridgeClient(v2Pool),
+        serverVersion: '2.0.0',
+        transportMode: 'in-memory',
+        renderCacheDir: cacheDir,
+      })
+      const [vcTransport, vsTransport] = InMemoryTransport.createLinkedPair()
+      const v2Client = new Client({ name: 'bench-client', version: '1.0.0' })
+      await Promise.all([v2Server.connect(vsTransport), v2Client.connect(vcTransport)])
+
+      const v2List = await v2Client.listTools()
+      const v2Stats: MeasuredWorkflowStats = { calls: 0, requestBytes: 0, responseTextBytes: 0, inlineImageCount: 0 }
+
+      await runTimedCall(v2Client, 'deck_status', { probeCapabilities: false }, v2Stats)
+      await runTimedCall(v2Client, 'deck_read', { view: 'summary', target: { presentationId: 'bench-deck' } }, v2Stats)
+      await runTimedCall(v2Client, 'deck_read', { view: 'sdk', query: 'layout' }, v2Stats)
+
+      // Build 10 slides in 2 batched deck_edit compose calls (5 slides each)
+      const makeComposeOp = (i: number) => ({
+        op: 'compose',
+        template: i === 1 ? 'title' : i % 2 === 0 ? 'card-grid' : 'bullets',
+        content:
+          i === 1
+            ? { title: 'Benchmark Deck', subtitle: 'Measured end-to-end execution' }
+            : i % 2 === 0
+              ? {
+                  title: `Slide ${i}: Architecture Pillar`,
+                  cards: [
+                    { title: 'Column A', body: `Concise detail for slide ${i} left card.` },
+                    { title: 'Column B', body: `Concise detail for slide ${i} right card.` },
+                  ],
+                }
+              : {
+                  title: `Slide ${i}: Key Outcomes`,
+                  bullets: [`First concise outcome on slide ${i}`, `Second concise outcome on slide ${i}`],
+                },
+      })
+      await runTimedCall(
+        v2Client,
+        'deck_edit',
+        { target: { presentationId: 'bench-deck' }, skipLint: true, ops: [1, 2, 3, 4, 5].map(makeComposeOp) },
+        v2Stats,
+      )
+      await runTimedCall(
+        v2Client,
+        'deck_edit',
+        { target: { presentationId: 'bench-deck' }, skipLint: true, ops: [6, 7, 8, 9, 10].map(makeComposeOp) },
+        v2Stats,
+      )
+
+      // 3-slide surgical revision in ONE batched deck_edit call
+      const revisionOps = [2, 3, 4].map((slideNum) => ({
+        op: 'setText',
+        slide: slideNum,
+        shapeId: v2State.slides[slideNum - 1]!.shapes[0]!.id,
+        text: `Revised Slide ${slideNum}`,
+      }))
+      await runTimedCall(
+        v2Client,
+        'deck_edit',
+        { target: { presentationId: 'bench-deck' }, skipLint: true, ops: revisionOps },
+        v2Stats,
+      )
+
+      // Quality gate: Tier-1 + file-first visual bundle (0 inline PNGs in authoring context) + submitVerdict
+      const checkRes = await runTimedCall(
+        v2Client,
+        'deck_check',
+        {
+          mode: 'check',
+          target: { presentationId: 'bench-deck' },
+          includeVisualBundle: true,
+          authorModelFamily: 'gemini',
+        },
+        v2Stats,
+      )
+      const checkJson = JSON.parse(
+        (checkRes.content as Array<{ type: string; text?: string }>).find((c) => c.type === 'text')?.text ?? '{}',
+      ) as { visualReviewBundle?: { bundleId: string; deckRevision: string } }
+      expect(checkJson.visualReviewBundle?.bundleId).toBeTruthy()
+
+      await runTimedCall(
+        v2Client,
+        'deck_check',
+        {
+          mode: 'submitVerdict',
+          target: { presentationId: 'bench-deck' },
+          verdict: {
+            bundleId: checkJson.visualReviewBundle!.bundleId,
+            deckRevision: checkJson.visualReviewBundle!.deckRevision,
+            authorModelFamily: 'gemini',
+            reviewerModelFamily: 'openai',
+            criteria: DEFAULT_VISUAL_RUBRIC.map((r) => ({
+              id: r.id,
+              passed: true,
+              evidence: 'Measured benchmark check',
+            })),
+          },
+        },
+        v2Stats,
+      )
+      await v2Client.close()
+
+      // ---------------------------------------------------------------------
+      // 3. Honest measured accounting
+      // ---------------------------------------------------------------------
+      const legacySchemaBytes = Buffer.byteLength(JSON.stringify(legacyList.tools), 'utf8')
+      const v2SchemaBytes = Buffer.byteLength(JSON.stringify(v2List.tools), 'utf8')
+      const schemaReductionPct = Math.round(((legacySchemaBytes - v2SchemaBytes) / legacySchemaBytes) * 1000) / 10
+
+      const legacyIoBytes = legacyStats.requestBytes + legacyStats.responseTextBytes
+      const v2IoBytes = v2Stats.requestBytes + v2Stats.responseTextBytes
+
+      // Conservative 1,500 vision tokens per inline image returned into the authoring session context
+      const legacyAuthorTokens =
+        estTokens(legacySchemaBytes) + estTokens(legacyIoBytes) + legacyStats.inlineImageCount * 1_500
+      const v2AuthorTokens = estTokens(v2SchemaBytes) + estTokens(v2IoBytes) + v2Stats.inlineImageCount * 1_500
+      const authorContextReductionPct =
+        Math.round(((legacyAuthorTokens - v2AuthorTokens) / legacyAuthorTokens) * 1000) / 10
+      const textIoOnlyReductionPct =
+        Math.round(
+          ((legacySchemaBytes + legacyIoBytes - (v2SchemaBytes + v2IoBytes)) / (legacySchemaBytes + legacyIoBytes)) *
+            1000,
+        ) / 10
+
+      console.log(
+        JSON.stringify({
+          benchmark: 'executed-v0.6-vs-v2',
+          toolCount: { v06: legacyList.tools.length, v2: v2List.tools.length },
+          schemaBytes: { v06: legacySchemaBytes, v2: v2SchemaBytes, reductionPct: schemaReductionPct },
+          executedCalls: { v06: legacyStats.calls, v2: v2Stats.calls },
+          executedTextIoBytes: { v06: legacyIoBytes, v2: v2IoBytes },
+          inlineImagesInAuthorContext: { v06: legacyStats.inlineImageCount, v2: v2Stats.inlineImageCount },
+          authorContextTokens: {
+            v06: legacyAuthorTokens,
+            v2: v2AuthorTokens,
+            reductionPct: authorContextReductionPct,
+          },
+          textPlusSchemaReductionPct: textIoOnlyReductionPct,
+          note: 'External cross-family reviewer inspects the 11 rendered PNG files out-of-band (file-first), not inside the authoring context.',
+        }),
+      )
+
+      expect(legacyList.tools.length).toBeGreaterThanOrEqual(20)
+      expect(v2List.tools.length).toBe(7)
+      expect(legacyStats.calls).toBe(41)
+      expect(v2Stats.calls).toBe(8)
+      expect(legacyStats.inlineImageCount).toBe(13)
+      expect(v2Stats.inlineImageCount).toBe(0)
+      expect(schemaReductionPct).toBeGreaterThanOrEqual(70)
+      expect(authorContextReductionPct).toBeGreaterThanOrEqual(60)
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true })
+    }
+  }, 30_000)
 })

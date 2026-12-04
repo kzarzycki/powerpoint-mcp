@@ -233,6 +233,7 @@ let activeBridgeClient: BridgeClient = useSharedDaemonClient
         connections: 0,
       },
       coordinator,
+      sharedVerdictStore,
     )
 
 // ---------------------------------------------------------------------------
@@ -590,18 +591,30 @@ if (bridgeActive) {
       const shutdownDaemon = async () => {
         if (shuttingDown) return
         shuttingDown = true
+        // P2-13: Install bounded forced-exit deadline BEFORE awaiting any I/O cleanup
+        // so stuck sockets or open connections can never block daemon termination.
+        const forceTimer = setTimeout(() => process.exit(0), 1_500)
+        forceTimer.unref()
         console.error('Shutting down shared bridge daemon...')
         try {
           await ipcHandle?.close()
         } catch {}
+        for (const client of wss.clients) {
+          try {
+            client.terminate()
+          } catch {}
+        }
         wss.close()
+        if (typeof bridgeServer.closeAllConnections === 'function') {
+          bridgeServer.closeAllConnections()
+        }
         bridgeServer.close(() => process.exit(0))
-        setTimeout(() => process.exit(0), 1_500).unref()
       }
 
       startDaemonIpcServer({
         pool,
         coordinator,
+        verdictStore: sharedVerdictStore,
         serverVersion: PKG_VERSION,
         bridgePort: BRIDGE_PORT,
         bridgeTls,

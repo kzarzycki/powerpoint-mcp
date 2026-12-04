@@ -296,13 +296,38 @@ export function lintDeckModel(
 
   for (const slide of targetSlides) {
     const theme = deck.themes[slide.masterIndex] ?? deck.theme
-    const allowedPalette =
-      profile.brandPalette && profile.brandPalette.length > 0 ? profile.brandPalette : Object.values(theme.colors)
+    const themeKnown = deck.themeResolved !== false
+    const hasExplicitBrandPalette = Boolean(profile.brandPalette && profile.brandPalette.length > 0)
+    const hasExplicitAllowedFonts = Boolean(profile.allowedFonts && profile.allowedFonts.length > 0)
+    const allowedPalette = hasExplicitBrandPalette
+      ? profile.brandPalette!
+      : themeKnown
+        ? Object.values(theme.colors)
+        : []
     const allowedFonts = (
-      profile.allowedFonts && profile.allowedFonts.length > 0
-        ? profile.allowedFonts
-        : [theme.fonts.major, theme.fonts.minor]
+      hasExplicitAllowedFonts ? profile.allowedFonts! : themeKnown ? [theme.fonts.major, theme.fonts.minor] : []
     ).map((f) => f.toLowerCase())
+
+    if (!themeKnown && !hasExplicitBrandPalette && isEnabled('palette')) {
+      findings.push({
+        ruleId: 'palette',
+        severity: 'info',
+        confidence: 'unevaluated',
+        slide: slide.slide,
+        shapeIds: [],
+        message: 'Slide palette conformance unevaluated because live host did not expose presentation theme colors.',
+      })
+    }
+    if (!themeKnown && !hasExplicitAllowedFonts && isEnabled('typography_font')) {
+      findings.push({
+        ruleId: 'typography_font',
+        severity: 'info',
+        confidence: 'unevaluated',
+        slide: slide.slide,
+        shapeIds: [],
+        message: 'Slide font conformance unevaluated because live host did not expose presentation theme fonts.',
+      })
+    }
 
     const checkPaletteColor = (hex: string, shapeId: string | null, label: string): void => {
       const paletteSev = isEnabled('palette')
@@ -902,7 +927,19 @@ export interface IssuedReviewBundle {
   bundleId: string
   deckKey: string
   deckRevision: string
+  authorModelFamily: ModelFamily
+  reviewedSlides: number[]
+  totalSlides: number
+  wholeDeck: boolean
+  rubricIds: string[]
   issuedAt: string
+}
+
+export interface IssueReviewBundleOptions {
+  authorModelFamily?: ModelFamily
+  reviewedSlides?: number[]
+  totalSlides?: number
+  rubricIds?: string[]
 }
 
 export interface CombinedGateResult {
@@ -911,6 +948,10 @@ export interface CombinedGateResult {
   bundleId?: string
   tier1Passed: boolean
   tier2Passed: boolean
+  coverage: 'whole-deck' | 'partial-slides'
+  reviewedSlides: number[]
+  totalSlides: number
+  wholeDeckPassed: boolean
   score: number
   passThreshold: number
   authorModelFamily: ModelFamily
@@ -918,6 +959,31 @@ export interface CombinedGateResult {
   failedCriteria: Array<{ id: string; critical: boolean; evidence: string; shapeIds?: string[] }>
   recordedAt: string
 }
+
+export const VISUAL_VERDICT_JSON_SCHEMA = {
+  type: 'object',
+  required: ['deckRevision', 'bundleId', 'authorModelFamily', 'reviewerModelFamily', 'criteria'],
+  properties: {
+    deckRevision: { type: 'string' },
+    bundleId: { type: 'string' },
+    authorModelFamily: { enum: ['claude', 'gemini', 'openai', 'other'] },
+    reviewerModelFamily: { enum: ['claude', 'gemini', 'openai', 'other'] },
+    allowSameFamilyWaiver: { type: 'boolean', default: false },
+    criteria: {
+      type: 'array',
+      items: {
+        type: 'object',
+        required: ['id', 'passed', 'evidence'],
+        properties: {
+          id: { enum: DEFAULT_VISUAL_RUBRIC.map((r) => r.id) },
+          passed: { type: 'boolean' },
+          evidence: { type: 'string' },
+          shapeIds: { type: 'array', items: { type: 'string' } },
+        },
+      },
+    },
+  },
+} as const
 
 export function inferModelFamily(clientName?: string): ModelFamily {
   const s = (clientName ?? '').toLowerCase()
@@ -932,15 +998,36 @@ export function recommendedReviewerFamilies(author: ModelFamily): ModelFamily[] 
   return all.filter((f) => f !== author)
 }
 
+function isWholeDeckCoverage(reviewedSlides: number[], totalSlides: number): boolean {
+  if (totalSlides <= 0) return reviewedSlides.length === 0
+  if (reviewedSlides.length < totalSlides) return false
+  const unique = new Set(reviewedSlides)
+  for (let i = 1; i <= totalSlides; i++) {
+    if (!unique.has(i)) return false
+  }
+  return true
+}
+
 export class VerdictStore {
   private verdicts = new Map<string, CombinedGateResult>()
   private bundles = new Map<string, IssuedReviewBundle>()
 
-  issueReviewBundle(deckKey: string, deckRevision: string): IssuedReviewBundle {
+  issueReviewBundle(deckKey: string, deckRevision: string, opts: IssueReviewBundleOptions = {}): IssuedReviewBundle {
+    const totalSlides = opts.totalSlides ?? opts.reviewedSlides?.length ?? 0
+    const reviewedSlides = opts.reviewedSlides
+      ? [...new Set(opts.reviewedSlides)].sort((a, b) => a - b)
+      : Array.from({ length: totalSlides }, (_, i) => i + 1)
+    const rubricIds =
+      opts.rubricIds && opts.rubricIds.length > 0 ? [...opts.rubricIds] : DEFAULT_VISUAL_RUBRIC.map((r) => r.id)
     const bundle: IssuedReviewBundle = {
       bundleId: randomUUID(),
       deckKey,
       deckRevision,
+      authorModelFamily: opts.authorModelFamily ?? 'other',
+      reviewedSlides,
+      totalSlides,
+      wholeDeck: isWholeDeckCoverage(reviewedSlides, totalSlides),
+      rubricIds,
       issuedAt: new Date().toISOString(),
     }
     this.bundles.set(bundle.bundleId, bundle)
@@ -968,6 +1055,7 @@ export class VerdictStore {
       )
     }
 
+    let issuedBundle: IssuedReviewBundle | undefined
     if (parsed.bundleId !== undefined) {
       const issued = this.bundles.get(parsed.bundleId)
       if (!issued || issued.deckKey !== deckKey || issued.deckRevision !== currentRevision) {
@@ -975,6 +1063,12 @@ export class VerdictStore {
           `INVALID_REVIEW_BUNDLE: bundleId "${parsed.bundleId}" does not match an active review bundle for revision "${currentRevision}".`,
         )
       }
+      if (issued.authorModelFamily !== 'other' && parsed.authorModelFamily !== issued.authorModelFamily) {
+        throw new Error(
+          `AUTHOR_FAMILY_MISMATCH: Submitted authorModelFamily "${parsed.authorModelFamily}" does not match issued bundle authorModelFamily "${issued.authorModelFamily}".`,
+        )
+      }
+      issuedBundle = issued
     }
 
     const unknownProvenance = parsed.authorModelFamily === 'other' || parsed.reviewerModelFamily === 'other'
@@ -989,7 +1083,11 @@ export class VerdictStore {
       )
     }
 
-    const rubricById = new Map(DEFAULT_VISUAL_RUBRIC.map((c) => [c.id, c]))
+    const requiredRubricIds = issuedBundle ? new Set(issuedBundle.rubricIds) : null
+    const rubricEntries = requiredRubricIds
+      ? DEFAULT_VISUAL_RUBRIC.filter((r) => requiredRubricIds.has(r.id))
+      : DEFAULT_VISUAL_RUBRIC
+    const rubricById = new Map(rubricEntries.map((c) => [c.id, c]))
     const providedById = new Map<string, (typeof parsed.criteria)[number]>()
     for (const item of parsed.criteria) {
       if (!rubricById.has(item.id)) {
@@ -1000,7 +1098,7 @@ export class VerdictStore {
       }
       providedById.set(item.id, item)
     }
-    for (const req of DEFAULT_VISUAL_RUBRIC) {
+    for (const req of rubricEntries) {
       if (!providedById.has(req.id)) {
         throw new Error(`INCOMPLETE_RUBRIC: Missing required rubric criterion "${req.id}"`)
       }
@@ -1010,7 +1108,7 @@ export class VerdictStore {
     let criticalFail = false
     const failedCriteria: CombinedGateResult['failedCriteria'] = []
 
-    for (const req of DEFAULT_VISUAL_RUBRIC) {
+    for (const req of rubricEntries) {
       const item = providedById.get(req.id)!
       if (item.passed) {
         passedCount++
@@ -1025,15 +1123,25 @@ export class VerdictStore {
       }
     }
 
-    const score = Math.round((passedCount / DEFAULT_VISUAL_RUBRIC.length) * 1000) / 1000
+    const score = Math.round((passedCount / rubricEntries.length) * 1000) / 1000
     const tier2Passed = !criticalFail && score >= passThreshold
     const tier1Passed = tier1Report.passed
+    const totalSlides = issuedBundle ? issuedBundle.totalSlides : tier1Report.summary.slidesChecked
+    const reviewedSlides = issuedBundle
+      ? issuedBundle.reviewedSlides
+      : Array.from({ length: totalSlides }, (_, i) => i + 1)
+    const wholeDeck = issuedBundle ? issuedBundle.wholeDeck : isWholeDeckCoverage(reviewedSlides, totalSlides)
+    const gateStatus: 'PASS' | 'FAIL' = tier1Passed && tier2Passed ? 'PASS' : 'FAIL'
     const result: CombinedGateResult = {
-      gateStatus: tier1Passed && tier2Passed ? 'PASS' : 'FAIL',
+      gateStatus,
       deckRevision: currentRevision,
       ...(parsed.bundleId ? { bundleId: parsed.bundleId } : {}),
       tier1Passed,
       tier2Passed,
+      coverage: wholeDeck ? 'whole-deck' : 'partial-slides',
+      reviewedSlides,
+      totalSlides,
+      wholeDeckPassed: gateStatus === 'PASS' && wholeDeck,
       score,
       passThreshold,
       authorModelFamily: parsed.authorModelFamily,
@@ -1042,17 +1150,26 @@ export class VerdictStore {
       recordedAt: new Date().toISOString(),
     }
 
-    this.verdicts.set(deckKey, result)
+    // Do not let a partial-slide verdict overwrite a whole-deck PASS verdict on the same revision
+    const existing = this.verdicts.get(deckKey)
+    if (!existing || existing.deckRevision !== currentRevision || wholeDeck || !existing.wholeDeckPassed) {
+      this.verdicts.set(deckKey, result)
+    }
     return result
   }
 
-  getValidVerdict(deckKey: string, currentRevision: string): CombinedGateResult | null {
+  getValidVerdict(
+    deckKey: string,
+    currentRevision: string,
+    options?: { requireWholeDeck?: boolean },
+  ): CombinedGateResult | null {
     const existing = this.verdicts.get(deckKey)
     if (!existing) return null
     if (existing.deckRevision !== currentRevision) {
       this.verdicts.delete(deckKey)
       return null
     }
+    if (options?.requireWholeDeck && !existing.wholeDeckPassed) return null
     return existing
   }
 
