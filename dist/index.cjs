@@ -406,11 +406,11 @@ var require_codegen = __commonJS({
         const rhs = this.rhs === void 0 ? "" : ` = ${this.rhs}`;
         return `${varKind} ${this.name}${rhs};` + _n;
       }
-      optimizeNames(names, constants2) {
+      optimizeNames(names, constants5) {
         if (!names[this.name.str])
           return;
         if (this.rhs)
-          this.rhs = optimizeExpr(this.rhs, names, constants2);
+          this.rhs = optimizeExpr(this.rhs, names, constants5);
         return this;
       }
       get names() {
@@ -427,10 +427,10 @@ var require_codegen = __commonJS({
       render({ _n }) {
         return `${this.lhs} = ${this.rhs};` + _n;
       }
-      optimizeNames(names, constants2) {
+      optimizeNames(names, constants5) {
         if (this.lhs instanceof code_1.Name && !names[this.lhs.str] && !this.sideEffects)
           return;
-        this.rhs = optimizeExpr(this.rhs, names, constants2);
+        this.rhs = optimizeExpr(this.rhs, names, constants5);
         return this;
       }
       get names() {
@@ -491,8 +491,8 @@ var require_codegen = __commonJS({
       optimizeNodes() {
         return `${this.code}` ? this : void 0;
       }
-      optimizeNames(names, constants2) {
-        this.code = optimizeExpr(this.code, names, constants2);
+      optimizeNames(names, constants5) {
+        this.code = optimizeExpr(this.code, names, constants5);
         return this;
       }
       get names() {
@@ -521,12 +521,12 @@ var require_codegen = __commonJS({
         }
         return nodes.length > 0 ? this : void 0;
       }
-      optimizeNames(names, constants2) {
+      optimizeNames(names, constants5) {
         const { nodes } = this;
         let i = nodes.length;
         while (i--) {
           const n = nodes[i];
-          if (n.optimizeNames(names, constants2))
+          if (n.optimizeNames(names, constants5))
             continue;
           subtractNames(names, n.names);
           nodes.splice(i, 1);
@@ -579,12 +579,12 @@ var require_codegen = __commonJS({
           return void 0;
         return this;
       }
-      optimizeNames(names, constants2) {
+      optimizeNames(names, constants5) {
         var _a3;
-        this.else = (_a3 = this.else) === null || _a3 === void 0 ? void 0 : _a3.optimizeNames(names, constants2);
-        if (!(super.optimizeNames(names, constants2) || this.else))
+        this.else = (_a3 = this.else) === null || _a3 === void 0 ? void 0 : _a3.optimizeNames(names, constants5);
+        if (!(super.optimizeNames(names, constants5) || this.else))
           return;
-        this.condition = optimizeExpr(this.condition, names, constants2);
+        this.condition = optimizeExpr(this.condition, names, constants5);
         return this;
       }
       get names() {
@@ -607,10 +607,10 @@ var require_codegen = __commonJS({
       render(opts) {
         return `for(${this.iteration})` + super.render(opts);
       }
-      optimizeNames(names, constants2) {
-        if (!super.optimizeNames(names, constants2))
+      optimizeNames(names, constants5) {
+        if (!super.optimizeNames(names, constants5))
           return;
-        this.iteration = optimizeExpr(this.iteration, names, constants2);
+        this.iteration = optimizeExpr(this.iteration, names, constants5);
         return this;
       }
       get names() {
@@ -646,10 +646,10 @@ var require_codegen = __commonJS({
       render(opts) {
         return `for(${this.varKind} ${this.name} ${this.loop} ${this.iterable})` + super.render(opts);
       }
-      optimizeNames(names, constants2) {
-        if (!super.optimizeNames(names, constants2))
+      optimizeNames(names, constants5) {
+        if (!super.optimizeNames(names, constants5))
           return;
-        this.iterable = optimizeExpr(this.iterable, names, constants2);
+        this.iterable = optimizeExpr(this.iterable, names, constants5);
         return this;
       }
       get names() {
@@ -691,11 +691,11 @@ var require_codegen = __commonJS({
         (_b = this.finally) === null || _b === void 0 ? void 0 : _b.optimizeNodes();
         return this;
       }
-      optimizeNames(names, constants2) {
+      optimizeNames(names, constants5) {
         var _a3, _b;
-        super.optimizeNames(names, constants2);
-        (_a3 = this.catch) === null || _a3 === void 0 ? void 0 : _a3.optimizeNames(names, constants2);
-        (_b = this.finally) === null || _b === void 0 ? void 0 : _b.optimizeNames(names, constants2);
+        super.optimizeNames(names, constants5);
+        (_a3 = this.catch) === null || _a3 === void 0 ? void 0 : _a3.optimizeNames(names, constants5);
+        (_b = this.finally) === null || _b === void 0 ? void 0 : _b.optimizeNames(names, constants5);
         return this;
       }
       get names() {
@@ -996,7 +996,7 @@ var require_codegen = __commonJS({
     function addExprNames(names, from) {
       return from instanceof code_1._CodeOrName ? addNames(names, from.names) : names;
     }
-    function optimizeExpr(expr, names, constants2) {
+    function optimizeExpr(expr, names, constants5) {
       if (expr instanceof code_1.Name)
         return replaceName(expr);
       if (!canOptimize(expr))
@@ -1011,14 +1011,14 @@ var require_codegen = __commonJS({
         return items;
       }, []));
       function replaceName(n) {
-        const c = constants2[n.str];
+        const c = constants5[n.str];
         if (c === void 0 || names[n.str] !== 1)
           return n;
         delete names[n.str];
         return c;
       }
       function canOptimize(e) {
-        return e instanceof code_1._Code && e._items.some((c) => c instanceof code_1.Name && names[c.str] === 1 && constants2[c.str] !== void 0);
+        return e instanceof code_1._Code && e._items.some((c) => c instanceof code_1.Name && names[c.str] === 1 && constants5[c.str] !== void 0);
       }
     }
     function subtractNames(names, from) {
@@ -2980,7 +2980,7 @@ var require_compile = __commonJS({
       const schOrFunc = root.refs[ref];
       if (schOrFunc)
         return schOrFunc;
-      let _sch = resolve2.call(this, root, ref);
+      let _sch = resolve7.call(this, root, ref);
       if (_sch === void 0) {
         const schema = (_a3 = root.localRefs) === null || _a3 === void 0 ? void 0 : _a3[ref];
         const { schemaId } = this.opts;
@@ -3007,7 +3007,7 @@ var require_compile = __commonJS({
     function sameSchemaEnv(s1, s2) {
       return s1.schema === s2.schema && s1.root === s2.root && s1.baseId === s2.baseId;
     }
-    function resolve2(root, ref) {
+    function resolve7(root, ref) {
       let sch;
       while (typeof (sch = this.refs[ref]) == "string")
         ref = sch;
@@ -3871,7 +3871,7 @@ var require_fast_uri = __commonJS({
       }
       return uri;
     }
-    function resolve2(baseURI, relativeURI, options) {
+    function resolve7(baseURI, relativeURI, options) {
       const schemelessOptions = options ? Object.assign({ scheme: "null" }, options) : { scheme: "null" };
       const {
         parsed: baseParsed,
@@ -4262,7 +4262,7 @@ var require_fast_uri = __commonJS({
     var fastUri = {
       SCHEMES,
       normalize,
-      resolve: resolve2,
+      resolve: resolve7,
       resolveComponent,
       equal,
       serialize,
@@ -9621,7 +9621,7 @@ var require_websocket = __commonJS({
     var net = require("net");
     var querystring = require("querystring");
     var tls = require("tls");
-    var { randomBytes, createHash } = require("crypto");
+    var { randomBytes, createHash: createHash5 } = require("crypto");
     var { Duplex, Readable: Readable2 } = require("stream");
     var { URL: URL2 } = require("url");
     var PerMessageDeflate2 = require_permessage_deflate();
@@ -10318,7 +10318,7 @@ var require_websocket = __commonJS({
           abortHandshake(websocket, socket, "Invalid Upgrade header");
           return;
         }
-        const digest = createHash("sha1").update(key + GUID).digest("base64");
+        const digest = createHash5("sha1").update(key + GUID).digest("base64");
         if (res.headers["sec-websocket-accept"] !== digest) {
           abortHandshake(websocket, socket, "Invalid Sec-WebSocket-Accept header");
           return;
@@ -10703,7 +10703,7 @@ var require_websocket_server = __commonJS({
     var EventEmitter = require("events");
     var http = require("http");
     var { Duplex } = require("stream");
-    var { createHash } = require("crypto");
+    var { createHash: createHash5 } = require("crypto");
     var extension2 = require_extension();
     var PerMessageDeflate2 = require_permessage_deflate();
     var subprotocol2 = require_subprotocol();
@@ -11013,7 +11013,7 @@ var require_websocket_server = __commonJS({
           );
         }
         if (this._state > RUNNING) return abortHandshake(socket, 503);
-        const digest = createHash("sha1").update(key + GUID).digest("base64");
+        const digest = createHash5("sha1").update(key + GUID).digest("base64");
         const headers = [
           "HTTP/1.1 101 Switching Protocols",
           "Upgrade: websocket",
@@ -13847,9 +13847,9 @@ var require_dom = __commonJS({
     }
     ProcessingInstruction.prototype.nodeType = PROCESSING_INSTRUCTION_NODE;
     _extends(ProcessingInstruction, CharacterData);
-    function XMLSerializer2() {
+    function XMLSerializer4() {
     }
-    XMLSerializer2.prototype.serializeToString = function(node2, options) {
+    XMLSerializer4.prototype.serializeToString = function(node2, options) {
       return nodeSerializeToString.call(node2, options);
     };
     Node.prototype.toString = nodeSerializeToString;
@@ -14338,7 +14338,7 @@ var require_dom = __commonJS({
     exports2.Text = Text;
     exports2.ProcessingInstruction = ProcessingInstruction;
     exports2.walkDOM = walkDOM;
-    exports2.XMLSerializer = XMLSerializer2;
+    exports2.XMLSerializer = XMLSerializer4;
   }
 });
 
@@ -17287,7 +17287,7 @@ var require_dom_parser = __commonJS({
     function normalizeLineEndings(input2) {
       return input2.replace(/\r[\n\u0085]/g, "\n").replace(/[\r\u0085\u2028\u2029]/g, "\n");
     }
-    function DOMParser4(options) {
+    function DOMParser7(options) {
       options = options || {};
       if (options.locator === void 0) {
         options.locator = true;
@@ -17304,7 +17304,7 @@ var require_dom_parser = __commonJS({
       this.locator = !!options.locator;
       this.xmlns = this.assign(/* @__PURE__ */ Object.create(null), options.xmlns);
     }
-    DOMParser4.prototype.parseFromString = function(source, mimeType) {
+    DOMParser7.prototype.parseFromString = function(source, mimeType) {
       if (!isValidMimeType(mimeType)) {
         throw new TypeError('DOMParser.parseFromString: the provided mimeType "' + mimeType + '" is not valid.');
       }
@@ -17528,7 +17528,7 @@ var require_dom_parser = __commonJS({
       throw "onWarningStopParsing";
     }
     exports2.__DOMHandler = DOMHandler;
-    exports2.DOMParser = DOMParser4;
+    exports2.DOMParser = DOMParser7;
     exports2.normalizeLineEndings = normalizeLineEndings;
     exports2.onErrorStopParsing = onErrorStopParsing;
     exports2.onWarningStopParsing = onWarningStopParsing;
@@ -17860,7 +17860,7 @@ var require_BufferList = __commonJS({
         this.head = this.tail = null;
         this.length = 0;
       };
-      BufferList.prototype.join = function join4(s) {
+      BufferList.prototype.join = function join7(s) {
         if (this.length === 0) return "";
         var p = this.head;
         var ret = "" + p.data;
@@ -18541,8 +18541,8 @@ var require_string_decoder = __commonJS({
       if (typeof nenc !== "string" && (Buffer2.isEncoding === isEncoding || !isEncoding(enc))) throw new Error("Unknown encoding: " + enc);
       return nenc || enc;
     }
-    exports2.StringDecoder = StringDecoder;
-    function StringDecoder(encoding) {
+    exports2.StringDecoder = StringDecoder2;
+    function StringDecoder2(encoding) {
       this.encoding = normalizeEncoding(encoding);
       var nb;
       switch (this.encoding) {
@@ -18569,7 +18569,7 @@ var require_string_decoder = __commonJS({
       this.lastTotal = 0;
       this.lastChar = Buffer2.allocUnsafe(nb);
     }
-    StringDecoder.prototype.write = function(buf) {
+    StringDecoder2.prototype.write = function(buf) {
       if (buf.length === 0) return "";
       var r;
       var i;
@@ -18584,9 +18584,9 @@ var require_string_decoder = __commonJS({
       if (i < buf.length) return r ? r + this.text(buf, i) : this.text(buf, i);
       return r || "";
     };
-    StringDecoder.prototype.end = utf8End;
-    StringDecoder.prototype.text = utf8Text;
-    StringDecoder.prototype.fillLast = function(buf) {
+    StringDecoder2.prototype.end = utf8End;
+    StringDecoder2.prototype.text = utf8Text;
+    StringDecoder2.prototype.fillLast = function(buf) {
       if (this.lastNeed <= buf.length) {
         buf.copy(this.lastChar, this.lastTotal - this.lastNeed, 0, this.lastNeed);
         return this.lastChar.toString(this.encoding, 0, this.lastTotal);
@@ -18758,7 +18758,7 @@ var require_stream_readable = __commonJS({
     }
     var BufferList = require_BufferList();
     var destroyImpl = require_destroy();
-    var StringDecoder;
+    var StringDecoder2;
     util2.inherits(Readable2, Stream);
     var kProxyEvents = ["error", "close", "destroy", "pause", "resume"];
     function prependListener(emitter, event, fn) {
@@ -18800,8 +18800,8 @@ var require_stream_readable = __commonJS({
       this.decoder = null;
       this.encoding = null;
       if (options.encoding) {
-        if (!StringDecoder) StringDecoder = require_string_decoder().StringDecoder;
-        this.decoder = new StringDecoder(options.encoding);
+        if (!StringDecoder2) StringDecoder2 = require_string_decoder().StringDecoder;
+        this.decoder = new StringDecoder2(options.encoding);
         this.encoding = options.encoding;
       }
     }
@@ -18917,8 +18917,8 @@ var require_stream_readable = __commonJS({
       return this._readableState.flowing === false;
     };
     Readable2.prototype.setEncoding = function(enc) {
-      if (!StringDecoder) StringDecoder = require_string_decoder().StringDecoder;
-      this._readableState.decoder = new StringDecoder(enc);
+      if (!StringDecoder2) StringDecoder2 = require_string_decoder().StringDecoder;
+      this._readableState.decoder = new StringDecoder2(enc);
       this._readableState.encoding = enc;
       return this;
     };
@@ -19835,8 +19835,8 @@ var require_lib3 = __commonJS({
         return this;
       }
       var p = this.constructor;
-      return this.then(resolve3, reject2);
-      function resolve3(value) {
+      return this.then(resolve8, reject2);
+      function resolve8(value) {
         function yes() {
           return value;
         }
@@ -19989,8 +19989,8 @@ var require_lib3 = __commonJS({
       }
       return out;
     }
-    Promise2.resolve = resolve2;
-    function resolve2(value) {
+    Promise2.resolve = resolve7;
+    function resolve7(value) {
       if (value instanceof this) {
         return value;
       }
@@ -20521,10 +20521,10 @@ var require_utils2 = __commonJS({
       var promise2 = external.Promise.resolve(inputData).then(function(data) {
         var isBlob = support.blob && (data instanceof Blob || ["[object File]", "[object Blob]"].indexOf(Object.prototype.toString.call(data)) !== -1);
         if (isBlob && typeof FileReader !== "undefined") {
-          return new external.Promise(function(resolve2, reject) {
+          return new external.Promise(function(resolve7, reject) {
             var reader = new FileReader();
             reader.onload = function(e) {
-              resolve2(e.target.result);
+              resolve7(e.target.result);
             };
             reader.onerror = function(e) {
               reject(e.target.error);
@@ -21079,7 +21079,7 @@ var require_StreamHelper = __commonJS({
       }
     }
     function accumulate(helper, updateCallback) {
-      return new external.Promise(function(resolve2, reject) {
+      return new external.Promise(function(resolve7, reject) {
         var dataArray = [];
         var chunkType = helper._internalType, resultType = helper._outputType, mimeType = helper._mimeType;
         helper.on("data", function(data, meta3) {
@@ -21093,7 +21093,7 @@ var require_StreamHelper = __commonJS({
         }).on("end", function() {
           try {
             var result = transformZipOutput(resultType, concat(chunkType, dataArray), mimeType);
-            resolve2(result);
+            resolve7(result);
           } catch (e) {
             reject(e);
           }
@@ -21310,7 +21310,7 @@ var require_crc32 = __commonJS({
       return table;
     }
     var crcTable = makeTable();
-    function crc32(crc, buf, len, pos) {
+    function crc322(crc, buf, len, pos) {
       var t = crcTable, end = pos + len;
       crc = crc ^ -1;
       for (var i = pos; i < end; i++) {
@@ -21332,7 +21332,7 @@ var require_crc32 = __commonJS({
       }
       var isArray = utils.getTypeOf(input2) !== "string";
       if (isArray) {
-        return crc32(crc | 0, input2, input2.length, 0);
+        return crc322(crc | 0, input2, input2.length, 0);
       } else {
         return crc32str(crc | 0, input2, input2.length, 0);
       }
@@ -21345,7 +21345,7 @@ var require_Crc32Probe = __commonJS({
   "node_modules/jszip/lib/stream/Crc32Probe.js"(exports2, module2) {
     "use strict";
     var GenericWorker = require_GenericWorker();
-    var crc32 = require_crc32();
+    var crc322 = require_crc32();
     var utils = require_utils2();
     function Crc32Probe() {
       GenericWorker.call(this, "Crc32Probe");
@@ -21353,7 +21353,7 @@ var require_Crc32Probe = __commonJS({
     }
     utils.inherits(Crc32Probe, GenericWorker);
     Crc32Probe.prototype.processChunk = function(chunk) {
-      this.streamInfo.crc32 = crc32(chunk.data, this.streamInfo.crc32 || 0);
+      this.streamInfo.crc32 = crc322(chunk.data, this.streamInfo.crc32 || 0);
       this.push(chunk);
     };
     module2.exports = Crc32Probe;
@@ -21391,10 +21391,10 @@ var require_compressedObject = __commonJS({
     var DataWorker = require_DataWorker();
     var Crc32Probe = require_Crc32Probe();
     var DataLengthProbe = require_DataLengthProbe();
-    function CompressedObject(compressedSize, uncompressedSize, crc32, compression, data) {
+    function CompressedObject(compressedSize, uncompressedSize, crc322, compression, data) {
       this.compressedSize = compressedSize;
       this.uncompressedSize = uncompressedSize;
-      this.crc32 = crc32;
+      this.crc32 = crc322;
       this.compression = compression;
       this.compressedContent = data;
     }
@@ -22316,7 +22316,7 @@ var require_crc322 = __commonJS({
       return table;
     }
     var crcTable = makeTable();
-    function crc32(crc, buf, len, pos) {
+    function crc322(crc, buf, len, pos) {
       var t = crcTable, end = pos + len;
       crc ^= -1;
       for (var i = pos; i < end; i++) {
@@ -22324,7 +22324,7 @@ var require_crc322 = __commonJS({
       }
       return crc ^ -1;
     }
-    module2.exports = crc32;
+    module2.exports = crc322;
   }
 });
 
@@ -22362,7 +22362,7 @@ var require_deflate = __commonJS({
     var utils = require_common();
     var trees = require_trees();
     var adler32 = require_adler32();
-    var crc32 = require_crc322();
+    var crc322 = require_crc322();
     var msg = require_messages();
     var Z_NO_FLUSH = 0;
     var Z_PARTIAL_FLUSH = 1;
@@ -22465,7 +22465,7 @@ var require_deflate = __commonJS({
       if (strm.state.wrap === 1) {
         strm.adler = adler32(strm.adler, buf, len, start);
       } else if (strm.state.wrap === 2) {
-        strm.adler = crc32(strm.adler, buf, len, start);
+        strm.adler = crc322(strm.adler, buf, len, start);
       }
       strm.next_in += len;
       strm.total_in += len;
@@ -23107,7 +23107,7 @@ var require_deflate = __commonJS({
               put_byte(s, s.gzhead.extra.length >> 8 & 255);
             }
             if (s.gzhead.hcrc) {
-              strm.adler = crc32(strm.adler, s.pending_buf, s.pending, 0);
+              strm.adler = crc322(strm.adler, s.pending_buf, s.pending, 0);
             }
             s.gzindex = 0;
             s.status = EXTRA_STATE;
@@ -23144,7 +23144,7 @@ var require_deflate = __commonJS({
           while (s.gzindex < (s.gzhead.extra.length & 65535)) {
             if (s.pending === s.pending_buf_size) {
               if (s.gzhead.hcrc && s.pending > beg) {
-                strm.adler = crc32(strm.adler, s.pending_buf, s.pending - beg, beg);
+                strm.adler = crc322(strm.adler, s.pending_buf, s.pending - beg, beg);
               }
               flush_pending(strm);
               beg = s.pending;
@@ -23156,7 +23156,7 @@ var require_deflate = __commonJS({
             s.gzindex++;
           }
           if (s.gzhead.hcrc && s.pending > beg) {
-            strm.adler = crc32(strm.adler, s.pending_buf, s.pending - beg, beg);
+            strm.adler = crc322(strm.adler, s.pending_buf, s.pending - beg, beg);
           }
           if (s.gzindex === s.gzhead.extra.length) {
             s.gzindex = 0;
@@ -23172,7 +23172,7 @@ var require_deflate = __commonJS({
           do {
             if (s.pending === s.pending_buf_size) {
               if (s.gzhead.hcrc && s.pending > beg) {
-                strm.adler = crc32(strm.adler, s.pending_buf, s.pending - beg, beg);
+                strm.adler = crc322(strm.adler, s.pending_buf, s.pending - beg, beg);
               }
               flush_pending(strm);
               beg = s.pending;
@@ -23189,7 +23189,7 @@ var require_deflate = __commonJS({
             put_byte(s, val);
           } while (val !== 0);
           if (s.gzhead.hcrc && s.pending > beg) {
-            strm.adler = crc32(strm.adler, s.pending_buf, s.pending - beg, beg);
+            strm.adler = crc322(strm.adler, s.pending_buf, s.pending - beg, beg);
           }
           if (val === 0) {
             s.gzindex = 0;
@@ -23205,7 +23205,7 @@ var require_deflate = __commonJS({
           do {
             if (s.pending === s.pending_buf_size) {
               if (s.gzhead.hcrc && s.pending > beg) {
-                strm.adler = crc32(strm.adler, s.pending_buf, s.pending - beg, beg);
+                strm.adler = crc322(strm.adler, s.pending_buf, s.pending - beg, beg);
               }
               flush_pending(strm);
               beg = s.pending;
@@ -23222,7 +23222,7 @@ var require_deflate = __commonJS({
             put_byte(s, val);
           } while (val !== 0);
           if (s.gzhead.hcrc && s.pending > beg) {
-            strm.adler = crc32(strm.adler, s.pending_buf, s.pending - beg, beg);
+            strm.adler = crc322(strm.adler, s.pending_buf, s.pending - beg, beg);
           }
           if (val === 0) {
             s.status = HCRC_STATE;
@@ -24280,7 +24280,7 @@ var require_inflate = __commonJS({
     "use strict";
     var utils = require_common();
     var adler32 = require_adler32();
-    var crc32 = require_crc322();
+    var crc322 = require_crc322();
     var inflate_fast = require_inffast();
     var inflate_table = require_inftrees();
     var CODES = 0;
@@ -24584,7 +24584,7 @@ var require_inflate = __commonJS({
                 state.check = 0;
                 hbuf[0] = hold & 255;
                 hbuf[1] = hold >>> 8 & 255;
-                state.check = crc32(state.check, hbuf, 2, 0);
+                state.check = crc322(state.check, hbuf, 2, 0);
                 hold = 0;
                 bits = 0;
                 state.mode = FLAGS;
@@ -24647,7 +24647,7 @@ var require_inflate = __commonJS({
               if (state.flags & 512) {
                 hbuf[0] = hold & 255;
                 hbuf[1] = hold >>> 8 & 255;
-                state.check = crc32(state.check, hbuf, 2, 0);
+                state.check = crc322(state.check, hbuf, 2, 0);
               }
               hold = 0;
               bits = 0;
@@ -24670,7 +24670,7 @@ var require_inflate = __commonJS({
                 hbuf[1] = hold >>> 8 & 255;
                 hbuf[2] = hold >>> 16 & 255;
                 hbuf[3] = hold >>> 24 & 255;
-                state.check = crc32(state.check, hbuf, 4, 0);
+                state.check = crc322(state.check, hbuf, 4, 0);
               }
               hold = 0;
               bits = 0;
@@ -24692,7 +24692,7 @@ var require_inflate = __commonJS({
               if (state.flags & 512) {
                 hbuf[0] = hold & 255;
                 hbuf[1] = hold >>> 8 & 255;
-                state.check = crc32(state.check, hbuf, 2, 0);
+                state.check = crc322(state.check, hbuf, 2, 0);
               }
               hold = 0;
               bits = 0;
@@ -24715,7 +24715,7 @@ var require_inflate = __commonJS({
                 if (state.flags & 512) {
                   hbuf[0] = hold & 255;
                   hbuf[1] = hold >>> 8 & 255;
-                  state.check = crc32(state.check, hbuf, 2, 0);
+                  state.check = crc322(state.check, hbuf, 2, 0);
                 }
                 hold = 0;
                 bits = 0;
@@ -24748,7 +24748,7 @@ var require_inflate = __commonJS({
                     );
                   }
                   if (state.flags & 512) {
-                    state.check = crc32(state.check, input2, copy, next);
+                    state.check = crc322(state.check, input2, copy, next);
                   }
                   have -= copy;
                   next += copy;
@@ -24774,7 +24774,7 @@ var require_inflate = __commonJS({
                   }
                 } while (len && copy < have);
                 if (state.flags & 512) {
-                  state.check = crc32(state.check, input2, copy, next);
+                  state.check = crc322(state.check, input2, copy, next);
                 }
                 have -= copy;
                 next += copy;
@@ -24800,7 +24800,7 @@ var require_inflate = __commonJS({
                   }
                 } while (len && copy < have);
                 if (state.flags & 512) {
-                  state.check = crc32(state.check, input2, copy, next);
+                  state.check = crc322(state.check, input2, copy, next);
                 }
                 have -= copy;
                 next += copy;
@@ -25375,7 +25375,7 @@ var require_inflate = __commonJS({
                 state.total += _out;
                 if (_out) {
                   strm.adler = state.check = /*UPDATE(state.check, put - _out, _out);*/
-                  state.flags ? crc32(state.check, output2, _out, put - _out) : adler32(state.check, output2, _out, put - _out);
+                  state.flags ? crc322(state.check, output2, _out, put - _out) : adler32(state.check, output2, _out, put - _out);
                 }
                 _out = left;
                 if ((state.flags ? hold : zswap32(hold)) !== state.check) {
@@ -25441,7 +25441,7 @@ var require_inflate = __commonJS({
       state.total += _out;
       if (state.wrap && _out) {
         strm.adler = state.check = /*UPDATE(state.check, strm.next_out - _out, _out);*/
-        state.flags ? crc32(state.check, output2, _out, strm.next_out - _out) : adler32(state.check, output2, _out, strm.next_out - _out);
+        state.flags ? crc322(state.check, output2, _out, strm.next_out - _out) : adler32(state.check, output2, _out, strm.next_out - _out);
       }
       strm.data_type = state.bits + (state.last ? 64 : 0) + (state.mode === TYPE ? 128 : 0) + (state.mode === LEN_ || state.mode === COPY_ ? 256 : 0);
       if ((_in === 0 && _out === 0 || flush === Z_FINISH) && ret === Z_OK) {
@@ -25761,9 +25761,9 @@ var require_pako = __commonJS({
     var assign = require_common().assign;
     var deflate = require_deflate2();
     var inflate = require_inflate2();
-    var constants2 = require_constants2();
+    var constants5 = require_constants2();
     var pako = {};
-    assign(pako, deflate, inflate, constants2);
+    assign(pako, deflate, inflate, constants5);
     module2.exports = pako;
   }
 });
@@ -25865,7 +25865,7 @@ var require_ZipFileWorker = __commonJS({
     var utils = require_utils2();
     var GenericWorker = require_GenericWorker();
     var utf8 = require_utf8();
-    var crc32 = require_crc32();
+    var crc322 = require_crc32();
     var signature = require_signature();
     var decToHex = function(dec, bytes) {
       var hex3 = "", i;
@@ -25929,7 +25929,7 @@ var require_ZipFileWorker = __commonJS({
       if (useUTF8ForFileName) {
         unicodePathExtraField = // Version
         decToHex(1, 1) + // NameCRC32
-        decToHex(crc32(encodedFileName), 4) + // UnicodeName
+        decToHex(crc322(encodedFileName), 4) + // UnicodeName
         utfEncodedFileName;
         extraFields += // Info-ZIP Unicode Path Extra Field
         "up" + // size
@@ -25939,7 +25939,7 @@ var require_ZipFileWorker = __commonJS({
       if (useUTF8ForComment) {
         unicodeCommentExtraField = // Version
         decToHex(1, 1) + // CommentCRC32
-        decToHex(crc32(encodedComment), 4) + // UnicodeName
+        decToHex(crc322(encodedComment), 4) + // UnicodeName
         utfEncodedComment;
         extraFields += // Info-ZIP Unicode Path Extra Field
         "uc" + // size
@@ -27206,7 +27206,7 @@ var require_load = __commonJS({
     var Crc32Probe = require_Crc32Probe();
     var nodejsUtils = require_nodejsUtils();
     function checkEntryCRC32(zipEntry) {
-      return new external.Promise(function(resolve2, reject) {
+      return new external.Promise(function(resolve7, reject) {
         var worker = zipEntry.decompressed.getContentWorker().pipe(new Crc32Probe());
         worker.on("error", function(e) {
           reject(e);
@@ -27214,7 +27214,7 @@ var require_load = __commonJS({
           if (worker.streamInfo.crc32 !== zipEntry.decompressed.crc32) {
             reject(new Error("Corrupted zip : CRC32 mismatch"));
           } else {
-            resolve2();
+            resolve7();
           }
         }).resume();
       });
@@ -27278,9 +27278,9 @@ var require_load = __commonJS({
 var require_lib4 = __commonJS({
   "node_modules/jszip/lib/index.js"(exports2, module2) {
     "use strict";
-    function JSZip5() {
-      if (!(this instanceof JSZip5)) {
-        return new JSZip5();
+    function JSZip9() {
+      if (!(this instanceof JSZip9)) {
+        return new JSZip9();
       }
       if (arguments.length) {
         throw new Error("The constructor with parameters has been removed in JSZip 3.0, please check the upgrade guide.");
@@ -27289,7 +27289,7 @@ var require_lib4 = __commonJS({
       this.comment = null;
       this.root = "";
       this.clone = function() {
-        var newObj = new JSZip5();
+        var newObj = new JSZip9();
         for (var i in this) {
           if (typeof this[i] !== "function") {
             newObj[i] = this[i];
@@ -27298,26 +27298,26 @@ var require_lib4 = __commonJS({
         return newObj;
       };
     }
-    JSZip5.prototype = require_object();
-    JSZip5.prototype.loadAsync = require_load();
-    JSZip5.support = require_support();
-    JSZip5.defaults = require_defaults2();
-    JSZip5.version = "3.10.1";
-    JSZip5.loadAsync = function(content, options) {
-      return new JSZip5().loadAsync(content, options);
+    JSZip9.prototype = require_object();
+    JSZip9.prototype.loadAsync = require_load();
+    JSZip9.support = require_support();
+    JSZip9.defaults = require_defaults2();
+    JSZip9.version = "3.10.1";
+    JSZip9.loadAsync = function(content, options) {
+      return new JSZip9().loadAsync(content, options);
     };
-    JSZip5.external = require_external();
-    module2.exports = JSZip5;
+    JSZip9.external = require_external();
+    module2.exports = JSZip9;
   }
 });
 
 // server/index.ts
-var import_node_crypto2 = require("node:crypto");
-var import_node_fs8 = require("node:fs");
+var import_node_crypto8 = require("node:crypto");
+var import_node_fs14 = require("node:fs");
 var import_node_http3 = require("node:http");
 var import_node_https = require("node:https");
-var import_node_os2 = require("node:os");
-var import_node_path3 = require("node:path");
+var import_node_os4 = require("node:os");
+var import_node_path8 = require("node:path");
 var import_node_url3 = require("node:url");
 
 // node_modules/zod/v3/helpers/util.js
@@ -36019,7 +36019,7 @@ var recursive = /* @__PURE__ */ new WeakMap();
 var NONE = 0;
 var ASSUMED = 1;
 var PROVEN = 2;
-function isRecursive(inst, stack, resolve2) {
+function isRecursive(inst, stack, resolve7) {
   const cached2 = recursive.get(inst);
   if (cached2 !== void 0)
     return cached2 ? PROVEN : NONE;
@@ -36029,7 +36029,7 @@ function isRecursive(inst, stack, resolve2) {
   let result = NONE;
   const check2 = (child) => {
     if (result !== PROVEN && child?._zod) {
-      const answer = isRecursive(child, stack, resolve2);
+      const answer = isRecursive(child, stack, resolve7);
       if (answer > result)
         result = answer;
     }
@@ -36040,7 +36040,7 @@ function isRecursive(inst, stack, resolve2) {
       const desc = Object.getOwnPropertyDescriptor(sh, key);
       if (spread && !desc.enumerable)
         continue;
-      const child = desc.get ? ASSUMED : desc.value?._zod ? isRecursive(desc.value, stack, resolve2) : NONE;
+      const child = desc.get ? ASSUMED : desc.value?._zod ? isRecursive(desc.value, stack, resolve7) : NONE;
       if (child > answer)
         answer = child;
     }
@@ -36104,7 +36104,7 @@ function isRecursive(inst, stack, resolve2) {
       break;
     // `$ZodLazy` caches its inner on the def, so a resolved edge is followed exactly
     case "lazy": {
-      const inner = def._cachedInner ?? (resolve2 ? inst._zod.innerType : void 0);
+      const inner = def._cachedInner ?? (resolve7 ? inst._zod.innerType : void 0);
       merge2(inner ? isRecursive(inner, stack, false) : ASSUMED);
       break;
     }
@@ -54544,7 +54544,7 @@ var Protocol = class {
           return;
         }
         const pollInterval = task2.pollInterval ?? this._options?.defaultTaskPollInterval ?? 1e3;
-        await new Promise((resolve2) => setTimeout(resolve2, pollInterval));
+        await new Promise((resolve7) => setTimeout(resolve7, pollInterval));
         options?.signal?.throwIfAborted();
       }
     } catch (error62) {
@@ -54561,7 +54561,7 @@ var Protocol = class {
    */
   request(request, resultSchema, options) {
     const { relatedRequestId, resumptionToken, onresumptiontoken, task, relatedTask } = options ?? {};
-    return new Promise((resolve2, reject) => {
+    return new Promise((resolve7, reject) => {
       const earlyReject = (error62) => {
         reject(error62);
       };
@@ -54639,7 +54639,7 @@ var Protocol = class {
           if (!parseResult.success) {
             reject(parseResult.error);
           } else {
-            resolve2(parseResult.data);
+            resolve7(parseResult.data);
           }
         } catch (error62) {
           reject(error62);
@@ -54901,12 +54901,12 @@ var Protocol = class {
       }
     } catch {
     }
-    return new Promise((resolve2, reject) => {
+    return new Promise((resolve7, reject) => {
       if (signal.aborted) {
         reject(new McpError(ErrorCode.InvalidRequest, "Request cancelled"));
         return;
       }
-      const timeoutId = setTimeout(resolve2, interval);
+      const timeoutId = setTimeout(resolve7, interval);
       signal.addEventListener("abort", () => {
         clearTimeout(timeoutId);
         reject(new McpError(ErrorCode.InvalidRequest, "Request cancelled"));
@@ -56046,7 +56046,7 @@ var McpServer = class {
     let task = createTaskResult.task;
     const pollInterval = task.pollInterval ?? 5e3;
     while (task.status !== "completed" && task.status !== "failed" && task.status !== "cancelled") {
-      await new Promise((resolve2) => setTimeout(resolve2, pollInterval));
+      await new Promise((resolve7) => setTimeout(resolve7, pollInterval));
       const updatedTask = await extra.taskStore.getTask(taskId);
       if (!updatedTask) {
         throw new McpError(ErrorCode.InternalError, `Task ${taskId} not found during polling`);
@@ -56710,12 +56710,12 @@ var StdioServerTransport = class {
     this.onclose?.();
   }
   send(message) {
-    return new Promise((resolve2) => {
+    return new Promise((resolve7) => {
       const json3 = serializeMessage(message);
       if (this._stdout.write(json3)) {
-        resolve2();
+        resolve7();
       } else {
-        this._stdout.once("drain", resolve2);
+        this._stdout.once("drain", resolve7);
       }
     });
   }
@@ -57154,7 +57154,7 @@ var readBodyDirect = (request) => {
     request[bodyBufferKey] = buffered;
     return Promise.resolve(buffered);
   }
-  const promise2 = new Promise((resolve2, reject) => {
+  const promise2 = new Promise((resolve7, reject) => {
     const chunks = [];
     let settled = false;
     const finish = (callback) => {
@@ -57172,7 +57172,7 @@ var readBodyDirect = (request) => {
         else if (recovered === void 0) reject(error62 ?? normalizeAbortError(request, incoming));
         else {
           request[bodyBufferKey] = recovered;
-          resolve2(recovered);
+          resolve7(recovered);
         }
       });
       return true;
@@ -57184,7 +57184,7 @@ var readBodyDirect = (request) => {
       finish(() => {
         const buffer = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks);
         request[bodyBufferKey] = buffer;
-        resolve2(buffer);
+        resolve7(buffer);
       });
     };
     const onError = (error62) => {
@@ -57747,7 +57747,7 @@ var responseViaResponseObject = async (res, outgoing, options = {}) => {
         const chunk = await readWithoutBlocking(currentReadPromise);
         if (!chunk) {
           if (i === 1) {
-            await new Promise((resolve2) => setTimeout(resolve2));
+            await new Promise((resolve7) => setTimeout(resolve7));
             maxReadCount = 3;
             continue;
           }
@@ -58482,9 +58482,9 @@ data:
       const initRequest = messages.find((m) => isInitializeRequest(m));
       const clientProtocolVersion = initRequest ? initRequest.params.protocolVersion : req.headers.get("mcp-protocol-version") ?? DEFAULT_NEGOTIATED_PROTOCOL_VERSION;
       if (this._enableJsonResponse) {
-        return new Promise((resolve2) => {
+        return new Promise((resolve7) => {
           this._streamMapping.set(streamId, {
-            resolveJson: resolve2,
+            resolveJson: resolve7,
             cleanup: () => {
               this._streamMapping.delete(streamId);
             }
@@ -59047,8 +59047,8 @@ var ConnectionPool = class {
   sendCommand(action, params, targetWs, timeoutMs) {
     const id = (0, import_node_crypto.randomUUID)();
     const timeout = timeoutMs ?? this.commandTimeout;
-    const { promise: promise2, resolve: resolve2, reject } = Promise.withResolvers();
-    const queued = { id, action, params, ws: targetWs, timeoutMs: timeout, resolve: resolve2, reject };
+    const { promise: promise2, resolve: resolve7, reject } = Promise.withResolvers();
+    const queued = { id, action, params, ws: targetWs, timeoutMs: timeout, resolve: resolve7, reject };
     const queue = this.queues.get(targetWs) ?? { current: null, waiting: [] };
     this.queues.set(targetWs, queue);
     if (queue.current === null) {
@@ -60819,6 +60819,18 @@ function nameToId(name, mono) {
   const base = `Icons_${name.replace(/\s+/g, "_")}`;
   return mono ? `${base}_M` : base;
 }
+function parseIconId(iconId) {
+  let id = iconId;
+  let isMono = false;
+  if (id.endsWith("_M")) {
+    isMono = true;
+    id = id.slice(0, -2);
+  }
+  if (id.startsWith("Icons_")) {
+    id = id.slice(6);
+  }
+  return { snakeName: id.toLowerCase(), isMono };
+}
 function buildIndexFromManifest(manifest) {
   const seen = /* @__PURE__ */ new Set();
   const entries = [];
@@ -62081,6 +62093,8823 @@ function registerTools(server, pool2, getSessionId, getActiveSessionCount) {
   registerExecTools(server, pool2, getSessionId, getActiveSessionCount);
 }
 
+// server/v2/daemon.ts
+var import_node_child_process = require("node:child_process");
+var import_node_crypto3 = require("node:crypto");
+var import_node_fs8 = require("node:fs");
+var import_node_net = require("node:net");
+var import_node_os2 = require("node:os");
+var import_node_path3 = require("node:path");
+var import_node_string_decoder = require("node:string_decoder");
+
+// server/v2/quality-engine.ts
+var import_node_crypto2 = require("node:crypto");
+
+// server/v2/deck-model.ts
+var HexColorSchema = external_exports.string().regex(/^#[0-9A-Fa-f]{6}$/, "Expected #RRGGBB hex color");
+var ResolvedColorSchema = external_exports.discriminatedUnion("status", [
+  external_exports.object({
+    status: external_exports.literal("resolved"),
+    hex: HexColorSchema,
+    alpha: external_exports.number().min(0).max(1).optional()
+  }),
+  external_exports.object({
+    status: external_exports.literal("unresolved"),
+    reason: external_exports.string()
+  })
+]);
+var ResolvedFillSchema = external_exports.discriminatedUnion("kind", [
+  external_exports.object({ kind: external_exports.literal("solid"), color: ResolvedColorSchema }),
+  external_exports.object({ kind: external_exports.literal("none") }),
+  external_exports.object({ kind: external_exports.literal("gradient"), resolvedColor: ResolvedColorSchema.optional() }),
+  external_exports.object({ kind: external_exports.literal("picture") }),
+  external_exports.object({ kind: external_exports.literal("pattern"), resolvedColor: ResolvedColorSchema.optional() }),
+  external_exports.object({ kind: external_exports.literal("inherited"), resolvedColor: ResolvedColorSchema.optional() }),
+  external_exports.object({ kind: external_exports.literal("unknown"), reason: external_exports.string().optional() })
+]);
+var BoundsSchema = external_exports.object({
+  left: external_exports.number(),
+  top: external_exports.number(),
+  width: external_exports.number().nonnegative(),
+  height: external_exports.number().nonnegative()
+});
+var TextRunModelSchema = external_exports.object({
+  text: external_exports.string(),
+  fontFamily: external_exports.string().optional(),
+  fontSizePt: external_exports.number().positive().optional(),
+  bold: external_exports.boolean().optional(),
+  italic: external_exports.boolean().optional(),
+  color: ResolvedColorSchema.optional()
+});
+var ParagraphModelSchema = external_exports.object({
+  text: external_exports.string(),
+  level: external_exports.number().int().min(0).default(0),
+  alignment: external_exports.string().optional(),
+  runs: external_exports.array(TextRunModelSchema)
+});
+var TextModelSchema = external_exports.object({
+  fullText: external_exports.string(),
+  paragraphs: external_exports.array(ParagraphModelSchema),
+  marginsPt: external_exports.object({
+    left: external_exports.number(),
+    right: external_exports.number(),
+    top: external_exports.number(),
+    bottom: external_exports.number()
+  }).optional(),
+  wrap: external_exports.boolean().optional(),
+  autoFit: external_exports.enum(["none", "normal", "shape", "unknown"]).optional()
+});
+var TableSummarySchema = external_exports.object({
+  rows: external_exports.number().int().min(0),
+  cols: external_exports.number().int().min(0),
+  cells: external_exports.array(external_exports.array(external_exports.string())).optional()
+});
+var ChartSeriesModelSchema = external_exports.object({
+  name: external_exports.string(),
+  values: external_exports.array(external_exports.number().nullable()),
+  categories: external_exports.array(external_exports.string().nullable()).optional(),
+  xValues: external_exports.array(external_exports.number().nullable()).optional(),
+  declaredPointCount: external_exports.number().int().min(0).optional(),
+  hasSparseHoles: external_exports.boolean().optional()
+});
+var ChartSummarySchema = external_exports.object({
+  chartType: external_exports.string(),
+  title: external_exports.string().optional(),
+  categories: external_exports.array(external_exports.string()),
+  series: external_exports.array(ChartSeriesModelSchema),
+  supported: external_exports.boolean().default(true),
+  unsupportedReason: external_exports.string().optional(),
+  parseError: external_exports.string().optional()
+});
+var ShapeModelSchema = external_exports.object({
+  id: external_exports.string(),
+  name: external_exports.string(),
+  type: external_exports.enum(["shape", "textbox", "placeholder", "picture", "table", "chart", "line", "group", "other"]),
+  placeholder: external_exports.object({
+    type: external_exports.string(),
+    idx: external_exports.number().int().min(0)
+  }).optional(),
+  bounds: BoundsSchema,
+  boundsResolved: external_exports.boolean().default(true),
+  rotationDeg: external_exports.number().default(0),
+  rotationResolved: external_exports.boolean().optional(),
+  zOrder: external_exports.number().int().min(0),
+  groupId: external_exports.string().optional(),
+  fill: ResolvedFillSchema,
+  line: external_exports.object({
+    widthPt: external_exports.number().optional(),
+    color: ResolvedColorSchema.optional()
+  }).optional(),
+  text: TextModelSchema.optional(),
+  table: TableSummarySchema.optional(),
+  chart: ChartSummarySchema.optional()
+});
+var ResolvedThemeSchema = external_exports.object({
+  name: external_exports.string(),
+  masterIndex: external_exports.number().int().min(0).default(0),
+  colors: external_exports.record(external_exports.string(), HexColorSchema),
+  colorMap: external_exports.record(external_exports.string(), external_exports.string()).default({}),
+  fonts: external_exports.object({
+    major: external_exports.string(),
+    minor: external_exports.string()
+  })
+});
+var LayoutPlaceholderModelSchema = external_exports.object({
+  type: external_exports.string(),
+  idx: external_exports.number().int().min(0),
+  name: external_exports.string().optional(),
+  description: external_exports.string().optional(),
+  bounds: BoundsSchema.optional()
+});
+var LayoutModelSchema = external_exports.object({
+  index: external_exports.number().int().min(0),
+  masterIndex: external_exports.number().int().min(0),
+  layoutIndexInMaster: external_exports.number().int().min(0),
+  partPath: external_exports.string().optional(),
+  name: external_exports.string(),
+  type: external_exports.string().optional(),
+  placeholders: external_exports.array(LayoutPlaceholderModelSchema),
+  usedBySlides: external_exports.array(external_exports.number().int().min(1)).optional()
+});
+var SlideModelSchema = external_exports.object({
+  slide: external_exports.number().int().min(1),
+  id: external_exports.string(),
+  layout: external_exports.string(),
+  layoutType: external_exports.string().optional(),
+  layoutPartPath: external_exports.string().optional(),
+  layoutIndexInMaster: external_exports.number().int().min(0).optional(),
+  masterIndex: external_exports.number().int().min(0).default(0),
+  masterIndexResolved: external_exports.boolean().optional(),
+  hidden: external_exports.boolean().default(false),
+  hiddenResolved: external_exports.boolean().optional(),
+  background: ResolvedFillSchema,
+  shapes: external_exports.array(ShapeModelSchema),
+  notes: external_exports.string().optional(),
+  notesResolved: external_exports.boolean().optional(),
+  contentHash: external_exports.string().optional()
+});
+var DeckModelSchema = external_exports.object({
+  source: external_exports.enum(["live", "file"]),
+  filePath: external_exports.string().optional(),
+  revision: external_exports.string(),
+  slideWidth: external_exports.number().positive(),
+  slideHeight: external_exports.number().positive(),
+  canvasDimensionsResolved: external_exports.boolean().optional(),
+  themes: external_exports.array(ResolvedThemeSchema),
+  theme: ResolvedThemeSchema,
+  themeResolved: external_exports.boolean().optional(),
+  placeholdersResolved: external_exports.boolean().optional(),
+  layouts: external_exports.array(LayoutModelSchema),
+  slides: external_exports.array(SlideModelSchema)
+});
+var DEFAULT_COLOR_MAP = {
+  bg1: "lt1",
+  tx1: "dk1",
+  bg2: "lt2",
+  tx2: "dk2",
+  accent1: "accent1",
+  accent2: "accent2",
+  accent3: "accent3",
+  accent4: "accent4",
+  accent5: "accent5",
+  accent6: "accent6",
+  hlink: "hlink",
+  folHlink: "folHlink"
+};
+var DEFAULT_THEME = {
+  name: "Office Default",
+  masterIndex: 0,
+  colors: {
+    dk1: "#000000",
+    lt1: "#FFFFFF",
+    dk2: "#44546A",
+    lt2: "#E7E6E6",
+    accent1: "#4472C4",
+    accent2: "#ED7D31",
+    accent3: "#A5A5A5",
+    accent4: "#FFC000",
+    accent5: "#5B9BD5",
+    accent6: "#70AD47",
+    hlink: "#0563C1",
+    folHlink: "#954F72"
+  },
+  colorMap: { ...DEFAULT_COLOR_MAP },
+  fonts: { major: "Calibri Light", minor: "Calibri" }
+};
+function normalizeHex(raw) {
+  const cleaned = raw.trim().replace(/^#/, "");
+  if (/^[0-9A-Fa-f]{6}$/.test(cleaned)) {
+    return `#${cleaned.toUpperCase()}`;
+  }
+  if (/^[0-9A-Fa-f]{3}$/.test(cleaned)) {
+    const expanded = cleaned.split("").map((c) => c + c).join("");
+    return `#${expanded.toUpperCase()}`;
+  }
+  return null;
+}
+function hexToRgb(hex3) {
+  const n = Number.parseInt(hex3.slice(1), 16);
+  return [n >> 16 & 255, n >> 8 & 255, n & 255];
+}
+function rgbToHex(r, g, b) {
+  const clamp = (v) => Math.max(0, Math.min(255, Math.round(v)));
+  return `#${[clamp(r), clamp(g), clamp(b)].map((c) => c.toString(16).padStart(2, "0")).join("")}`.toUpperCase();
+}
+function rgbToHsl(r, g, b) {
+  const rn = r / 255;
+  const gn = g / 255;
+  const bn = b / 255;
+  const max = Math.max(rn, gn, bn);
+  const min = Math.min(rn, gn, bn);
+  const l = (max + min) / 2;
+  if (max === min) return [0, 0, l];
+  const d = max - min;
+  const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+  let h = 0;
+  if (max === rn) h = (gn - bn) / d + (gn < bn ? 6 : 0);
+  else if (max === gn) h = (bn - rn) / d + 2;
+  else h = (rn - gn) / d + 4;
+  return [h / 6, s, l];
+}
+function hslToRgb(h, s, l) {
+  if (s === 0) {
+    const v = l * 255;
+    return [v, v, v];
+  }
+  const hue2rgb = (p2, q2, tInput) => {
+    let t = tInput;
+    if (t < 0) t += 1;
+    if (t > 1) t -= 1;
+    if (t < 1 / 6) return p2 + (q2 - p2) * 6 * t;
+    if (t < 1 / 2) return q2;
+    if (t < 2 / 3) return p2 + (q2 - p2) * (2 / 3 - t) * 6;
+    return p2;
+  };
+  const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+  const p = 2 * l - q;
+  return [hue2rgb(p, q, h + 1 / 3) * 255, hue2rgb(p, q, h) * 255, hue2rgb(p, q, h - 1 / 3) * 255];
+}
+function normalizeTransformOps(tx) {
+  if (Array.isArray(tx)) return tx;
+  const ops = [];
+  if (tx.tint !== void 0) ops.push({ kind: "tint", val: tx.tint });
+  if (tx.shade !== void 0) ops.push({ kind: "shade", val: tx.shade });
+  if (tx.lumMod !== void 0) ops.push({ kind: "lumMod", val: tx.lumMod });
+  if (tx.lumOff !== void 0) ops.push({ kind: "lumOff", val: tx.lumOff });
+  if (tx.alpha !== void 0) ops.push({ kind: "alpha", val: tx.alpha });
+  return ops;
+}
+function applyDrawingMlTransforms(hex3, tx) {
+  let [r, g, b] = hexToRgb(hex3);
+  let alpha;
+  for (const op of normalizeTransformOps(tx)) {
+    const f = op.val / 1e5;
+    if (op.kind === "tint") {
+      r = r * f + 255 * (1 - f);
+      g = g * f + 255 * (1 - f);
+      b = b * f + 255 * (1 - f);
+    } else if (op.kind === "shade") {
+      r *= f;
+      g *= f;
+      b *= f;
+    } else if (op.kind === "lumMod") {
+      const [h, s, l] = rgbToHsl(r, g, b);
+      [r, g, b] = hslToRgb(h, s, Math.max(0, Math.min(1, l * f)));
+    } else if (op.kind === "lumOff") {
+      const [h, s, l] = rgbToHsl(r, g, b);
+      [r, g, b] = hslToRgb(h, s, Math.max(0, Math.min(1, l + f)));
+    } else if (op.kind === "alpha") {
+      alpha = Math.max(0, Math.min(1, f));
+    }
+  }
+  return { hex: rgbToHex(r, g, b), ...alpha !== void 0 ? { alpha } : {} };
+}
+var NS_A3 = "http://schemas.openxmlformats.org/drawingml/2006/main";
+function readColorTransforms(colorEl) {
+  const ops = [];
+  for (let i = 0; i < colorEl.childNodes.length; i++) {
+    const child = colorEl.childNodes[i];
+    if (child.nodeType !== 1) continue;
+    const valStr = child.getAttribute("val");
+    if (!valStr) continue;
+    const val = Number.parseInt(valStr, 10);
+    if (Number.isNaN(val)) continue;
+    if (child.localName === "tint" || child.localName === "shade" || child.localName === "lumMod" || child.localName === "lumOff" || child.localName === "alpha") {
+      ops.push({ kind: child.localName, val });
+    }
+  }
+  return ops;
+}
+function resolveColorElement(container, theme, placeholderColorHex) {
+  const srgb = container.localName === "srgbClr" ? container : container.getElementsByTagNameNS(NS_A3, "srgbClr")[0];
+  if (srgb) {
+    const hex3 = normalizeHex(srgb.getAttribute("val") ?? "");
+    if (!hex3) return { status: "unresolved", reason: "Invalid srgbClr value" };
+    const out = applyDrawingMlTransforms(hex3, readColorTransforms(srgb));
+    return { status: "resolved", hex: out.hex, ...out.alpha !== void 0 ? { alpha: out.alpha } : {} };
+  }
+  const sys = container.localName === "sysClr" ? container : container.getElementsByTagNameNS(NS_A3, "sysClr")[0];
+  if (sys) {
+    const hex3 = normalizeHex(sys.getAttribute("lastClr") ?? "") ?? normalizeHex(sys.getAttribute("val") ?? "");
+    if (!hex3) {
+      const sym = sys.getAttribute("val") ?? "unknown";
+      if (sym === "windowText") return { status: "resolved", hex: "#000000" };
+      if (sym === "window") return { status: "resolved", hex: "#FFFFFF" };
+      return { status: "unresolved", reason: `System color "${sym}" has no lastClr` };
+    }
+    const out = applyDrawingMlTransforms(hex3, readColorTransforms(sys));
+    return { status: "resolved", hex: out.hex, ...out.alpha !== void 0 ? { alpha: out.alpha } : {} };
+  }
+  const scheme = container.localName === "schemeClr" ? container : container.getElementsByTagNameNS(NS_A3, "schemeClr")[0];
+  if (scheme) {
+    const key = scheme.getAttribute("val") ?? "";
+    if (key === "phClr") {
+      if (!placeholderColorHex) {
+        return { status: "unresolved", reason: "Placeholder color phClr has no bound color" };
+      }
+      const out2 = applyDrawingMlTransforms(placeholderColorHex, readColorTransforms(scheme));
+      return { status: "resolved", hex: out2.hex, ...out2.alpha !== void 0 ? { alpha: out2.alpha } : {} };
+    }
+    const mapped = theme.colorMap[key] ?? DEFAULT_COLOR_MAP[key] ?? key;
+    const baseHex = theme.colors[mapped] ?? theme.colors[key];
+    if (!baseHex) return { status: "unresolved", reason: `Theme scheme color "${key}" not found` };
+    const out = applyDrawingMlTransforms(baseHex, readColorTransforms(scheme));
+    return { status: "resolved", hex: out.hex, ...out.alpha !== void 0 ? { alpha: out.alpha } : {} };
+  }
+  return { status: "unresolved", reason: "Unsupported color element" };
+}
+function alphaCompositeHex(fgHex, fgAlpha, bgHex) {
+  const a = Math.max(0, Math.min(1, fgAlpha));
+  const [fr, fg, fb] = hexToRgb(fgHex);
+  const [br, bg, bb] = hexToRgb(bgHex);
+  return rgbToHex(fr * a + br * (1 - a), fg * a + bg * (1 - a), fb * a + bb * (1 - a));
+}
+function relativeLuminance(hex3) {
+  const [r, g, b] = hexToRgb(hex3).map((c) => {
+    const s = c / 255;
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+function wcagContrastRatio(hexA, hexB) {
+  const l1 = relativeLuminance(hexA);
+  const l2 = relativeLuminance(hexB);
+  const lighter = Math.max(l1, l2);
+  const darker = Math.min(l1, l2);
+  return (lighter + 0.05) / (darker + 0.05);
+}
+function colorDistanceRgb(hexA, hexB) {
+  const [r1, g1, b1] = hexToRgb(hexA);
+  const [r2, g2, b2] = hexToRgb(hexB);
+  return Math.sqrt((r1 - r2) ** 2 + (g1 - g2) ** 2 + (b1 - b2) ** 2);
+}
+
+// server/v2/quality-profile.ts
+var RuleSeveritySchema = external_exports.enum(["error", "warn", "info", "off"]);
+var QualityRuleIdSchema = external_exports.enum([
+  "bounds",
+  "margin",
+  "overlap",
+  "alignment",
+  "contrast",
+  "palette",
+  "typography_floor",
+  "typography_font",
+  "empty_text",
+  "unused_placeholder",
+  "tiny_shape",
+  "background_cover",
+  "text_overflow",
+  "chart_structure"
+]);
+var QualityProfileSchema = external_exports.object({
+  name: external_exports.string().default("default"),
+  minMarginPt: external_exports.number().min(0).default(36),
+  minFontSizePt: external_exports.number().positive().default(14),
+  contrastBodyRatio: external_exports.number().min(1).max(21).default(4.5),
+  contrastLargeRatio: external_exports.number().min(1).max(21).default(3),
+  largeTextPt: external_exports.number().positive().default(18),
+  largeBoldTextPt: external_exports.number().positive().default(14),
+  paletteToleranceRgb: external_exports.number().min(0).default(35),
+  paletteStrict: external_exports.boolean().default(false),
+  alignmentMinDriftPt: external_exports.number().positive().default(2),
+  alignmentMaxDriftPt: external_exports.number().positive().default(12),
+  tinyShapeMaxPt: external_exports.number().positive().default(10),
+  backgroundCoverRatio: external_exports.number().min(0.5).max(1).default(0.9),
+  overflowRatioThreshold: external_exports.number().min(1).default(1.15),
+  containmentOverlapThreshold: external_exports.number().min(0.5).max(1).default(0.85),
+  allowedFonts: external_exports.array(external_exports.string()).optional(),
+  brandPalette: external_exports.array(HexColorSchema).optional(),
+  visualPassThreshold: external_exports.number().min(0).max(1).default(0.85),
+  ruleSeverities: external_exports.partialRecord(QualityRuleIdSchema, RuleSeveritySchema).optional()
+}).refine((profile) => profile.alignmentMinDriftPt < profile.alignmentMaxDriftPt, {
+  message: "alignmentMinDriftPt must be strictly less than alignmentMaxDriftPt",
+  path: ["alignmentMinDriftPt"]
+});
+var DEFAULT_QUALITY_PROFILE = QualityProfileSchema.parse({});
+function resolveQualityProfile(input2) {
+  return QualityProfileSchema.parse(input2 ?? {});
+}
+
+// server/v2/quality-engine.ts
+function canonicalizeValue(value) {
+  if (Array.isArray(value)) {
+    return value.map(canonicalizeValue);
+  }
+  if (value !== null && typeof value === "object") {
+    const out = {};
+    for (const key of Object.keys(value).sort()) {
+      const v = value[key];
+      if (v !== void 0) {
+        out[key] = canonicalizeValue(v);
+      }
+    }
+    return out;
+  }
+  return value;
+}
+function computeProfileFingerprint(profile) {
+  const canonical = JSON.stringify(canonicalizeValue(profile));
+  return (0, import_node_crypto2.createHash)("sha256").update(canonical).digest("hex");
+}
+var DEFAULT_SEVERITIES = {
+  bounds: "error",
+  margin: "warn",
+  overlap: "warn",
+  alignment: "warn",
+  contrast: "error",
+  palette: "warn",
+  typography_floor: "error",
+  typography_font: "warn",
+  empty_text: "error",
+  unused_placeholder: "warn",
+  tiny_shape: "warn",
+  background_cover: "error",
+  text_overflow: "warn",
+  chart_structure: "error"
+};
+var DEFAULT_PLACEHOLDER_PATTERNS = [
+  /^click to add (title|subtitle|text)$/i,
+  /^lorem ipsum/i,
+  /^\[insert .+\]$/i,
+  /^placeholder$/i
+];
+function effectiveSeverity(ruleId, profile, fallback) {
+  const override = profile.ruleSeverities?.[ruleId];
+  if (override === "off") return null;
+  if (override) return override;
+  if (ruleId === "palette" && (profile.paletteStrict || profile.brandPalette && profile.brandPalette.length > 0)) {
+    return "error";
+  }
+  return fallback ?? DEFAULT_SEVERITIES[ruleId];
+}
+function intersectionArea(a, b) {
+  const xOverlap = Math.max(0, Math.min(a.left + a.width, b.left + b.width) - Math.max(a.left, b.left));
+  const yOverlap = Math.max(0, Math.min(a.top + a.height, b.top + b.height) - Math.max(a.top, b.top));
+  return xOverlap * yOverlap;
+}
+function area(b) {
+  return Math.max(0, b.width) * Math.max(0, b.height);
+}
+function effectiveBounds(sh) {
+  const b = sh.bounds;
+  const rot = sh.rotationDeg ?? 0;
+  if (Math.abs(rot % 360) < 0.01) return b;
+  const rad = rot * Math.PI / 180;
+  const cos = Math.abs(Math.cos(rad));
+  const sin = Math.abs(Math.sin(rad));
+  const cx = b.left + b.width / 2;
+  const cy = b.top + b.height / 2;
+  const w = b.width * cos + b.height * sin;
+  const h = b.width * sin + b.height * cos;
+  return {
+    left: Math.round((cx - w / 2) * 100) / 100,
+    top: Math.round((cy - h / 2) * 100) / 100,
+    width: Math.round(w * 100) / 100,
+    height: Math.round(h * 100) / 100
+  };
+}
+function extractSolidColor(fill) {
+  if (fill.kind === "solid" && fill.color.status === "resolved") {
+    return { hex: fill.color.hex, alpha: fill.color.alpha ?? 1 };
+  }
+  return null;
+}
+function resolveEffectiveBackground(shape, slide) {
+  const sBounds = effectiveBounds(shape);
+  const sArea = area(sBounds);
+  const slideSolid = extractSolidColor(slide.background);
+  let baseHex = slideSolid && slideSolid.alpha >= 0.999 ? slideSolid.hex : null;
+  let baseUnresolvedReason = slide.background.kind === "solid" ? slide.background.color.status === "unresolved" ? `Slide background unresolved (${slide.background.color.reason})` : "Slide background is semi-transparent" : `Slide background is ${slide.background.kind}`;
+  if (sArea > 0) {
+    const behind = slide.shapes.filter((other) => other.id !== shape.id && other.zOrder < shape.zOrder && other.boundsResolved !== false).sort((a, b) => a.zOrder - b.zOrder);
+    for (const bgShape of behind) {
+      if (bgShape.fill.kind === "none") continue;
+      const bgBounds = effectiveBounds(bgShape);
+      const ov = intersectionArea(sBounds, bgBounds);
+      if (ov <= 0) continue;
+      if (bgShape.fill.kind === "inherited") {
+        baseHex = null;
+        baseUnresolvedReason = `Underlying shape "${bgShape.name}" has inherited/unknown fill`;
+        continue;
+      }
+      const fullyCovers = bgBounds.left <= sBounds.left && bgBounds.top <= sBounds.top && bgBounds.left + bgBounds.width >= sBounds.left + sBounds.width && bgBounds.top + bgBounds.height >= sBounds.top + sBounds.height;
+      if (!fullyCovers) {
+        const ratio = ov / sArea;
+        baseHex = null;
+        baseUnresolvedReason = `Underlying shape "${bgShape.name}" partially overlaps text (${Math.round(ratio * 100)}%)`;
+        continue;
+      }
+      const bgSolid = extractSolidColor(bgShape.fill);
+      if (bgSolid) {
+        if (bgSolid.alpha >= 0.999) {
+          baseHex = bgSolid.hex;
+        } else if (baseHex) {
+          baseHex = alphaCompositeHex(bgSolid.hex, bgSolid.alpha, baseHex);
+        } else {
+          baseHex = null;
+          baseUnresolvedReason = `Semi-transparent container "${bgShape.name}" over non-solid background`;
+        }
+      } else {
+        baseHex = null;
+        baseUnresolvedReason = `Underlying container "${bgShape.name}" has ${bgShape.fill.kind} fill`;
+      }
+    }
+  }
+  if (shape.fill.kind === "none" || shape.fill.kind === "inherited") {
+    if (baseHex) return { status: "resolved", hex: baseHex };
+    return { status: "unresolved", reason: baseUnresolvedReason };
+  }
+  const own2 = extractSolidColor(shape.fill);
+  if (own2) {
+    if (own2.alpha >= 0.999) return { status: "resolved", hex: own2.hex };
+    if (baseHex) return { status: "resolved", hex: alphaCompositeHex(own2.hex, own2.alpha, baseHex) };
+    return { status: "unresolved", reason: `Shape fill is semi-transparent over ${baseUnresolvedReason}` };
+  }
+  if (shape.fill.kind === "solid" && shape.fill.color.status === "unresolved") {
+    return { status: "unresolved", reason: `Shape fill color unresolved (${shape.fill.color.reason})` };
+  }
+  return { status: "unresolved", reason: `Shape fill is ${shape.fill.kind}` };
+}
+function estimateTextHeightPt(shape) {
+  if (!shape.text) return null;
+  const text = shape.text.fullText.trim();
+  if (!text) return null;
+  const m = shape.text.marginsPt ?? { left: 7.2, right: 7.2, top: 3.6, bottom: 3.6 };
+  const availW = Math.max(1, shape.bounds.width - m.left - m.right);
+  const availH = Math.max(1, shape.bounds.height - m.top - m.bottom);
+  const wrapEnabled = shape.text.wrap !== false;
+  let totalH = 0;
+  for (const para of shape.text.paragraphs) {
+    const sizedRuns = para.runs.map((r) => r.fontSizePt).filter((s) => s !== void 0 && s > 0);
+    const maxFont = sizedRuns.length > 0 ? Math.max(...sizedRuns) : 14;
+    const lineHeight = maxFont * 1.25;
+    const avgCharWidth = maxFont * 0.52;
+    const charsPerLine = Math.max(1, Math.floor(availW / avgCharWidth));
+    const segments = para.text.split("\n");
+    for (const seg of segments) {
+      const lines = wrapEnabled ? Math.max(1, Math.ceil(seg.length / charsPerLine)) : 1;
+      totalH += lines * lineHeight;
+    }
+  }
+  return { estimated: Math.round(totalH * 10) / 10, available: Math.round(availH * 10) / 10 };
+}
+function isBlankLayout(slide) {
+  if (slide.layoutType) return slide.layoutType.toLowerCase() === "blank";
+  return slide.layout.trim().toLowerCase() === "blank";
+}
+function isContainedPair(a, b, threshold) {
+  const ba = effectiveBounds(a);
+  const bb = effectiveBounds(b);
+  const areaA = area(ba);
+  const areaB = area(bb);
+  const smaller = Math.min(areaA, areaB);
+  if (smaller <= 0) return false;
+  const ov = intersectionArea(ba, bb);
+  if (ov / smaller < threshold) return false;
+  const larger = areaA >= areaB ? a : b;
+  const inner = areaA >= areaB ? b : a;
+  return larger.zOrder < inner.zOrder && !larger.text?.fullText.trim();
+}
+function lintDeckModel(deck, profileInput, options) {
+  const profile = resolveQualityProfile(profileInput);
+  const ruleSet = options?.rules ? new Set(options.rules) : null;
+  const findings = [];
+  const isEnabled = (ruleId) => {
+    if (ruleSet && !ruleSet.has(ruleId)) return null;
+    return effectiveSeverity(ruleId, profile);
+  };
+  let targetSlides;
+  if (options?.slides !== void 0) {
+    if (options.slides.length === 0) {
+      throw new Error("INVALID_SLIDE_SELECTION: slides selection must not be empty");
+    }
+    const existingNums = new Set(deck.slides.map((s) => s.slide));
+    const missing = options.slides.filter((n) => !existingNums.has(n));
+    if (missing.length > 0) {
+      throw new Error(
+        `INVALID_SLIDE_SELECTION: slide(s) [${missing.join(", ")}] do not exist (deck has ${deck.slides.length} slide(s))`
+      );
+    }
+    const slideSet = new Set(options.slides);
+    targetSlides = deck.slides.filter((s) => slideSet.has(s.slide));
+  } else {
+    targetSlides = deck.slides;
+  }
+  const slideCanvas = { left: 0, top: 0, width: deck.slideWidth, height: deck.slideHeight };
+  const slideArea = deck.slideWidth * deck.slideHeight;
+  for (const slide of targetSlides) {
+    const theme = deck.themes[slide.masterIndex] ?? deck.theme;
+    const themeKnown = deck.themeResolved !== false;
+    const hasExplicitBrandPalette = Boolean(profile.brandPalette && profile.brandPalette.length > 0);
+    const hasExplicitAllowedFonts = Boolean(profile.allowedFonts && profile.allowedFonts.length > 0);
+    const allowedPalette = hasExplicitBrandPalette ? profile.brandPalette : themeKnown ? Object.values(theme.colors) : [];
+    const allowedFonts = (hasExplicitAllowedFonts ? profile.allowedFonts : themeKnown ? [theme.fonts.major, theme.fonts.minor] : []).map((f) => f.toLowerCase());
+    if (!themeKnown && !hasExplicitBrandPalette && isEnabled("palette")) {
+      findings.push({
+        ruleId: "palette",
+        severity: "info",
+        confidence: "unevaluated",
+        slide: slide.slide,
+        shapeIds: [],
+        message: "Slide palette conformance unevaluated because live host did not expose presentation theme colors."
+      });
+    }
+    if (!themeKnown && !hasExplicitAllowedFonts && isEnabled("typography_font")) {
+      findings.push({
+        ruleId: "typography_font",
+        severity: "info",
+        confidence: "unevaluated",
+        slide: slide.slide,
+        shapeIds: [],
+        message: "Slide font conformance unevaluated because live host did not expose presentation theme fonts."
+      });
+    }
+    const checkPaletteColor = (hex3, shapeId, label) => {
+      const paletteSev = isEnabled("palette");
+      if (!paletteSev || allowedPalette.length === 0) return;
+      const minDist = Math.min(...allowedPalette.map((p) => colorDistanceRgb(hex3, p)));
+      if (minDist > profile.paletteToleranceRgb) {
+        findings.push({
+          ruleId: "palette",
+          severity: paletteSev,
+          confidence: "confirmed",
+          slide: slide.slide,
+          shapeIds: shapeId ? [shapeId] : [],
+          message: `${label} color ${hex3} is outside palette (nearest RGB distance ${Math.round(minDist)} > ${profile.paletteToleranceRgb})`,
+          measured: Math.round(minDist),
+          threshold: profile.paletteToleranceRgb
+        });
+      }
+    };
+    if (slide.background.kind === "solid" && slide.background.color.status === "resolved") {
+      checkPaletteColor(slide.background.color.hex, null, `Slide ${slide.slide} background`);
+    }
+    const canvasKnown = deck.canvasDimensionsResolved !== false;
+    if (!canvasKnown) {
+      findings.push({
+        ruleId: "bounds",
+        severity: "info",
+        confidence: "unevaluated",
+        slide: slide.slide,
+        shapeIds: [],
+        message: `Slide canvas dimensions (${deck.slideWidth}x${deck.slideHeight}pt) could not be resolved from the live host; bounds and margin findings are downgraded to suspected.`
+      });
+    }
+    for (const sh of slide.shapes) {
+      const geomKnown = sh.boundsResolved !== false;
+      const rotKnown = sh.rotationResolved !== false;
+      const b = effectiveBounds(sh);
+      const hasGeom = geomKnown && (b.width > 0 || b.height > 0);
+      const coveredCanvasArea = geomKnown ? intersectionArea(b, slideCanvas) : 0;
+      const coveredRatio = slideArea > 0 ? coveredCanvasArea / slideArea : 0;
+      const boundsSev = isEnabled("bounds");
+      if (boundsSev && hasGeom) {
+        const edges = [];
+        if (b.left < -1) edges.push(`left=${b.left}pt`);
+        if (b.top < -1) edges.push(`top=${b.top}pt`);
+        if (b.left + b.width > deck.slideWidth + 1) edges.push(`right=${Math.round(b.left + b.width)}pt`);
+        if (b.top + b.height > deck.slideHeight + 1) edges.push(`bottom=${Math.round(b.top + b.height)}pt`);
+        if (edges.length > 0) {
+          const onlyTopLeft = edges.every((e) => e.startsWith("left=") || e.startsWith("top="));
+          const boundsConf = rotKnown && (canvasKnown || onlyTopLeft) ? "confirmed" : "suspected";
+          findings.push({
+            ruleId: "bounds",
+            severity: boundsSev,
+            confidence: boundsConf,
+            slide: slide.slide,
+            shapeIds: [sh.id],
+            message: `Shape "${sh.name}" extends outside slide bounds (${edges.join(", ")})`,
+            measured: edges.join(", "),
+            threshold: `${deck.slideWidth}x${deck.slideHeight}pt`
+          });
+        }
+      }
+      const bgCoverSev = isEnabled("background_cover");
+      const solidFill = extractSolidColor(sh.fill);
+      const isOpaqueSolidCover = Boolean(solidFill && solidFill.alpha >= 0.999);
+      const isSemiOpaqueSolidCover = Boolean(solidFill && solidFill.alpha >= 0.5 && solidFill.alpha < 0.999);
+      const isPotentialCover = hasGeom && coveredRatio >= profile.backgroundCoverRatio && (isOpaqueSolidCover || isSemiOpaqueSolidCover || sh.fill.kind === "picture" || sh.fill.kind === "gradient");
+      if (bgCoverSev && isPotentialCover && !isBlankLayout(slide)) {
+        const confirmed = canvasKnown && rotKnown && isOpaqueSolidCover && Math.abs(sh.rotationDeg % 90) < 0.5;
+        findings.push({
+          ruleId: "background_cover",
+          severity: bgCoverSev,
+          confidence: confirmed ? "confirmed" : "suspected",
+          slide: slide.slide,
+          shapeIds: [sh.id],
+          message: `Shape "${sh.name}" covers ${Math.round(coveredRatio * 100)}% of slide over non-blank layout "${slide.layout}"`,
+          measured: Math.round(coveredRatio * 100),
+          threshold: Math.round(profile.backgroundCoverRatio * 100)
+        });
+      }
+      const marginSev = isEnabled("margin");
+      const isContentShape = Boolean(sh.text?.fullText.trim()) || sh.type === "chart" || sh.type === "table" || sh.type === "picture";
+      if (marginSev && hasGeom && sh.type !== "line" && !isPotentialCover && coveredRatio < 0.85 && isContentShape) {
+        const minEdge = Math.min(
+          b.left,
+          b.top,
+          deck.slideWidth - (b.left + b.width),
+          deck.slideHeight - (b.top + b.height)
+        );
+        if (minEdge >= -1 && minEdge < profile.minMarginPt) {
+          findings.push({
+            ruleId: "margin",
+            severity: marginSev,
+            confidence: canvasKnown && rotKnown ? "confirmed" : "suspected",
+            slide: slide.slide,
+            shapeIds: [sh.id],
+            message: `Content shape "${sh.name}" is ${Math.round(minEdge)}pt from slide edge (min ${profile.minMarginPt}pt)`,
+            measured: Math.round(minEdge),
+            threshold: profile.minMarginPt
+          });
+        }
+      }
+      const tinySev = isEnabled("tiny_shape");
+      if (tinySev && geomKnown && sh.type !== "line" && sh.bounds.width < profile.tinyShapeMaxPt && sh.bounds.height < profile.tinyShapeMaxPt) {
+        findings.push({
+          ruleId: "tiny_shape",
+          severity: tinySev,
+          confidence: "confirmed",
+          slide: slide.slide,
+          shapeIds: [sh.id],
+          message: `Shape "${sh.name}" is tiny (${sh.bounds.width}x${sh.bounds.height}pt < ${profile.tinyShapeMaxPt}pt)`,
+          measured: `${sh.bounds.width}x${sh.bounds.height}pt`,
+          threshold: profile.tinyShapeMaxPt
+        });
+      }
+      if (sh.text === void 0) {
+        if (sh.type === "textbox") {
+          const etSev = isEnabled("empty_text");
+          if (etSev) {
+            findings.push({
+              ruleId: "empty_text",
+              severity: etSev,
+              confidence: "confirmed",
+              slide: slide.slide,
+              shapeIds: [sh.id],
+              message: `TextBox "${sh.name}" has no text body`
+            });
+          }
+        }
+      } else {
+        const trimmed = sh.text.fullText.trim();
+        if (trimmed === "") {
+          if (sh.placeholder) {
+            const upSev = isEnabled("unused_placeholder");
+            if (upSev) {
+              findings.push({
+                ruleId: "unused_placeholder",
+                severity: upSev,
+                confidence: "confirmed",
+                slide: slide.slide,
+                shapeIds: [sh.id],
+                message: `Placeholder "${sh.name}" (${sh.placeholder.type}) is empty`
+              });
+            }
+          } else if (sh.type === "textbox") {
+            const etSev = isEnabled("empty_text");
+            if (etSev) {
+              findings.push({
+                ruleId: "empty_text",
+                severity: etSev,
+                confidence: "confirmed",
+                slide: slide.slide,
+                shapeIds: [sh.id],
+                message: `TextBox "${sh.name}" has empty text`
+              });
+            }
+          }
+        } else if (DEFAULT_PLACEHOLDER_PATTERNS.some((re) => re.test(trimmed))) {
+          const upSev = isEnabled("unused_placeholder");
+          if (upSev) {
+            findings.push({
+              ruleId: "unused_placeholder",
+              severity: upSev,
+              confidence: sh.placeholder ? "confirmed" : "suspected",
+              slide: slide.slide,
+              shapeIds: [sh.id],
+              message: `Shape "${sh.name}" still contains default placeholder text "${trimmed.slice(0, 40)}"`
+            });
+          }
+        }
+      }
+      if (sh.text && sh.text.fullText.trim().length > 0) {
+        const bgRes = resolveEffectiveBackground(sh, slide);
+        let reportedContrastUneval = false;
+        let reportedFloorUneval = false;
+        const reportedBadFonts = /* @__PURE__ */ new Set();
+        const reportedBadTextColors = /* @__PURE__ */ new Set();
+        let minFoundPt = null;
+        let worstContrast = null;
+        for (const para of sh.text.paragraphs) {
+          for (const run of para.runs) {
+            if (!run.text.trim()) continue;
+            if (run.fontSizePt === void 0) {
+              if (!reportedFloorUneval && isEnabled("typography_floor")) {
+                reportedFloorUneval = true;
+                findings.push({
+                  ruleId: "typography_floor",
+                  severity: "info",
+                  confidence: "unevaluated",
+                  slide: slide.slide,
+                  shapeIds: [sh.id],
+                  message: `Font size unevaluated for "${sh.name}": font size not resolved from run or inheritance chain`
+                });
+              }
+            } else if (run.fontSizePt < profile.minFontSizePt) {
+              if (minFoundPt === null || run.fontSizePt < minFoundPt) minFoundPt = run.fontSizePt;
+            }
+            if (run.fontFamily && !allowedFonts.includes(run.fontFamily.toLowerCase())) {
+              reportedBadFonts.add(run.fontFamily);
+            }
+            if (run.color?.status === "resolved") {
+              reportedBadTextColors.add(run.color.hex);
+            }
+            const contrastSev2 = isEnabled("contrast");
+            if (contrastSev2) {
+              if (bgRes.status === "unresolved") {
+                if (!reportedContrastUneval) {
+                  reportedContrastUneval = true;
+                  findings.push({
+                    ruleId: "contrast",
+                    severity: "info",
+                    confidence: "unevaluated",
+                    slide: slide.slide,
+                    shapeIds: [sh.id],
+                    message: `Contrast unevaluated for "${sh.name}": ${bgRes.reason}`
+                  });
+                }
+              } else if (!run.color || run.color.status !== "resolved") {
+                if (!reportedContrastUneval) {
+                  reportedContrastUneval = true;
+                  findings.push({
+                    ruleId: "contrast",
+                    severity: "info",
+                    confidence: "unevaluated",
+                    slide: slide.slide,
+                    shapeIds: [sh.id],
+                    message: `Contrast unevaluated for "${sh.name}": ${run.color?.reason ?? "text foreground color unresolved"}`
+                  });
+                }
+              } else {
+                const fgAlpha = run.color.alpha ?? 1;
+                const effectiveFg = fgAlpha < 0.999 ? alphaCompositeHex(run.color.hex, fgAlpha, bgRes.hex) : run.color.hex;
+                const sz = run.fontSizePt ?? 14;
+                const isLarge = sz >= profile.largeTextPt || Boolean(run.bold) && sz >= profile.largeBoldTextPt;
+                const threshold = isLarge ? profile.contrastLargeRatio : profile.contrastBodyRatio;
+                const ratio = wcagContrastRatio(effectiveFg, bgRes.hex);
+                if (ratio < threshold && (!worstContrast || ratio < worstContrast.ratio)) {
+                  worstContrast = { ratio, threshold, fg: effectiveFg, bg: bgRes.hex };
+                }
+              }
+            }
+          }
+        }
+        const floorSev = isEnabled("typography_floor");
+        if (floorSev && minFoundPt !== null) {
+          findings.push({
+            ruleId: "typography_floor",
+            severity: floorSev,
+            confidence: "confirmed",
+            slide: slide.slide,
+            shapeIds: [sh.id],
+            message: `Text in "${sh.name}" uses ${minFoundPt}pt (minimum ${profile.minFontSizePt}pt)`,
+            measured: minFoundPt,
+            threshold: profile.minFontSizePt
+          });
+        }
+        const fontSev = isEnabled("typography_font");
+        if (fontSev && reportedBadFonts.size > 0) {
+          findings.push({
+            ruleId: "typography_font",
+            severity: fontSev,
+            confidence: "confirmed",
+            slide: slide.slide,
+            shapeIds: [sh.id],
+            message: `Font(s) [${[...reportedBadFonts].join(", ")}] in "${sh.name}" outside theme/brand whitelist`,
+            measured: [...reportedBadFonts].join(", "),
+            threshold: allowedFonts.join(", ")
+          });
+        }
+        for (const textHex of reportedBadTextColors) {
+          checkPaletteColor(textHex, sh.id, `Text color on "${sh.name}"`);
+        }
+        const contrastSev = isEnabled("contrast");
+        if (contrastSev && worstContrast) {
+          const roundedRatio = Math.round(worstContrast.ratio * 100) / 100;
+          findings.push({
+            ruleId: "contrast",
+            severity: contrastSev,
+            confidence: "confirmed",
+            slide: slide.slide,
+            shapeIds: [sh.id],
+            message: `Low contrast in "${sh.name}": ${roundedRatio}:1 (${worstContrast.fg} on ${worstContrast.bg}, min ${worstContrast.threshold}:1)`,
+            measured: roundedRatio,
+            threshold: worstContrast.threshold
+          });
+        }
+        const overflowSev = isEnabled("text_overflow");
+        if (overflowSev && hasGeom && sh.text.autoFit !== "shape" && sh.text.autoFit !== "normal") {
+          const est = estimateTextHeightPt(sh);
+          if (est && est.estimated / est.available > profile.overflowRatioThreshold) {
+            findings.push({
+              ruleId: "text_overflow",
+              severity: overflowSev,
+              confidence: "suspected",
+              slide: slide.slide,
+              shapeIds: [sh.id],
+              message: `Text in "${sh.name}" may overflow box (est ${est.estimated}pt > ${est.available}pt available)`,
+              measured: est.estimated,
+              threshold: est.available
+            });
+          }
+        }
+      }
+      if (sh.type !== "picture" && sh.type !== "chart") {
+        if (sh.fill.kind === "solid" && sh.fill.color.status === "resolved") {
+          checkPaletteColor(sh.fill.color.hex, sh.id, `Fill on "${sh.name}"`);
+        }
+        if (sh.line?.color?.status === "resolved") {
+          checkPaletteColor(sh.line.color.hex, sh.id, `Line on "${sh.name}"`);
+        }
+      }
+      const chartSev = isEnabled("chart_structure");
+      if (chartSev && sh.chart) {
+        if (sh.chart.parseError) {
+          findings.push({
+            ruleId: "chart_structure",
+            severity: chartSev,
+            confidence: "confirmed",
+            slide: slide.slide,
+            shapeIds: [sh.id],
+            message: `Chart "${sh.name}" XML failed to parse: ${sh.chart.parseError}`
+          });
+        } else if (sh.chart.supported === false) {
+          findings.push({
+            ruleId: "chart_structure",
+            severity: "info",
+            confidence: "unevaluated",
+            slide: slide.slide,
+            shapeIds: [sh.id],
+            message: `Chart "${sh.name}" unevaluated: ${sh.chart.unsupportedReason ?? `unsupported type ${sh.chart.chartType}`}`
+          });
+        } else if (sh.chart.chartType === "scatterChart") {
+          for (const ser of sh.chart.series) {
+            const xVals = ser.xValues ?? [];
+            if (xVals.length !== ser.values.length) {
+              findings.push({
+                ruleId: "chart_structure",
+                severity: chartSev,
+                confidence: "confirmed",
+                slide: slide.slide,
+                shapeIds: [sh.id],
+                message: `Scatter chart "${sh.name}" series "${ser.name}" has ${xVals.length} X values vs ${ser.values.length} Y values`,
+                measured: xVals.length,
+                threshold: ser.values.length
+              });
+            }
+            if (xVals.some((v) => v === null || !Number.isFinite(v)) || ser.values.some((v) => v === null || !Number.isFinite(v))) {
+              findings.push({
+                ruleId: "chart_structure",
+                severity: chartSev,
+                confidence: "confirmed",
+                slide: slide.slide,
+                shapeIds: [sh.id],
+                message: `Scatter chart "${sh.name}" series "${ser.name}" contains missing or non-finite X/Y values`
+              });
+            }
+          }
+        } else {
+          for (const ser of sh.chart.series) {
+            const serCats = ser.categories ?? sh.chart.categories;
+            if (serCats.length > 0 && ser.values.length !== serCats.length) {
+              findings.push({
+                ruleId: "chart_structure",
+                severity: chartSev,
+                confidence: "confirmed",
+                slide: slide.slide,
+                shapeIds: [sh.id],
+                message: `Chart "${sh.name}" series "${ser.name}" has ${ser.values.length} values vs ${serCats.length} categories`,
+                measured: ser.values.length,
+                threshold: serCats.length
+              });
+            }
+            if (ser.values.some((v) => v === null || !Number.isFinite(v))) {
+              findings.push({
+                ruleId: "chart_structure",
+                severity: chartSev,
+                confidence: "confirmed",
+                slide: slide.slide,
+                shapeIds: [sh.id],
+                message: `Chart "${sh.name}" series "${ser.name}" contains missing or non-finite values`
+              });
+            }
+          }
+        }
+      }
+    }
+    const overlapSev = isEnabled("overlap");
+    if (overlapSev) {
+      const geomShapes = slide.shapes.filter(
+        (s) => s.boundsResolved !== false && area(effectiveBounds(s)) > 0 && s.type !== "line"
+      );
+      for (let i = 0; i < geomShapes.length; i++) {
+        for (let j = i + 1; j < geomShapes.length; j++) {
+          const a = geomShapes[i];
+          const b = geomShapes[j];
+          const ba = effectiveBounds(a);
+          const bb = effectiveBounds(b);
+          const ov = intersectionArea(ba, bb);
+          if (ov <= 1) continue;
+          if (isContainedPair(a, b, profile.containmentOverlapThreshold)) {
+            continue;
+          }
+          const rotated = Math.abs(a.rotationDeg) > 1 || Math.abs(b.rotationDeg) > 1;
+          const rotationUncertain = a.rotationResolved === false || b.rotationResolved === false;
+          findings.push({
+            ruleId: "overlap",
+            severity: overlapSev,
+            confidence: rotated || rotationUncertain ? "suspected" : "confirmed",
+            slide: slide.slide,
+            shapeIds: [a.id, b.id],
+            message: `"${a.name}" and "${b.name}" overlap (${Math.round(ov)} sq pt)${rotated ? " [rotated AABB]" : rotationUncertain ? " [rotation unresolved]" : ""}`,
+            measured: Math.round(ov)
+          });
+        }
+      }
+    }
+    const alignSev = isEnabled("alignment");
+    if (alignSev) {
+      const peers = slide.shapes.filter(
+        (s) => s.boundsResolved !== false && area(effectiveBounds(s)) > 0 && s.type !== "line" && area(effectiveBounds(s)) / slideArea < 0.8
+      );
+      const reportedPairs = /* @__PURE__ */ new Set();
+      for (let i = 0; i < peers.length; i++) {
+        for (let j = i + 1; j < peers.length; j++) {
+          const a = peers[i];
+          const b = peers[j];
+          if (isContainedPair(a, b, profile.containmentOverlapThreshold)) continue;
+          const pairKey = `${a.id}:${b.id}`;
+          if (reportedPairs.has(pairKey)) continue;
+          const ba = effectiveBounds(a);
+          const bb = effectiveBounds(b);
+          const dLeft = Math.abs(ba.left - bb.left);
+          const dTop = Math.abs(ba.top - bb.top);
+          const drift = dLeft >= profile.alignmentMinDriftPt && dLeft <= profile.alignmentMaxDriftPt ? { axis: "left", value: dLeft } : dTop >= profile.alignmentMinDriftPt && dTop <= profile.alignmentMaxDriftPt ? { axis: "top", value: dTop } : null;
+          if (drift) {
+            reportedPairs.add(pairKey);
+            const rotationUncertain = a.rotationResolved === false || b.rotationResolved === false;
+            findings.push({
+              ruleId: "alignment",
+              severity: alignSev,
+              confidence: canvasKnown && !rotationUncertain ? "confirmed" : "suspected",
+              slide: slide.slide,
+              shapeIds: [a.id, b.id],
+              message: `"${a.name}" and "${b.name}" are near-aligned on ${drift.axis} (off by ${Math.round(drift.value * 10) / 10}pt)${!canvasKnown ? " [canvas unresolved]" : rotationUncertain ? " [rotation unresolved]" : ""}`,
+              measured: Math.round(drift.value * 10) / 10,
+              threshold: profile.alignmentMinDriftPt
+            });
+          }
+        }
+      }
+    }
+  }
+  let errors = 0;
+  let warnings = 0;
+  let info = 0;
+  let unevaluated = 0;
+  for (const f of findings) {
+    if (f.confidence === "unevaluated") unevaluated++;
+    if (f.severity === "error") errors++;
+    else if (f.severity === "warn") warnings++;
+    else info++;
+  }
+  return {
+    revision: deck.revision,
+    profile: profile.name,
+    profileFingerprint: computeProfileFingerprint(profile),
+    passed: errors === 0,
+    summary: {
+      slidesChecked: targetSlides.length,
+      errors,
+      warnings,
+      info,
+      unevaluated
+    },
+    findings
+  };
+}
+var DEFAULT_VISUAL_RUBRIC = [
+  {
+    id: "design_hierarchy",
+    dimension: "design",
+    critical: true,
+    question: "Is there a clear visual hierarchy (title, supporting points, focal visual) readable at a glance?"
+  },
+  {
+    id: "design_whitespace",
+    dimension: "design",
+    critical: false,
+    question: "Is whitespace balanced without cramped edges, collisions, or awkward empty voids?"
+  },
+  {
+    id: "design_legibility",
+    dimension: "design",
+    critical: true,
+    question: "Is every text label, chart axis, and card legible without clipping, truncation, or low contrast?"
+  },
+  {
+    id: "content_clarity",
+    dimension: "content",
+    critical: true,
+    question: "Does the slide communicate a clear, concrete message rather than generic filler?"
+  },
+  {
+    id: "content_conciseness",
+    dimension: "content",
+    critical: false,
+    question: "Is text density concise and scannable rather than a wall of prose?"
+  },
+  {
+    id: "coherence_style",
+    dimension: "coherence",
+    critical: false,
+    question: "Are palette, typography, and layout alignment consistent with the rest of the deck?"
+  }
+];
+var ModelFamilySchema = external_exports.enum(["claude", "gemini", "openai", "other"]);
+var VisualVerdictInputSchema = external_exports.object({
+  deckRevision: external_exports.string().min(1),
+  bundleId: external_exports.string().min(1),
+  authorModelFamily: ModelFamilySchema,
+  reviewerModelFamily: ModelFamilySchema,
+  allowSameFamilyWaiver: external_exports.boolean().default(false),
+  criteria: external_exports.array(
+    external_exports.object({
+      id: external_exports.string().min(1),
+      passed: external_exports.boolean(),
+      evidence: external_exports.string().min(1),
+      shapeIds: external_exports.array(external_exports.string()).optional()
+    })
+  ).min(1)
+});
+var VISUAL_VERDICT_JSON_SCHEMA = {
+  type: "object",
+  required: ["deckRevision", "bundleId", "authorModelFamily", "reviewerModelFamily", "criteria"],
+  properties: {
+    deckRevision: { type: "string" },
+    bundleId: { type: "string" },
+    authorModelFamily: { enum: ["claude", "gemini", "openai", "other"] },
+    reviewerModelFamily: { enum: ["claude", "gemini", "openai", "other"] },
+    allowSameFamilyWaiver: { type: "boolean", default: false },
+    criteria: {
+      type: "array",
+      items: {
+        type: "object",
+        required: ["id", "passed", "evidence"],
+        properties: {
+          id: { enum: DEFAULT_VISUAL_RUBRIC.map((r) => r.id) },
+          passed: { type: "boolean" },
+          evidence: { type: "string" },
+          shapeIds: { type: "array", items: { type: "string" } }
+        }
+      }
+    }
+  }
+};
+function recommendedReviewerFamilies(author) {
+  const all = ["claude", "openai", "gemini"];
+  return all.filter((f) => f !== author);
+}
+function isWholeDeckCoverage(reviewedSlides, totalSlides) {
+  if (totalSlides <= 0) return reviewedSlides.length === 0;
+  if (reviewedSlides.length < totalSlides) return false;
+  const unique = new Set(reviewedSlides);
+  for (let i = 1; i <= totalSlides; i++) {
+    if (!unique.has(i)) return false;
+  }
+  return true;
+}
+var VerdictStore = class {
+  verdicts = /* @__PURE__ */ new Map();
+  bundles = /* @__PURE__ */ new Map();
+  issueReviewBundle(deckKey, deckRevision, opts = {}) {
+    const totalSlides = opts.totalSlides ?? opts.reviewedSlides?.length ?? 0;
+    const reviewedSlides = opts.reviewedSlides ? [...new Set(opts.reviewedSlides)].sort((a, b) => a - b) : Array.from({ length: totalSlides }, (_, i) => i + 1);
+    const rubricIds = opts.rubricIds && opts.rubricIds.length > 0 ? [...opts.rubricIds] : DEFAULT_VISUAL_RUBRIC.map((r) => r.id);
+    const bundle = {
+      bundleId: (0, import_node_crypto2.randomUUID)(),
+      deckKey,
+      deckRevision,
+      authorModelFamily: opts.authorModelFamily ?? "other",
+      reviewedSlides,
+      totalSlides,
+      wholeDeck: isWholeDeckCoverage(reviewedSlides, totalSlides),
+      rubricIds,
+      passThreshold: opts.passThreshold ?? 0.85,
+      ...opts.profileName ? { profileName: opts.profileName } : {},
+      ...opts.profileFingerprint ? { profileFingerprint: opts.profileFingerprint } : {},
+      issuedAt: (/* @__PURE__ */ new Date()).toISOString()
+    };
+    this.bundles.set(bundle.bundleId, bundle);
+    return bundle;
+  }
+  evaluateAndRecord(deckKey, currentRevision, tier1Report, input2, passThreshold = 0.85) {
+    const parsed = VisualVerdictInputSchema.parse(input2);
+    if (parsed.deckRevision !== currentRevision) {
+      throw new Error(
+        `STALE_REVISION: Visual verdict is for revision "${parsed.deckRevision}", but current deck revision is "${currentRevision}". Re-render and re-review.`
+      );
+    }
+    if (tier1Report.revision !== currentRevision) {
+      throw new Error(
+        `STALE_TIER1_REPORT: Tier-1 report is for revision "${tier1Report.revision}", but current deck revision is "${currentRevision}".`
+      );
+    }
+    const issuedBundle = this.bundles.get(parsed.bundleId);
+    if (!issuedBundle || issuedBundle.deckKey !== deckKey || issuedBundle.deckRevision !== currentRevision) {
+      throw new Error(
+        `INVALID_REVIEW_BUNDLE: bundleId "${parsed.bundleId}" does not match an active review bundle for revision "${currentRevision}".`
+      );
+    }
+    if (parsed.authorModelFamily !== issuedBundle.authorModelFamily) {
+      throw new Error(
+        `AUTHOR_FAMILY_MISMATCH: Submitted authorModelFamily "${parsed.authorModelFamily}" does not match issued bundle authorModelFamily "${issuedBundle.authorModelFamily}".`
+      );
+    }
+    if (issuedBundle.profileFingerprint && tier1Report.profileFingerprint !== issuedBundle.profileFingerprint) {
+      throw new Error(
+        `PROFILE_MISMATCH: Submitted Tier-1 quality profile (${tier1Report.profileFingerprint}) does not match the quality profile bound to review bundle "${parsed.bundleId}" (${issuedBundle.profileFingerprint}). Re-run deck_check with the same profile or issue a new bundle.`
+      );
+    }
+    const effectiveThreshold = issuedBundle.passThreshold ?? passThreshold;
+    const unknownProvenance = parsed.authorModelFamily === "other" || parsed.reviewerModelFamily === "other";
+    if ((parsed.authorModelFamily === parsed.reviewerModelFamily || unknownProvenance) && !parsed.allowSameFamilyWaiver) {
+      throw new Error(
+        unknownProvenance ? 'SAME_FAMILY_REVIEW_REJECTED: Unknown ("other") model family provenance requires explicit allowSameFamilyWaiver: true.' : `SAME_FAMILY_REVIEW_REJECTED: Author and reviewer are both "${parsed.authorModelFamily}". Visual review requires a different model family (or explicit allowSameFamilyWaiver: true).`
+      );
+    }
+    const requiredRubricIds = issuedBundle ? new Set(issuedBundle.rubricIds) : null;
+    const rubricEntries = requiredRubricIds ? DEFAULT_VISUAL_RUBRIC.filter((r) => requiredRubricIds.has(r.id)) : DEFAULT_VISUAL_RUBRIC;
+    const rubricById = new Map(rubricEntries.map((c) => [c.id, c]));
+    const providedById = /* @__PURE__ */ new Map();
+    for (const item of parsed.criteria) {
+      if (!rubricById.has(item.id)) {
+        throw new Error(`UNKNOWN_RUBRIC_CRITERION: Unknown rubric criterion "${item.id}"`);
+      }
+      if (providedById.has(item.id)) {
+        throw new Error(`DUPLICATE_RUBRIC_CRITERION: Duplicate submission for rubric criterion "${item.id}"`);
+      }
+      providedById.set(item.id, item);
+    }
+    for (const req of rubricEntries) {
+      if (!providedById.has(req.id)) {
+        throw new Error(`INCOMPLETE_RUBRIC: Missing required rubric criterion "${req.id}"`);
+      }
+    }
+    let passedCount = 0;
+    let criticalFail = false;
+    const failedCriteria = [];
+    for (const req of rubricEntries) {
+      const item = providedById.get(req.id);
+      if (item.passed) {
+        passedCount++;
+      } else {
+        if (req.critical) criticalFail = true;
+        failedCriteria.push({
+          id: req.id,
+          critical: req.critical,
+          evidence: item.evidence,
+          ...item.shapeIds ? { shapeIds: item.shapeIds } : {}
+        });
+      }
+    }
+    const score = Math.round(passedCount / rubricEntries.length * 1e3) / 1e3;
+    const tier2Passed = !criticalFail && score >= effectiveThreshold;
+    const tier1Passed = tier1Report.passed;
+    const totalSlides = issuedBundle.totalSlides;
+    const reviewedSlides = issuedBundle.reviewedSlides;
+    const wholeDeck = issuedBundle.wholeDeck;
+    const gateStatus = tier1Passed && tier2Passed ? "PASS" : "FAIL";
+    const result = {
+      gateStatus,
+      deckRevision: currentRevision,
+      bundleId: parsed.bundleId,
+      tier1Passed,
+      tier2Passed,
+      coverage: wholeDeck ? "whole-deck" : "partial-slides",
+      reviewedSlides,
+      totalSlides,
+      wholeDeckPassed: gateStatus === "PASS" && wholeDeck,
+      score,
+      passThreshold: effectiveThreshold,
+      authorModelFamily: parsed.authorModelFamily,
+      reviewerModelFamily: parsed.reviewerModelFamily,
+      failedCriteria,
+      recordedAt: (/* @__PURE__ */ new Date()).toISOString()
+    };
+    const existing = this.verdicts.get(deckKey);
+    if (!existing || existing.deckRevision !== currentRevision || wholeDeck || !existing.wholeDeckPassed) {
+      this.verdicts.set(deckKey, result);
+    }
+    return result;
+  }
+  getValidVerdict(deckKey, currentRevision, options) {
+    const existing = this.verdicts.get(deckKey);
+    if (!existing) return null;
+    if (existing.deckRevision !== currentRevision) {
+      this.verdicts.delete(deckKey);
+      return null;
+    }
+    if (options?.requireWholeDeck && !existing.wholeDeckPassed) return null;
+    return existing;
+  }
+  invalidate(deckKey) {
+    this.verdicts.delete(deckKey);
+    for (const [bundleId, b] of this.bundles) {
+      if (b.deckKey === deckKey) this.bundles.delete(bundleId);
+    }
+  }
+};
+
+// server/v2/daemon.ts
+var DAEMON_PROTOCOL_VERSION = 1;
+var MAX_IPC_LINE_BYTES = 16 * 1024 * 1024;
+function defaultRuntimeDir() {
+  if (process.env.POWERPOINT_MCP_RUNTIME_DIR) return (0, import_node_path3.resolve)(process.env.POWERPOINT_MCP_RUNTIME_DIR);
+  const xdg = process.env.XDG_RUNTIME_DIR;
+  if (xdg) return (0, import_node_path3.join)((0, import_node_path3.resolve)(xdg), "powerpoint-mcp");
+  return (0, import_node_path3.join)((0, import_node_os2.homedir)(), ".powerpoint-mcp", "run");
+}
+function defaultDaemonSocketPath(runtimeDir = defaultRuntimeDir()) {
+  return (0, import_node_path3.join)(runtimeDir, "bridge.sock");
+}
+function assertOwnerOnlyMode(pathLabel, mode) {
+  if (process.platform !== "win32" && (mode & 63) !== 0) {
+    throw new Error(
+      `UNSAFE_RUNTIME_PERMS: "${pathLabel}" has permissions ${(mode & 511).toString(8)} (must be owner-only)`
+    );
+  }
+}
+function validateRuntimeDir(dir) {
+  const abs = (0, import_node_path3.resolve)(dir);
+  if (!(0, import_node_fs8.existsSync)(abs)) {
+    throw new Error(`RUNTIME_DIR_MISSING: "${abs}" does not exist`);
+  }
+  const st = (0, import_node_fs8.lstatSync)(abs);
+  if (st.isSymbolicLink() || !st.isDirectory()) {
+    throw new Error(`UNSAFE_RUNTIME_DIR: "${abs}" must be a real directory (not a symlink or file)`);
+  }
+  if (typeof process.getuid === "function" && st.uid !== process.getuid()) {
+    throw new Error(`UNSAFE_RUNTIME_DIR: "${abs}" is owned by uid ${st.uid}, expected ${process.getuid()}`);
+  }
+  assertOwnerOnlyMode(abs, st.mode);
+  return abs;
+}
+function ensureRuntimeDir(dir = defaultRuntimeDir()) {
+  const abs = (0, import_node_path3.resolve)(dir);
+  if ((0, import_node_fs8.existsSync)(abs)) {
+    const pre = (0, import_node_fs8.lstatSync)(abs);
+    if (pre.isSymbolicLink() || !pre.isDirectory()) {
+      throw new Error(`UNSAFE_RUNTIME_DIR: "${abs}" is not a real directory`);
+    }
+    if (typeof process.getuid === "function" && pre.uid !== process.getuid()) {
+      throw new Error(`UNSAFE_RUNTIME_DIR: "${abs}" is owned by uid ${pre.uid}, expected ${process.getuid()}`);
+    }
+    if (process.platform !== "win32") {
+      (0, import_node_fs8.chmodSync)(abs, 448);
+    }
+    return validateRuntimeDir(abs);
+  }
+  (0, import_node_fs8.mkdirSync)(abs, { recursive: true, mode: 448 });
+  if (process.platform !== "win32") {
+    (0, import_node_fs8.chmodSync)(abs, 448);
+  }
+  return validateRuntimeDir(abs);
+}
+function validateSocketEndpoint(socketPath) {
+  const abs = (0, import_node_path3.resolve)(socketPath);
+  validateRuntimeDir((0, import_node_path3.dirname)(abs));
+  if (!(0, import_node_fs8.existsSync)(abs)) {
+    throw new Error(`SOCKET_NOT_FOUND: "${abs}" does not exist`);
+  }
+  const st = (0, import_node_fs8.lstatSync)(abs);
+  if (st.isSymbolicLink() || !st.isSocket()) {
+    throw new Error(`UNSAFE_SOCKET: "${abs}" is not a Unix domain socket`);
+  }
+  if (typeof process.getuid === "function" && st.uid !== process.getuid()) {
+    throw new Error(`UNSAFE_SOCKET: "${abs}" is owned by uid ${st.uid}, expected ${process.getuid()}`);
+  }
+  assertOwnerOnlyMode(abs, st.mode);
+}
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    const code = err.code;
+    return code === "EPERM";
+  }
+}
+var PresentationCoordinator = class {
+  locks = /* @__PURE__ */ new Map();
+  revisions = /* @__PURE__ */ new Map();
+  getRevision(presentationId) {
+    return this.revisions.get(presentationId) ?? 0;
+  }
+  bumpRevision(presentationId) {
+    const next = this.getRevision(presentationId) + 1;
+    this.revisions.set(presentationId, next);
+    return next;
+  }
+  async withPresentationLock(presentationId, fn) {
+    const prev = this.locks.get(presentationId) ?? Promise.resolve();
+    const { promise: releasePromise, resolve: release } = Promise.withResolvers();
+    const tail = prev.then(() => releasePromise);
+    this.locks.set(presentationId, tail);
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (this.locks.get(presentationId) === tail) {
+        this.locks.delete(presentationId);
+      }
+    }
+  }
+};
+async function runPoolTransaction(pool2, coordinator2, req, verdictStore) {
+  const initialTarget = pool2.resolveTarget(req.presentationId);
+  const presId = initialTarget.presentationId;
+  return coordinator2.withPresentationLock(presId, async () => {
+    const currentRev = coordinator2.getRevision(presId);
+    if (req.expectedRevision !== void 0 && currentRev !== req.expectedRevision) {
+      throw new Error(
+        `STALE_REVISION: Expected revision ${req.expectedRevision} for "${presId}", but current revision is ${currentRev}. Re-read before editing.`
+      );
+    }
+    const target = pool2.resolveTarget(presId);
+    try {
+      const data = await pool2.sendCommand(req.action, req.params, target.ws, req.timeoutMs);
+      const revision = req.mutating ? coordinator2.bumpRevision(presId) : coordinator2.getRevision(presId);
+      if (req.mutating) {
+        verdictStore?.invalidate(`live:${presId}`);
+      }
+      return { data, presentationId: presId, revision };
+    } catch (err) {
+      const definitelyNeverStarted = err instanceof CommandOutcomeError && err.outcome === "never-started";
+      if (req.mutating && !definitelyNeverStarted) {
+        coordinator2.bumpRevision(presId);
+        verdictStore?.invalidate(`live:${presId}`);
+      }
+      throw err;
+    }
+  });
+}
+var InProcessBridgeClient = class {
+  mode = "in-process";
+  coordinator;
+  verdictStore;
+  pool;
+  info;
+  constructor(pool2, info, coordinator2 = new PresentationCoordinator(), verdictStore = new VerdictStore()) {
+    this.pool = pool2;
+    this.info = info;
+    this.coordinator = coordinator2;
+    this.verdictStore = verdictStore;
+  }
+  async listPresentations() {
+    const out = [];
+    for (const [id, conn] of this.pool.entries()) {
+      const liveness = this.pool.getLiveness(id, 6e4);
+      out.push({
+        presentationId: id,
+        filePath: conn.filePath,
+        ready: conn.ready,
+        revision: this.coordinator.getRevision(id),
+        lastSeenAt: liveness.lastSeenAt,
+        alive: liveness.alive
+      });
+    }
+    return out;
+  }
+  async sendCommand(action, params, presentationId, timeoutMs) {
+    return runPoolTransaction(this.pool, this.coordinator, {
+      action,
+      params,
+      ...presentationId ? { presentationId } : {},
+      mutating: false,
+      ...timeoutMs !== void 0 ? { timeoutMs } : {}
+    });
+  }
+  async executeTransaction(req) {
+    return runPoolTransaction(this.pool, this.coordinator, req, this.verdictStore);
+  }
+  async getRevision(presentationId) {
+    return this.coordinator.getRevision(presentationId);
+  }
+  async bumpRevision(presentationId) {
+    return this.coordinator.withPresentationLock(presentationId, async () => {
+      const rev = this.coordinator.bumpRevision(presentationId);
+      this.verdictStore.invalidate(`live:${presentationId}`);
+      return rev;
+    });
+  }
+  withPresentationLock(presentationId, fn) {
+    return this.coordinator.withPresentationLock(presentationId, fn);
+  }
+  async getDaemonInfo() {
+    if (!this.info) return null;
+    return { ...this.info, connections: this.pool.size };
+  }
+  async issueReviewBundle(deckKey, deckRevision, opts) {
+    return this.verdictStore.issueReviewBundle(deckKey, deckRevision, opts);
+  }
+  async submitVisualVerdict(params) {
+    return this.verdictStore.evaluateAndRecord(
+      params.deckKey,
+      params.currentRevision,
+      params.tier1Report,
+      params.input,
+      params.passThreshold
+    );
+  }
+  async getValidVerdict(deckKey, currentRevision, options) {
+    return this.verdictStore.getValidVerdict(deckKey, currentRevision, options);
+  }
+  async invalidateVerdicts(deckKey) {
+    this.verdictStore.invalidate(deckKey);
+  }
+};
+var IpcErrorEnvelopeSchema = external_exports.object({
+  message: external_exports.string(),
+  name: external_exports.string().optional(),
+  code: external_exports.string().optional(),
+  outcome: external_exports.enum(["never-started", "unknown"]).optional()
+});
+var IpcRequestSchema = external_exports.object({
+  id: external_exports.string().min(1),
+  protocolVersion: external_exports.number().int(),
+  clientVersion: external_exports.string().min(1),
+  method: external_exports.enum([
+    "ping",
+    "listPresentations",
+    "sendCommand",
+    "executeTransaction",
+    "getRevision",
+    "bumpRevision",
+    "issueReviewBundle",
+    "submitVisualVerdict",
+    "getValidVerdict",
+    "invalidateVerdicts",
+    "shutdown"
+  ]),
+  params: external_exports.record(external_exports.string(), external_exports.unknown()).optional()
+});
+function serializeIpcError(err) {
+  if (err instanceof CommandOutcomeError) {
+    return {
+      message: err.message,
+      name: "CommandOutcomeError",
+      outcome: err.outcome
+    };
+  }
+  if (err instanceof Error) {
+    const code = err.code;
+    return {
+      message: err.message,
+      name: err.name,
+      ...typeof code === "string" ? { code } : {}
+    };
+  }
+  return { message: String(err) };
+}
+function deserializeIpcError(envelope) {
+  if (envelope.name === "CommandOutcomeError" && envelope.outcome) {
+    return new CommandOutcomeError(envelope.outcome, envelope.message);
+  }
+  const err = new Error(envelope.message);
+  if (envelope.name) err.name = envelope.name;
+  if (envelope.code) err.code = envelope.code;
+  return err;
+}
+function safeWriteSocket(socket, payload) {
+  if (socket.destroyed || !socket.writable) return;
+  try {
+    socket.write(`${JSON.stringify(payload)}
+`);
+  } catch {
+  }
+}
+async function startDaemonIpcServer(options) {
+  const socketPath = (0, import_node_path3.resolve)(options.socketPath ?? defaultDaemonSocketPath());
+  ensureRuntimeDir((0, import_node_path3.dirname)(socketPath));
+  if ((0, import_node_fs8.existsSync)(socketPath)) {
+    const st = (0, import_node_fs8.lstatSync)(socketPath);
+    if (st.isSymbolicLink() || !st.isSocket()) {
+      throw new Error(`UNSAFE_SOCKET: Refusing to replace non-socket at "${socketPath}"`);
+    }
+    const alive = await probeDaemon(socketPath, 500);
+    if (alive) {
+      throw new Error(`DAEMON_ALREADY_RUNNING: Daemon already active at ${socketPath} (pid=${alive.pid})`);
+    }
+    (0, import_node_fs8.rmSync)(socketPath, { force: true });
+  }
+  const coordinator2 = options.coordinator ?? new PresentationCoordinator();
+  const verdictStore = options.verdictStore ?? new VerdictStore();
+  const activeSockets = /* @__PURE__ */ new Set();
+  const server = (0, import_node_net.createServer)((socket) => {
+    activeSockets.add(socket);
+    socket.once("close", () => {
+      activeSockets.delete(socket);
+    });
+    socket.on("error", () => {
+    });
+    const decoder = new import_node_string_decoder.StringDecoder("utf8");
+    let buf = "";
+    let bufferedBytes = 0;
+    socket.on("data", (chunk) => {
+      bufferedBytes += chunk.byteLength;
+      if (bufferedBytes > MAX_IPC_LINE_BYTES) {
+        safeWriteSocket(socket, {
+          id: "frame-error",
+          ok: false,
+          error: { message: `IPC frame exceeded maximum size (${MAX_IPC_LINE_BYTES} bytes)`, code: "FRAME_TOO_LARGE" }
+        });
+        socket.destroy();
+        return;
+      }
+      buf += decoder.write(chunk);
+      let newlineIdx = buf.indexOf("\n");
+      while (newlineIdx !== -1) {
+        const line = buf.slice(0, newlineIdx).trim();
+        buf = buf.slice(newlineIdx + 1);
+        bufferedBytes = Buffer.byteLength(buf, "utf8");
+        newlineIdx = buf.indexOf("\n");
+        if (!line) continue;
+        let rawParsed;
+        try {
+          rawParsed = JSON.parse(line);
+        } catch {
+          safeWriteSocket(socket, {
+            id: "parse-error",
+            ok: false,
+            error: { message: "Malformed IPC JSON frame", code: "MALFORMED_JSON" }
+          });
+          continue;
+        }
+        const validated = IpcRequestSchema.safeParse(rawParsed);
+        if (!validated.success) {
+          const fallbackId = rawParsed && typeof rawParsed === "object" && typeof rawParsed.id === "string" ? rawParsed.id : "invalid-request";
+          safeWriteSocket(socket, {
+            id: fallbackId,
+            ok: false,
+            error: {
+              message: `INVALID_IPC_REQUEST: ${validated.error.issues.map((i) => i.message).join("; ")}`,
+              code: "INVALID_IPC_REQUEST"
+            }
+          });
+          continue;
+        }
+        const req = validated.data;
+        void handleIpcRequest(req, options, coordinator2, verdictStore).then((result) => {
+          safeWriteSocket(socket, { id: req.id, ok: true, result });
+        }).catch((err) => {
+          safeWriteSocket(socket, {
+            id: req.id,
+            ok: false,
+            error: serializeIpcError(err)
+          });
+        });
+      }
+    });
+  });
+  await new Promise((resolveListen, rejectListen) => {
+    server.once("error", rejectListen);
+    server.listen(socketPath, () => {
+      server.removeListener("error", rejectListen);
+      try {
+        if (process.platform !== "win32") {
+          (0, import_node_fs8.chmodSync)(socketPath, 384);
+        }
+        validateSocketEndpoint(socketPath);
+      } catch (err) {
+        server.close();
+        (0, import_node_fs8.rmSync)(socketPath, { force: true });
+        rejectListen(err);
+        return;
+      }
+      resolveListen();
+    });
+  });
+  const ownStat = (0, import_node_fs8.lstatSync)(socketPath);
+  return {
+    socketPath,
+    server,
+    async close() {
+      const closePromise = new Promise((resolveClose) => server.close(() => resolveClose()));
+      for (const s of activeSockets) {
+        try {
+          s.destroy();
+        } catch {
+        }
+      }
+      activeSockets.clear();
+      await closePromise;
+      try {
+        const cur = (0, import_node_fs8.lstatSync)(socketPath);
+        if (cur.dev === ownStat.dev && cur.ino === ownStat.ino) {
+          (0, import_node_fs8.rmSync)(socketPath, { force: true });
+        }
+      } catch {
+      }
+    }
+  };
+}
+async function handleIpcRequest(req, options, coordinator2, verdictStore) {
+  if (req.protocolVersion !== DAEMON_PROTOCOL_VERSION) {
+    throw new Error(
+      `PROTOCOL_MISMATCH: Client protocol v${req.protocolVersion} != daemon protocol v${DAEMON_PROTOCOL_VERSION}. Restart the daemon with --daemon-stop.`
+    );
+  }
+  const params = req.params ?? {};
+  if (req.method === "ping") {
+    const info = {
+      protocolVersion: DAEMON_PROTOCOL_VERSION,
+      serverVersion: options.serverVersion,
+      pid: process.pid,
+      bridgePort: options.bridgePort,
+      bridgeTls: options.bridgeTls,
+      socketPath: (0, import_node_path3.resolve)(options.socketPath ?? defaultDaemonSocketPath()),
+      connections: options.pool.size
+    };
+    return info;
+  }
+  if (req.method === "listPresentations") {
+    const out = [];
+    for (const [id, conn] of options.pool.entries()) {
+      const liveness = options.pool.getLiveness(id, 6e4);
+      out.push({
+        presentationId: id,
+        filePath: conn.filePath,
+        ready: conn.ready,
+        revision: coordinator2.getRevision(id),
+        lastSeenAt: liveness.lastSeenAt,
+        alive: liveness.alive
+      });
+    }
+    return out;
+  }
+  if (req.method === "sendCommand") {
+    const action = String(params.action ?? "");
+    if (!action) throw new Error("INVALID_IPC_REQUEST: sendCommand requires action");
+    const cmdParams = params.params ?? {};
+    const presentationId = typeof params.presentationId === "string" ? params.presentationId : void 0;
+    const timeoutMs = typeof params.timeoutMs === "number" ? params.timeoutMs : void 0;
+    return runPoolTransaction(options.pool, coordinator2, {
+      action,
+      params: cmdParams,
+      ...presentationId ? { presentationId } : {},
+      mutating: false,
+      ...timeoutMs !== void 0 ? { timeoutMs } : {}
+    });
+  }
+  if (req.method === "executeTransaction") {
+    const action = String(params.action ?? "");
+    if (!action) throw new Error("INVALID_IPC_REQUEST: executeTransaction requires action");
+    const txReq = {
+      action,
+      params: params.params ?? {},
+      ...typeof params.presentationId === "string" ? { presentationId: params.presentationId } : {},
+      ...typeof params.expectedRevision === "number" ? { expectedRevision: params.expectedRevision } : {},
+      mutating: params.mutating !== false,
+      ...typeof params.timeoutMs === "number" ? { timeoutMs: params.timeoutMs } : {}
+    };
+    return runPoolTransaction(options.pool, coordinator2, txReq, verdictStore);
+  }
+  if (req.method === "getRevision") {
+    const presentationId = String(params.presentationId ?? "");
+    return { revision: coordinator2.getRevision(presentationId) };
+  }
+  if (req.method === "bumpRevision") {
+    const presentationId = String(params.presentationId ?? "");
+    const revision = await coordinator2.withPresentationLock(presentationId, async () => {
+      const next = coordinator2.bumpRevision(presentationId);
+      verdictStore.invalidate(`live:${presentationId}`);
+      return next;
+    });
+    return { revision };
+  }
+  if (req.method === "issueReviewBundle") {
+    const deckKey = String(params.deckKey ?? "");
+    const deckRevision = String(params.deckRevision ?? "");
+    if (!deckKey || !deckRevision) {
+      throw new Error("INVALID_IPC_REQUEST: issueReviewBundle requires deckKey and deckRevision");
+    }
+    const opts = params.opts ?? {};
+    return verdictStore.issueReviewBundle(deckKey, deckRevision, opts);
+  }
+  if (req.method === "submitVisualVerdict") {
+    const deckKey = String(params.deckKey ?? "");
+    const currentRevision = String(params.currentRevision ?? "");
+    const tier1Report = params.tier1Report;
+    const input2 = params.input;
+    const passThreshold = typeof params.passThreshold === "number" ? params.passThreshold : void 0;
+    return verdictStore.evaluateAndRecord(deckKey, currentRevision, tier1Report, input2, passThreshold);
+  }
+  if (req.method === "getValidVerdict") {
+    const deckKey = String(params.deckKey ?? "");
+    const currentRevision = String(params.currentRevision ?? "");
+    const opts = params.options ?? void 0;
+    return verdictStore.getValidVerdict(deckKey, currentRevision, opts);
+  }
+  if (req.method === "invalidateVerdicts") {
+    const deckKey = String(params.deckKey ?? "");
+    if (deckKey) verdictStore.invalidate(deckKey);
+    return { ok: true };
+  }
+  if (req.method === "shutdown") {
+    if (options.onShutdownRequested) {
+      setImmediate(options.onShutdownRequested);
+    }
+    return { stopping: true };
+  }
+  throw new Error(`Unknown IPC method: ${String(req.method)}`);
+}
+async function callDaemonIpc(socketPath, method, params, options) {
+  const absSocket = (0, import_node_path3.resolve)(socketPath);
+  validateSocketEndpoint(absSocket);
+  const timeoutMs = options?.timeoutMs ?? 3e4;
+  const protocolVersion = options?.protocolVersion ?? DAEMON_PROTOCOL_VERSION;
+  const clientVersion = options?.clientVersion ?? "0.6.0";
+  const isMutating = options?.mutating === true;
+  return new Promise((resolvePromise, rejectPromise) => {
+    const id = (0, import_node_crypto3.randomUUID)();
+    const socket = (0, import_node_net.createConnection)(absSocket);
+    let settled = false;
+    let dispatched = false;
+    const decoder = new import_node_string_decoder.StringDecoder("utf8");
+    let buf = "";
+    const finish = (err, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      socket.destroy();
+      if (err) rejectPromise(err);
+      else resolvePromise(value);
+    };
+    const transportFailure = (reason) => {
+      if (isMutating && dispatched) {
+        return new CommandOutcomeError("unknown", `IPC transport failed after mutating dispatch: ${reason}`);
+      }
+      return new CommandOutcomeError("never-started", `IPC transport failed: ${reason}`);
+    };
+    const timer = setTimeout(() => {
+      finish(transportFailure(`Daemon IPC timeout after ${timeoutMs}ms (${method})`));
+    }, timeoutMs);
+    socket.once("error", (err) => finish(transportFailure(err.message)));
+    socket.once("close", () => {
+      if (!settled) finish(transportFailure("Daemon closed IPC socket unexpectedly"));
+    });
+    socket.once("connect", () => {
+      const req = {
+        id,
+        protocolVersion,
+        clientVersion,
+        method,
+        ...params ? { params } : {}
+      };
+      dispatched = true;
+      socket.write(`${JSON.stringify(req)}
+`);
+    });
+    socket.on("data", (chunk) => {
+      buf += decoder.write(chunk);
+      const nl = buf.indexOf("\n");
+      if (nl === -1) return;
+      const line = buf.slice(0, nl).trim();
+      try {
+        const res = JSON.parse(line);
+        if (res.ok) {
+          finish(null, res.result);
+        } else {
+          const parsedErr = IpcErrorEnvelopeSchema.safeParse(res.error);
+          finish(
+            parsedErr.success ? deserializeIpcError(parsedErr.data) : new Error(typeof res.error === "string" ? res.error : "Daemon IPC error")
+          );
+        }
+      } catch (err) {
+        finish(err instanceof Error ? err : new Error(String(err)));
+      }
+    });
+  });
+}
+async function probeDaemon(socketPath = defaultDaemonSocketPath(), timeoutMs = 1e3) {
+  if (!(0, import_node_fs8.existsSync)(socketPath)) return null;
+  try {
+    validateSocketEndpoint(socketPath);
+    const res = await callDaemonIpc(socketPath, "ping", void 0, { timeoutMs });
+    return res;
+  } catch {
+    return null;
+  }
+}
+async function stopDaemon(socketPath = defaultDaemonSocketPath()) {
+  if (!(0, import_node_fs8.existsSync)(socketPath)) return false;
+  try {
+    await callDaemonIpc(socketPath, "shutdown", void 0, { timeoutMs: 2e3 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+function atomicUpdateStartupLock(lockPath, payload) {
+  const tmpPath = `${lockPath}.${process.pid}.${(0, import_node_crypto3.randomUUID)().slice(0, 8)}.tmp`;
+  const fd = (0, import_node_fs8.openSync)(tmpPath, import_node_fs8.constants.O_CREAT | import_node_fs8.constants.O_EXCL | import_node_fs8.constants.O_WRONLY, 384);
+  try {
+    (0, import_node_fs8.writeSync)(fd, JSON.stringify(payload));
+  } catch (err) {
+    try {
+      (0, import_node_fs8.rmSync)(tmpPath, { force: true });
+    } catch {
+    }
+    throw err;
+  } finally {
+    (0, import_node_fs8.closeSync)(fd);
+  }
+  try {
+    (0, import_node_fs8.renameSync)(tmpPath, lockPath);
+  } catch (err) {
+    try {
+      (0, import_node_fs8.rmSync)(tmpPath, { force: true });
+    } catch {
+    }
+    throw err;
+  }
+}
+function tryAcquireStartupLock(lockPath) {
+  const nonce = (0, import_node_crypto3.randomUUID)();
+  const payload = { pid: process.pid, phase: "pre-spawn", nonce, createdAt: Date.now() };
+  const attemptOpen = () => {
+    try {
+      const fd = (0, import_node_fs8.openSync)(lockPath, import_node_fs8.constants.O_CREAT | import_node_fs8.constants.O_EXCL | import_node_fs8.constants.O_WRONLY, 384);
+      try {
+        (0, import_node_fs8.writeSync)(fd, JSON.stringify(payload));
+      } finally {
+        (0, import_node_fs8.closeSync)(fd);
+      }
+      return true;
+    } catch (err) {
+      if (err.code === "EEXIST") return false;
+      throw err;
+    }
+  };
+  if (attemptOpen()) return { acquired: true, nonce };
+  try {
+    const st = (0, import_node_fs8.lstatSync)(lockPath);
+    if (st.isSymbolicLink() || !st.isFile()) {
+      throw new Error(`UNSAFE_LOCKFILE: "${lockPath}" is not a regular file`);
+    }
+    const raw = (0, import_node_fs8.readFileSync)(lockPath, "utf8");
+    let parsed = null;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      parsed = null;
+    }
+    if (!parsed || typeof parsed.pid !== "number") {
+      return { acquired: false };
+    }
+    if (parsed.phase === "spawning") {
+      return { acquired: false };
+    }
+    const ageMs = Date.now() - st.mtimeMs;
+    const starterAlive = isPidAlive(parsed.pid);
+    if (parsed.phase === "pre-spawn") {
+      if (!starterAlive && ageMs > 500) {
+        (0, import_node_fs8.rmSync)(lockPath, { force: true });
+        if (attemptOpen()) return { acquired: true, nonce };
+      }
+      return { acquired: false };
+    }
+    if (parsed.phase === "spawned" && typeof parsed.childPid === "number" && parsed.childPid > 0) {
+      const childAlive = isPidAlive(parsed.childPid);
+      if (!starterAlive && !childAlive && ageMs > 500) {
+        (0, import_node_fs8.rmSync)(lockPath, { force: true });
+        if (attemptOpen()) return { acquired: true, nonce };
+      }
+    }
+  } catch {
+  }
+  return { acquired: false };
+}
+function releaseOwnStartupLock(lockPath, nonce) {
+  try {
+    const raw = (0, import_node_fs8.readFileSync)(lockPath, "utf8");
+    const parsed = JSON.parse(raw);
+    if (parsed.nonce === nonce) {
+      (0, import_node_fs8.rmSync)(lockPath, { force: true });
+    }
+  } catch {
+  }
+}
+async function ensureDaemonRunning(options) {
+  const runtimeDir = ensureRuntimeDir(options.runtimeDir ?? defaultRuntimeDir());
+  const socketPath = defaultDaemonSocketPath(runtimeDir);
+  const waitTimeoutMs = options.waitTimeoutMs ?? 8e3;
+  const existing = await probeDaemon(socketPath, 500);
+  if (existing) return existing;
+  const lockPath = (0, import_node_path3.join)(runtimeDir, "daemon.lock");
+  const lock = tryAcquireStartupLock(lockPath);
+  if (lock.acquired && lock.nonce) {
+    let spawnError = null;
+    let releaseLock = true;
+    try {
+      const raced = await probeDaemon(socketPath, 500);
+      if (raced) return raced;
+      if ((0, import_node_fs8.existsSync)(socketPath)) {
+        const st = (0, import_node_fs8.lstatSync)(socketPath);
+        if (!st.isSymbolicLink() && st.isSocket()) {
+          (0, import_node_fs8.rmSync)(socketPath, { force: true });
+        }
+      }
+      atomicUpdateStartupLock(lockPath, {
+        pid: process.pid,
+        phase: "spawning",
+        nonce: lock.nonce,
+        createdAt: Date.now()
+      });
+      const child = (0, import_node_child_process.spawn)(options.spawnCommand, options.spawnArgs, {
+        detached: true,
+        stdio: "ignore",
+        env: { ...process.env, ...options.env, POWERPOINT_MCP_RUNTIME_DIR: runtimeDir }
+      });
+      let childExited = false;
+      child.once("exit", () => {
+        childExited = true;
+      });
+      child.once("error", (err) => {
+        spawnError = err;
+      });
+      child.unref();
+      const isChildStillAlive = () => !childExited && typeof child.pid === "number" && child.pid > 0 && isPidAlive(child.pid);
+      if (typeof child.pid === "number" && child.pid > 0) {
+        try {
+          atomicUpdateStartupLock(lockPath, {
+            pid: process.pid,
+            phase: "spawned",
+            childPid: child.pid,
+            nonce: lock.nonce,
+            createdAt: Date.now()
+          });
+        } catch (lockErr) {
+          try {
+            process.kill(child.pid, "SIGKILL");
+          } catch {
+          }
+          const killDeadline = Date.now() + 1500;
+          while (Date.now() < killDeadline && isChildStillAlive()) {
+            await new Promise((r) => setTimeout(r, 50));
+          }
+          if (isChildStillAlive()) {
+            releaseLock = false;
+          }
+          throw lockErr;
+        }
+      }
+      const deadline2 = Date.now() + waitTimeoutMs;
+      while (Date.now() < deadline2) {
+        if (spawnError) throw spawnError;
+        const info = await probeDaemon(socketPath, 300);
+        if (info) return info;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      if (typeof child.pid === "number" && child.pid > 0) {
+        try {
+          process.kill(child.pid, "SIGTERM");
+        } catch {
+        }
+        const termDeadline = Date.now() + 1500;
+        while (Date.now() < termDeadline && isChildStillAlive()) {
+          await new Promise((r) => setTimeout(r, 50));
+        }
+        if (isChildStillAlive()) {
+          try {
+            process.kill(child.pid, "SIGKILL");
+          } catch {
+          }
+          const killDeadline = Date.now() + 1500;
+          while (Date.now() < killDeadline && isChildStillAlive()) {
+            await new Promise((r) => setTimeout(r, 50));
+          }
+        }
+        if (isChildStillAlive()) {
+          releaseLock = false;
+          throw new Error(
+            `DAEMON_START_TIMEOUT: Bridge daemon child pid ${child.pid} remained alive after SIGKILL; startup lock retained`
+          );
+        }
+      }
+      throw new Error(
+        `DAEMON_START_TIMEOUT: Bridge daemon did not become ready at ${socketPath} within ${waitTimeoutMs}ms`
+      );
+    } finally {
+      if (releaseLock) {
+        releaseOwnStartupLock(lockPath, lock.nonce);
+      }
+    }
+  }
+  const deadline = Date.now() + waitTimeoutMs;
+  while (Date.now() < deadline) {
+    const info = await probeDaemon(socketPath, 300);
+    if (info) return info;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error(
+    `DAEMON_START_TIMEOUT: Shared bridge daemon did not become ready at ${socketPath} within ${waitTimeoutMs}ms`
+  );
+}
+var DaemonBridgeClient = class {
+  mode = "daemon";
+  socketPath;
+  clientVersion;
+  localFallbackCoordinator = new PresentationCoordinator();
+  offlineFallbackVerdictStore = new VerdictStore();
+  constructor(socketPath = defaultDaemonSocketPath(), clientVersion = "0.6.0") {
+    this.socketPath = (0, import_node_path3.resolve)(socketPath);
+    this.clientVersion = clientVersion;
+  }
+  async listPresentations() {
+    return await callDaemonIpc(this.socketPath, "listPresentations", void 0, {
+      clientVersion: this.clientVersion
+    });
+  }
+  async sendCommand(action, params, presentationId, timeoutMs) {
+    return await callDaemonIpc(
+      this.socketPath,
+      "sendCommand",
+      {
+        action,
+        params,
+        ...presentationId ? { presentationId } : {},
+        ...timeoutMs ? { timeoutMs } : {}
+      },
+      { timeoutMs: (timeoutMs ?? 3e4) + 5e3, clientVersion: this.clientVersion }
+    );
+  }
+  async executeTransaction(req) {
+    return await callDaemonIpc(
+      this.socketPath,
+      "executeTransaction",
+      {
+        action: req.action,
+        params: req.params,
+        ...req.presentationId ? { presentationId: req.presentationId } : {},
+        ...req.expectedRevision !== void 0 ? { expectedRevision: req.expectedRevision } : {},
+        mutating: req.mutating !== false,
+        ...req.timeoutMs ? { timeoutMs: req.timeoutMs } : {}
+      },
+      {
+        timeoutMs: (req.timeoutMs ?? 3e4) + 5e3,
+        clientVersion: this.clientVersion,
+        mutating: req.mutating !== false
+      }
+    );
+  }
+  async getRevision(presentationId) {
+    const res = await callDaemonIpc(
+      this.socketPath,
+      "getRevision",
+      { presentationId },
+      { clientVersion: this.clientVersion }
+    );
+    return res.revision;
+  }
+  async bumpRevision(presentationId) {
+    const res = await callDaemonIpc(
+      this.socketPath,
+      "bumpRevision",
+      { presentationId },
+      { clientVersion: this.clientVersion, mutating: true }
+    );
+    return res.revision;
+  }
+  withPresentationLock(presentationId, fn) {
+    return this.localFallbackCoordinator.withPresentationLock(presentationId, fn);
+  }
+  async getDaemonInfo() {
+    return probeDaemon(this.socketPath, 1e3);
+  }
+  canFallbackOfflineVerdict(deckKey, err) {
+    if (!deckKey.startsWith("file:")) return false;
+    const msg = err instanceof Error ? err.message : String(err);
+    return msg.includes("SOCKET_NOT_FOUND") || msg.includes("RUNTIME_DIR_MISSING");
+  }
+  async issueReviewBundle(deckKey, deckRevision, opts) {
+    try {
+      return await callDaemonIpc(
+        this.socketPath,
+        "issueReviewBundle",
+        { deckKey, deckRevision, ...opts ? { opts } : {} },
+        { clientVersion: this.clientVersion }
+      );
+    } catch (err) {
+      if (this.canFallbackOfflineVerdict(deckKey, err)) {
+        return this.offlineFallbackVerdictStore.issueReviewBundle(deckKey, deckRevision, opts);
+      }
+      throw err;
+    }
+  }
+  async submitVisualVerdict(params) {
+    try {
+      return await callDaemonIpc(
+        this.socketPath,
+        "submitVisualVerdict",
+        {
+          deckKey: params.deckKey,
+          currentRevision: params.currentRevision,
+          tier1Report: params.tier1Report,
+          input: params.input,
+          ...params.passThreshold !== void 0 ? { passThreshold: params.passThreshold } : {}
+        },
+        { clientVersion: this.clientVersion }
+      );
+    } catch (err) {
+      if (this.canFallbackOfflineVerdict(params.deckKey, err)) {
+        return this.offlineFallbackVerdictStore.evaluateAndRecord(
+          params.deckKey,
+          params.currentRevision,
+          params.tier1Report,
+          params.input,
+          params.passThreshold
+        );
+      }
+      throw err;
+    }
+  }
+  async getValidVerdict(deckKey, currentRevision, options) {
+    try {
+      return await callDaemonIpc(
+        this.socketPath,
+        "getValidVerdict",
+        { deckKey, currentRevision, ...options ? { options } : {} },
+        { clientVersion: this.clientVersion }
+      );
+    } catch (err) {
+      if (this.canFallbackOfflineVerdict(deckKey, err)) {
+        return this.offlineFallbackVerdictStore.getValidVerdict(deckKey, currentRevision, options);
+      }
+      throw err;
+    }
+  }
+  async invalidateVerdicts(deckKey) {
+    try {
+      await callDaemonIpc(this.socketPath, "invalidateVerdicts", { deckKey }, { clientVersion: this.clientVersion });
+    } catch (err) {
+      if (this.canFallbackOfflineVerdict(deckKey, err)) {
+        this.offlineFallbackVerdictStore.invalidate(deckKey);
+        return;
+      }
+      throw err;
+    }
+  }
+};
+async function diagnoseBridgeStatus(options) {
+  const layers = [];
+  const nodeMajor = Number.parseInt(process.versions.node.split(".")[0] ?? "0", 10);
+  layers.push(
+    nodeMajor >= 24 ? {
+      layer: "server",
+      status: "ok",
+      detail: `powerpoint-mcp v${options.serverVersion} (${options.transportMode}, Node ${process.versions.node})`
+    } : {
+      layer: "server",
+      status: "warn",
+      detail: `Node ${process.versions.node} detected (requires >=24)`,
+      fix: "Switch to Node 24 (`nvm use` or install Node >=24)."
+    }
+  );
+  const daemonInfo = await options.bridge.getDaemonInfo();
+  let presentations = [];
+  let daemonHealthy = true;
+  if (options.bridge.mode === "daemon") {
+    if (!daemonInfo) {
+      daemonHealthy = false;
+      layers.push({
+        layer: "daemon",
+        status: "error",
+        detail: "Shared bridge daemon is not reachable.",
+        fix: "Start the daemon (`node dist/index.cjs --daemon`) or reconnect STDIO with `--bridge`."
+      });
+    } else {
+      layers.push({
+        layer: "daemon",
+        status: "ok",
+        detail: `Attached to shared daemon pid=${daemonInfo.pid} (protocol v${daemonInfo.protocolVersion}, bridge :${daemonInfo.bridgePort})`
+      });
+    }
+  } else {
+    layers.push({
+      layer: "daemon",
+      status: "ok",
+      detail: daemonInfo ? `In-process bridge active on port ${daemonInfo.bridgePort}` : "In-process bridge pool active"
+    });
+  }
+  let queryFailed = false;
+  if (daemonHealthy) {
+    try {
+      presentations = await options.bridge.listPresentations();
+    } catch (err) {
+      queryFailed = true;
+      layers.push({
+        layer: "addin",
+        status: "error",
+        detail: `Failed to query bridge connections: ${err instanceof Error ? err.message : String(err)}`,
+        fix: "Restart the bridge daemon with `--daemon-stop` and retry."
+      });
+      layers.push({
+        layer: "powerpoint",
+        status: "error",
+        detail: "Skipped \u2014 could not query add-in connections."
+      });
+      layers.push({
+        layer: "deck",
+        status: "error",
+        detail: "No live presentations reachable."
+      });
+    }
+  }
+  let capabilities;
+  if (!daemonHealthy) {
+    layers.push({
+      layer: "addin",
+      status: "error",
+      detail: "Skipped \u2014 bridge daemon is offline."
+    });
+    layers.push({
+      layer: "powerpoint",
+      status: "error",
+      detail: "Skipped \u2014 bridge daemon is offline."
+    });
+    layers.push({
+      layer: "deck",
+      status: "error",
+      detail: "No live presentations available (offline .pptx targets still work via deck_read/deck_render/deck_check)."
+    });
+  } else if (!queryFailed && presentations.length === 0) {
+    layers.push({
+      layer: "addin",
+      status: "error",
+      detail: "No PowerPoint add-in connected to bridge.",
+      fix: 'Open PowerPoint, open a presentation, and click the "PowerPoint MCP" taskpane button (run `npm run sideload` first if not installed). For offline .pptx files, pass target: { filePath }.'
+    });
+    layers.push({
+      layer: "powerpoint",
+      status: "warn",
+      detail: "Cannot probe Office.js capabilities until an add-in connects."
+    });
+    layers.push({
+      layer: "deck",
+      status: "warn",
+      detail: "0 live presentations connected."
+    });
+  } else if (!queryFailed) {
+    const alivePresentations = presentations.filter((p) => p.alive && p.ready);
+    layers.push({
+      layer: "addin",
+      status: alivePresentations.length > 0 ? "ok" : "error",
+      detail: `${presentations.length} add-in connection(s) (${alivePresentations.length} alive and ready)`,
+      ...alivePresentations.length === 0 ? { fix: "Reload the PowerPoint MCP taskpane add-in; existing connection appears stale." } : {}
+    });
+    const probeTarget = alivePresentations[0];
+    if (options.probeCapabilities !== false && probeTarget) {
+      try {
+        const res = await options.bridge.sendCommand("getCapabilities", {}, probeTarget.presentationId, 5e3);
+        if (res.data && typeof res.data === "object") {
+          capabilities = res.data;
+        }
+        layers.push({
+          layer: "powerpoint",
+          status: "ok",
+          detail: capabilities ? `Office.js host responsive (supported sets: ${Object.entries(capabilities).filter(([, v]) => v).map(([k]) => k).join(", ") || "probed"})` : "Office.js host responsive"
+        });
+      } catch {
+        layers.push({
+          layer: "powerpoint",
+          status: "warn",
+          detail: "Connected add-in did not answer getCapabilities (legacy add-in or standalone browser mode)."
+        });
+      }
+    } else if (!probeTarget) {
+      layers.push({
+        layer: "powerpoint",
+        status: "error",
+        detail: "No alive add-in connection available to probe Office.js host."
+      });
+    } else {
+      layers.push({
+        layer: "powerpoint",
+        status: "ok",
+        detail: "Capability probe skipped."
+      });
+    }
+    layers.push({
+      layer: "deck",
+      status: alivePresentations.length > 0 ? "ok" : "error",
+      detail: alivePresentations.length > 0 ? `${alivePresentations.length} presentation(s) ready: ${alivePresentations.map((p) => p.presentationId).join(", ")}` : `0 alive presentations ready (${presentations.length} stale connection(s))`
+    });
+  }
+  const hasError = layers.some((l) => l.status === "error");
+  const firstFix = layers.find((l) => l.status === "error")?.fix ?? layers.find((l) => l.status === "warn")?.fix;
+  return {
+    healthy: !hasError,
+    serverVersion: options.serverVersion,
+    nodeVersion: process.versions.node,
+    transportMode: options.transportMode,
+    layers,
+    presentations,
+    ...capabilities ? { capabilities } : {},
+    ...firstFix ? { nextAction: firstFix } : {}
+  };
+}
+
+// server/v2/tools.ts
+var import_node_fs13 = require("node:fs");
+var import_node_path7 = require("node:path");
+var import_jszip8 = __toESM(require_lib4(), 1);
+
+// server/v2/sdk.ts
+var import_node_worker_threads = require("node:worker_threads");
+function requireHex(raw) {
+  const hex3 = normalizeHex(raw);
+  if (!hex3) throw new Error(`INVALID_HEX: "${raw}"`);
+  return hex3;
+}
+var FontSpecSchema = external_exports.object({
+  size: external_exports.number().min(6).max(200).optional(),
+  bold: external_exports.boolean().optional(),
+  italic: external_exports.boolean().optional(),
+  color: HexColorSchema.transform(requireHex).optional(),
+  name: external_exports.string().min(1).max(100).optional()
+}).strict();
+var SlideRefFields = {
+  slide: external_exports.number().int().min(1).optional(),
+  slideId: external_exports.string().min(1).optional()
+};
+function hasSlideRef(v) {
+  return v.slide !== void 0 || v.slideId !== void 0;
+}
+var SLIDE_REF_MSG = "Operation must specify either 1-based `slide` or `slideId`";
+var AddSlideOpSchema = external_exports.object({
+  op: external_exports.literal("addSlide"),
+  layoutId: external_exports.string().min(1).optional(),
+  slideMasterId: external_exports.string().min(1).optional(),
+  position: external_exports.number().int().min(1).optional(),
+  /** Plan-local unique reference token (e.g. "$created:0") resolved to host slideId during execution. */
+  refId: external_exports.string().min(1).max(64).optional()
+}).strict();
+var DuplicateSlideOpSchema = external_exports.object({
+  op: external_exports.literal("duplicateSlide"),
+  ...SlideRefFields,
+  insertAfter: external_exports.number().int().min(1).optional(),
+  insertAfterSlideId: external_exports.string().min(1).optional(),
+  refId: external_exports.string().min(1).max(64).optional()
+}).strict().refine(hasSlideRef, SLIDE_REF_MSG);
+var DeleteSlideOpSchema = external_exports.object({
+  op: external_exports.literal("deleteSlide"),
+  ...SlideRefFields
+}).strict().refine(hasSlideRef, SLIDE_REF_MSG);
+var ReorderSlideOpSchema = external_exports.object({
+  op: external_exports.literal("reorderSlide"),
+  ...SlideRefFields,
+  toPosition: external_exports.number().int().min(1)
+}).strict().refine(hasSlideRef, SLIDE_REF_MSG);
+var AddTextBoxOpSchema = external_exports.object({
+  op: external_exports.literal("addTextBox"),
+  ...SlideRefFields,
+  text: external_exports.string(),
+  left: external_exports.number().finite(),
+  top: external_exports.number().finite(),
+  width: external_exports.number().positive().finite(),
+  height: external_exports.number().positive().finite(),
+  name: external_exports.string().min(1).max(120).optional(),
+  fill: HexColorSchema.transform(requireHex).optional(),
+  lineVisible: external_exports.boolean().optional(),
+  lineColor: HexColorSchema.transform(requireHex).optional(),
+  lineWeight: external_exports.number().min(0).max(50).optional(),
+  font: FontSpecSchema.optional()
+}).strict().refine(hasSlideRef, SLIDE_REF_MSG);
+var AddShapeOpSchema = external_exports.object({
+  op: external_exports.literal("addShape"),
+  ...SlideRefFields,
+  geometry: external_exports.string().min(1).max(60).default("Rectangle"),
+  text: external_exports.string().optional(),
+  left: external_exports.number().finite(),
+  top: external_exports.number().finite(),
+  width: external_exports.number().positive().finite(),
+  height: external_exports.number().positive().finite(),
+  name: external_exports.string().min(1).max(120).optional(),
+  fill: HexColorSchema.transform(requireHex).optional(),
+  lineVisible: external_exports.boolean().optional(),
+  lineColor: HexColorSchema.transform(requireHex).optional(),
+  lineWeight: external_exports.number().min(0).max(50).optional(),
+  font: FontSpecSchema.optional()
+}).strict().refine(hasSlideRef, SLIDE_REF_MSG);
+var AddTableOpSchema = external_exports.object({
+  op: external_exports.literal("addTable"),
+  ...SlideRefFields,
+  rows: external_exports.number().int().min(1).max(50),
+  cols: external_exports.number().int().min(1).max(25),
+  left: external_exports.number().finite(),
+  top: external_exports.number().finite(),
+  width: external_exports.number().positive().finite(),
+  height: external_exports.number().positive().finite(),
+  values: external_exports.array(external_exports.array(external_exports.string())).optional(),
+  font: FontSpecSchema.optional()
+}).strict().refine(hasSlideRef, SLIDE_REF_MSG);
+var SetTextOpSchema = external_exports.object({
+  op: external_exports.literal("setText"),
+  ...SlideRefFields,
+  shapeId: external_exports.string().min(1),
+  text: external_exports.string(),
+  font: FontSpecSchema.optional()
+}).strict().refine(hasSlideRef, SLIDE_REF_MSG);
+var SetStyleOpSchema = external_exports.object({
+  op: external_exports.literal("setStyle"),
+  ...SlideRefFields,
+  shapeId: external_exports.string().min(1),
+  fill: HexColorSchema.transform(requireHex).optional(),
+  lineVisible: external_exports.boolean().optional(),
+  lineColor: HexColorSchema.transform(requireHex).optional(),
+  lineWeight: external_exports.number().min(0).max(50).optional(),
+  font: FontSpecSchema.optional()
+}).strict().refine(hasSlideRef, SLIDE_REF_MSG);
+var SetGeometryOpSchema = external_exports.object({
+  op: external_exports.literal("setGeometry"),
+  ...SlideRefFields,
+  shapeId: external_exports.string().min(1),
+  left: external_exports.number().finite().optional(),
+  top: external_exports.number().finite().optional(),
+  width: external_exports.number().positive().finite().optional(),
+  height: external_exports.number().positive().finite().optional()
+}).strict().refine(hasSlideRef, SLIDE_REF_MSG);
+var DeleteShapesOpSchema = external_exports.object({
+  op: external_exports.literal("deleteShapes"),
+  ...SlideRefFields,
+  shapeIds: external_exports.array(external_exports.string().min(1)).min(1)
+}).strict().refine(hasSlideRef, SLIDE_REF_MSG);
+var SetBackgroundOpSchema = external_exports.object({
+  op: external_exports.literal("setBackground"),
+  ...SlideRefFields,
+  color: HexColorSchema.transform(requireHex)
+}).strict().refine(hasSlideRef, SLIDE_REF_MSG);
+var SetNotesOpSchema = external_exports.object({
+  op: external_exports.literal("setNotes"),
+  ...SlideRefFields,
+  text: external_exports.string()
+}).strict().refine(hasSlideRef, SLIDE_REF_MSG);
+var ChartTypeSchema = external_exports.enum(["column", "bar", "line", "pie", "doughnut", "area"]);
+var InsertChartOpSchema = external_exports.object({
+  op: external_exports.literal("insertChart"),
+  ...SlideRefFields,
+  chartType: ChartTypeSchema.default("column"),
+  title: external_exports.string().min(1),
+  categories: external_exports.array(external_exports.string().min(1)).min(1),
+  series: external_exports.array(
+    external_exports.object({
+      name: external_exports.string().min(1),
+      values: external_exports.array(external_exports.number().finite()).min(1)
+    })
+  ).min(1),
+  left: external_exports.number().finite().optional(),
+  top: external_exports.number().finite().optional(),
+  width: external_exports.number().positive().finite().optional(),
+  height: external_exports.number().positive().finite().optional(),
+  options: external_exports.object({
+    stacked: external_exports.boolean().optional(),
+    showDataLabels: external_exports.boolean().optional(),
+    showLegend: external_exports.boolean().optional(),
+    legendPosition: external_exports.enum(["t", "b", "l", "r"]).optional()
+  }).strict().optional()
+}).strict().refine(hasSlideRef, SLIDE_REF_MSG).refine((v) => v.series.every((s) => s.values.length === v.categories.length), {
+  message: "Every chart series must have the same number of values as categories"
+});
+var InsertImageOpSchema = external_exports.object({
+  op: external_exports.literal("insertImage"),
+  ...SlideRefFields,
+  source: external_exports.string().min(1),
+  sourceType: external_exports.enum(["file", "url", "base64"]).default("file"),
+  left: external_exports.number().finite().optional(),
+  top: external_exports.number().finite().optional(),
+  width: external_exports.number().positive().finite().optional(),
+  height: external_exports.number().positive().finite().optional(),
+  color: HexColorSchema.transform(requireHex).optional()
+}).strict().refine(hasSlideRef, SLIDE_REF_MSG);
+var InsertIconOpSchema = external_exports.object({
+  op: external_exports.literal("insertIcon"),
+  ...SlideRefFields,
+  iconId: external_exports.string().min(1).optional(),
+  query: external_exports.string().min(1).optional(),
+  style: external_exports.enum(["regular", "filled"]).optional(),
+  color: HexColorSchema.transform(requireHex).optional(),
+  left: external_exports.number().finite().optional(),
+  top: external_exports.number().finite().optional(),
+  width: external_exports.number().positive().finite().optional(),
+  height: external_exports.number().positive().finite().optional()
+}).strict().refine(hasSlideRef, SLIDE_REF_MSG).refine((v) => Boolean(v.iconId || v.query), {
+  message: "insertIcon requires either `iconId` or `query`"
+});
+var BatchOpSchema = external_exports.union([
+  AddSlideOpSchema,
+  DuplicateSlideOpSchema,
+  DeleteSlideOpSchema,
+  ReorderSlideOpSchema,
+  AddTextBoxOpSchema,
+  AddShapeOpSchema,
+  AddTableOpSchema,
+  SetTextOpSchema,
+  SetStyleOpSchema,
+  SetGeometryOpSchema,
+  DeleteShapesOpSchema,
+  SetBackgroundOpSchema,
+  SetNotesOpSchema,
+  InsertChartOpSchema,
+  InsertImageOpSchema,
+  InsertIconOpSchema
+]);
+var MAX_BATCH_COMMANDS = 200;
+var DEFAULT_SCRIPT_TIMEOUT_MS = 1e4;
+var MAX_SCRIPT_TIMEOUT_MS = 3e4;
+var MAX_SCRIPT_RESULT_BYTES = 262144;
+var MAX_SERIALIZED_PLAN_BYTES = 4 * 1024 * 1024;
+var BatchPlanSchema = external_exports.array(BatchOpSchema).max(MAX_BATCH_COMMANDS);
+function layoutGrid(opts) {
+  const cols = Math.max(1, Math.floor(opts.cols));
+  const rows = Math.max(1, Math.floor(opts.rows));
+  const gapX = opts.gapX ?? 16;
+  const gapY = opts.gapY ?? 16;
+  const cellW = (opts.width - gapX * (cols - 1)) / cols;
+  const cellH = (opts.height - gapY * (rows - 1)) / rows;
+  if (cellW <= 0 || cellH <= 0) {
+    throw new Error(`INVALID_GRID: cell dimensions (${cellW.toFixed(1)}x${cellH.toFixed(1)}) must be positive`);
+  }
+  const rects = [];
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      rects.push({
+        left: Math.round((opts.left + c * (cellW + gapX)) * 100) / 100,
+        top: Math.round((opts.top + r * (cellH + gapY)) * 100) / 100,
+        width: Math.round(cellW * 100) / 100,
+        height: Math.round(cellH * 100) / 100
+      });
+    }
+  }
+  return rects;
+}
+function layoutSplit(opts) {
+  if (!Array.isArray(opts.ratios) || opts.ratios.length === 0) {
+    throw new Error("INVALID_SPLIT: ratios must be a non-empty array of positive numbers");
+  }
+  const sum = opts.ratios.reduce((acc, r) => acc + r, 0);
+  if (!Number.isFinite(sum) || sum <= 0 || opts.ratios.some((r) => !Number.isFinite(r) || r <= 0)) {
+    throw new Error("INVALID_SPLIT: all ratios must be positive finite numbers");
+  }
+  const dir = opts.direction ?? "horizontal";
+  const gap = opts.gap ?? 18;
+  const totalGap = gap * (opts.ratios.length - 1);
+  const usable = (dir === "horizontal" ? opts.width : opts.height) - totalGap;
+  if (usable <= 0) {
+    throw new Error("INVALID_SPLIT: usable span after gaps must be positive");
+  }
+  const out = [];
+  let cursor = dir === "horizontal" ? opts.left : opts.top;
+  for (const r of opts.ratios) {
+    const span = usable * r / sum;
+    if (dir === "horizontal") {
+      out.push({
+        left: Math.round(cursor * 100) / 100,
+        top: opts.top,
+        width: Math.round(span * 100) / 100,
+        height: opts.height
+      });
+    } else {
+      out.push({
+        left: opts.left,
+        top: Math.round(cursor * 100) / 100,
+        width: opts.width,
+        height: Math.round(span * 100) / 100
+      });
+    }
+    cursor += span + gap;
+  }
+  return out;
+}
+var SDK_WORKER_BOOTSTRAP = `
+const { parentPort, workerData } = require('node:worker_threads');
+const vm = require('node:vm');
+
+const { script, timeoutMs, maxCommands, maxResultBytes, maxPlanBytes, slideWidth, slideHeight } = workerData;
+
+function layoutGrid(opts) {
+  const cols = Math.max(1, Math.floor(opts.cols));
+  const rows = Math.max(1, Math.floor(opts.rows));
+  const gapX = opts.gapX ?? 16;
+  const gapY = opts.gapY ?? 16;
+  const cellW = (opts.width - gapX * (cols - 1)) / cols;
+  const cellH = (opts.height - gapY * (rows - 1)) / rows;
+  if (cellW <= 0 || cellH <= 0) {
+    throw new Error('INVALID_GRID: cell dimensions (' + cellW.toFixed(1) + 'x' + cellH.toFixed(1) + ') must be positive');
+  }
+  const rects = [];
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      rects.push({
+        left: Math.round((opts.left + c * (cellW + gapX)) * 100) / 100,
+        top: Math.round((opts.top + r * (cellH + gapY)) * 100) / 100,
+        width: Math.round(cellW * 100) / 100,
+        height: Math.round(cellH * 100) / 100,
+      });
+    }
+  }
+  return rects;
+}
+
+function layoutSplit(opts) {
+  if (!Array.isArray(opts.ratios) || opts.ratios.length === 0) {
+    throw new Error('INVALID_SPLIT: ratios must be a non-empty array of positive numbers');
+  }
+  const sum = opts.ratios.reduce((acc, r) => acc + r, 0);
+  if (!Number.isFinite(sum) || sum <= 0 || opts.ratios.some((r) => !Number.isFinite(r) || r <= 0)) {
+    throw new Error('INVALID_SPLIT: all ratios must be positive finite numbers');
+  }
+  const dir = opts.direction ?? 'horizontal';
+  const gap = opts.gap ?? 18;
+  const totalGap = gap * (opts.ratios.length - 1);
+  const usable = (dir === 'horizontal' ? opts.width : opts.height) - totalGap;
+  if (usable <= 0) {
+    throw new Error('INVALID_SPLIT: usable span after gaps must be positive');
+  }
+  const out = [];
+  let cursor = dir === 'horizontal' ? opts.left : opts.top;
+  for (const r of opts.ratios) {
+    const span = (usable * r) / sum;
+    if (dir === 'horizontal') {
+      out.push({
+        left: Math.round(cursor * 100) / 100,
+        top: opts.top,
+        width: Math.round(span * 100) / 100,
+        height: opts.height,
+      });
+    } else {
+      out.push({
+        left: opts.left,
+        top: Math.round(cursor * 100) / 100,
+        width: opts.width,
+        height: Math.round(span * 100) / 100,
+      });
+    }
+    cursor += span + gap;
+  }
+  return out;
+}
+
+try {
+  const rawOps = [];
+  let createdSeq = 0;
+
+  const pushOp = (op) => {
+    if (rawOps.length >= maxCommands) {
+      throw new Error('MAX_COMMANDS_EXCEEDED: Script exceeded limit of ' + maxCommands + ' batch operations');
+    }
+    rawOps.push(op);
+  };
+
+  const makeSlideBuilder = (ref) => {
+    const builder = {
+      setBackground(color) {
+        pushOp({ op: 'setBackground', ...ref, color });
+        return builder;
+      },
+      addText(text, opts) {
+        pushOp({ op: 'addTextBox', ...ref, text, ...opts });
+        return builder;
+      },
+      addShape(geometry, opts) {
+        pushOp({ op: 'addShape', ...ref, geometry, ...opts });
+        return builder;
+      },
+      addCard(opts) {
+        const pad = 16;
+        const titleH = Math.min(34, Math.max(24, Math.round(opts.height * 0.24)));
+        const bodyTop = opts.top + pad + titleH + 6;
+        const bodyH = Math.max(28, opts.height - pad * 2 - titleH - 6);
+        const baseName = opts.name ?? 'Card';
+        pushOp({
+          op: 'addShape',
+          ...ref,
+          geometry: 'RoundRectangle',
+          left: opts.left,
+          top: opts.top,
+          width: opts.width,
+          height: opts.height,
+          name: baseName,
+          fill: opts.fill ?? '#F8FAFC',
+          lineVisible: true,
+          lineColor: opts.borderColor ?? '#CBD5E1',
+          lineWeight: 1,
+        });
+        pushOp({
+          op: 'addTextBox',
+          ...ref,
+          text: opts.title,
+          left: opts.left + pad,
+          top: opts.top + pad,
+          width: Math.max(20, opts.width - pad * 2),
+          height: titleH,
+          name: baseName + ' Title',
+          font: {
+            size: 16,
+            bold: true,
+            color: opts.titleColor ?? '#0F172A',
+            ...(opts.fontName ? { name: opts.fontName } : {}),
+          },
+        });
+        pushOp({
+          op: 'addTextBox',
+          ...ref,
+          text: opts.body,
+          left: opts.left + pad,
+          top: bodyTop,
+          width: Math.max(20, opts.width - pad * 2),
+          height: bodyH,
+          name: baseName + ' Body',
+          font: {
+            size: 14,
+            color: opts.bodyColor ?? '#334155',
+            ...(opts.fontName ? { name: opts.fontName } : {}),
+          },
+        });
+        return builder;
+      },
+      addTable(rows, cols, opts) {
+        pushOp({ op: 'addTable', ...ref, rows, cols, ...opts });
+        return builder;
+      },
+      addChart(opts) {
+        pushOp({ op: 'insertChart', ...ref, ...opts });
+        return builder;
+      },
+      addImage(opts) {
+        pushOp({ op: 'insertImage', ...ref, ...opts });
+        return builder;
+      },
+      addIcon(opts) {
+        pushOp({ op: 'insertIcon', ...ref, ...opts });
+        return builder;
+      },
+      setNotes(text) {
+        pushOp({ op: 'setNotes', ...ref, text });
+        return builder;
+      },
+      setText(shapeId, text, font) {
+        pushOp({ op: 'setText', ...ref, shapeId, text, ...(font ? { font } : {}) });
+        return builder;
+      },
+      setStyle(shapeId, opts) {
+        pushOp({ op: 'setStyle', ...ref, shapeId, ...opts });
+        return builder;
+      },
+      setGeometry(shapeId, opts) {
+        pushOp({ op: 'setGeometry', ...ref, shapeId, ...opts });
+        return builder;
+      },
+      deleteShapes(shapeIds) {
+        pushOp({ op: 'deleteShapes', ...ref, shapeIds });
+        return builder;
+      },
+    };
+    return Object.freeze(builder);
+  };
+
+  const deckApi = Object.freeze({
+    slideWidth,
+    slideHeight,
+    slide(ref) {
+      if (typeof ref === 'number') {
+        if (!Number.isInteger(ref) || ref < 1) {
+          throw new Error('INVALID_SLIDE_REF: Slide number must be a 1-based integer (got ' + ref + ')');
+        }
+        return makeSlideBuilder({ slide: ref });
+      }
+      if (typeof ref === 'string' && ref.length > 0) {
+        return makeSlideBuilder({ slideId: ref });
+      }
+      throw new Error('INVALID_SLIDE_REF: Expected 1-based slide number or non-empty slideId');
+    },
+    addSlide(opts) {
+      const refId = '$created:' + (createdSeq++);
+      pushOp({ op: 'addSlide', ...(opts ?? {}), refId });
+      return makeSlideBuilder({ slideId: refId });
+    },
+    duplicateSlide(ref, insertAfter) {
+      const refId = '$created:' + (createdSeq++);
+      const base = typeof ref === 'number' ? { slide: ref } : { slideId: ref };
+      const after = typeof insertAfter === 'number'
+        ? { insertAfter }
+        : typeof insertAfter === 'string' && insertAfter.length > 0
+          ? { insertAfterSlideId: insertAfter }
+          : {};
+      pushOp({ op: 'duplicateSlide', ...base, ...after, refId });
+      return makeSlideBuilder({ slideId: refId });
+    },
+    deleteSlide(ref) {
+      if (typeof ref === 'number') pushOp({ op: 'deleteSlide', slide: ref });
+      else pushOp({ op: 'deleteSlide', slideId: ref });
+    },
+    reorderSlide(ref, toPosition) {
+      if (typeof ref === 'number') pushOp({ op: 'reorderSlide', slide: ref, toPosition });
+      else pushOp({ op: 'reorderSlide', slideId: ref, toPosition });
+    },
+    layoutGrid,
+    layoutSplit,
+  });
+
+  const sandbox = Object.assign(Object.create(null), {
+    deck: deckApi,
+    Math,
+    JSON,
+    Number,
+    String,
+    Boolean,
+    Array,
+    Object,
+  });
+  const context = vm.createContext(sandbox, {
+    codeGeneration: { strings: false, wasm: false },
+  });
+
+  const wrapped = '(function(deck){\\n' + script + '\\n})(deck)';
+  const compiled = new vm.Script(wrapped, { filename: 'deck-exec-plan.js' });
+  const rawResult = compiled.runInContext(context, { timeout: timeoutMs });
+
+  // Serialize ops and return value INSIDE the timed, terminable worker so
+  // pathological getters/proxies cannot escape timeout or block the host loop.
+  const opsJson = JSON.stringify(rawOps);
+  if (Buffer.byteLength(opsJson, 'utf8') > maxPlanBytes) {
+    throw new Error('PLAN_TOO_LARGE: Serialized batch plan exceeds ' + maxPlanBytes + ' bytes');
+  }
+
+  let resultJson = null;
+  if (rawResult !== undefined) {
+    const serialized = JSON.stringify(rawResult);
+    if (serialized !== undefined) {
+      if (Buffer.byteLength(serialized, 'utf8') > maxResultBytes) {
+        throw new Error('RESULT_TOO_LARGE: Script return value exceeds ' + maxResultBytes + ' bytes');
+      }
+      resultJson = serialized;
+    }
+  }
+
+  parentPort.postMessage({ ok: true, opsJson, resultJson });
+} catch (err) {
+  parentPort.postMessage({
+    ok: false,
+    message: err && err.message ? err.message : String(err),
+  });
+}
+`;
+async function compileDeckSdkScript(script, options = {}) {
+  if (typeof script !== "string" || script.trim().length === 0) {
+    throw new Error("INVALID_SCRIPT: script must be a non-empty string");
+  }
+  const timeoutMs = Math.min(Math.max(100, options.timeoutMs ?? DEFAULT_SCRIPT_TIMEOUT_MS), MAX_SCRIPT_TIMEOUT_MS);
+  const maxCommands = Math.min(Math.max(1, options.maxCommands ?? MAX_BATCH_COMMANDS), MAX_BATCH_COMMANDS);
+  const maxResultBytes = Math.min(
+    Math.max(1024, options.maxResultBytes ?? MAX_SCRIPT_RESULT_BYTES),
+    MAX_SCRIPT_RESULT_BYTES
+  );
+  const slideWidth = options.slideWidth ?? 960;
+  const slideHeight = options.slideHeight ?? 540;
+  const compileStartedAt = Date.now();
+  const workerOutcome = await new Promise((resolvePromise, reject) => {
+    const worker = new import_node_worker_threads.Worker(SDK_WORKER_BOOTSTRAP, {
+      eval: true,
+      workerData: {
+        script,
+        timeoutMs,
+        maxCommands,
+        maxResultBytes,
+        maxPlanBytes: MAX_SERIALIZED_PLAN_BYTES,
+        slideWidth,
+        slideHeight
+      },
+      resourceLimits: {
+        maxOldGenerationSizeMb: 64,
+        maxYoungGenerationSizeMb: 16,
+        stackSizeMb: 4
+      }
+    });
+    let settled = false;
+    const finish = (err, payload) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      void worker.terminate();
+      if (err) reject(err);
+      else resolvePromise(payload);
+    };
+    const timer = setTimeout(() => {
+      finish(
+        new Error(
+          `SCRIPT_TIMEOUT: Script compilation/serialization exceeded wall-clock limit of ${timeoutMs}ms (worker terminated)`
+        )
+      );
+    }, timeoutMs + 250);
+    worker.once("message", (msg) => {
+      if (!msg.ok) {
+        finish(new Error(msg.message ?? "SCRIPT_ERROR: Worker compilation failed"));
+        return;
+      }
+      finish(null, { opsJson: msg.opsJson ?? "[]", resultJson: msg.resultJson ?? null });
+    });
+    worker.once("error", (err) => {
+      finish(new Error(`SCRIPT_WORKER_ERROR: ${err.message}`));
+    });
+    worker.once("exit", (code) => {
+      if (!settled) {
+        finish(new Error(`SCRIPT_WORKER_EXIT: Compilation worker exited unexpectedly with code ${code}`));
+      }
+    });
+  });
+  if (Buffer.byteLength(workerOutcome.opsJson, "utf8") > MAX_SERIALIZED_PLAN_BYTES) {
+    throw new Error(`PLAN_TOO_LARGE: Serialized batch plan exceeds ${MAX_SERIALIZED_PLAN_BYTES} bytes`);
+  }
+  if (workerOutcome.resultJson !== null && Buffer.byteLength(workerOutcome.resultJson, "utf8") > maxResultBytes) {
+    throw new Error(`RESULT_TOO_LARGE: Script return value exceeds ${maxResultBytes} bytes`);
+  }
+  const parsedOpsRaw = JSON.parse(workerOutcome.opsJson);
+  const validatedOps = BatchPlanSchema.parse(parsedOpsRaw);
+  const serializedResult = workerOutcome.resultJson !== null ? JSON.parse(workerOutcome.resultJson) : null;
+  if (Date.now() - compileStartedAt > timeoutMs + 500) {
+    throw new Error(`SCRIPT_TIMEOUT: Total script compilation and validation exceeded ${timeoutMs}ms budget`);
+  }
+  return {
+    ops: validatedOps,
+    result: serializedResult,
+    commandCount: validatedOps.length
+  };
+}
+var SDK_SLICES = {
+  slide: `// Slide navigation, creation & duplication (1-based slide numbers; each addSlide/duplicateSlide retains its own unique slide ref)
+interface DeckSDK {
+  readonly slideWidth: number;  // resolved from target presentation canvas
+  readonly slideHeight: number; // resolved from target presentation canvas
+  slide(n: number | string): SlideBuilder; // 1-based number or slideId
+  addSlide(opts?: { layoutId?: string; slideMasterId?: string; position?: number }): SlideBuilder;
+  duplicateSlide(n: number | string, insertAfter?: number | string): SlideBuilder;
+  deleteSlide(n: number | string): void;
+  reorderSlide(n: number | string, toPosition: number): void;
+}`,
+  layout: `// Deterministic layout helpers (points, zero-overlap math)
+interface Rect { left: number; top: number; width: number; height: number }
+interface DeckLayoutHelpers {
+  layoutGrid(opts: { left: number; top: number; width: number; height: number; cols: number; rows: number; gapX?: number; gapY?: number }): Rect[];
+  layoutSplit(opts: { left: number; top: number; width: number; height: number; ratios: number[]; direction?: 'horizontal' | 'vertical'; gap?: number }): Rect[];
+}`,
+  shapes: `// Shapes, cards, text & styling (all coordinates in points; 1pt = 1/72in)
+interface FontSpec { size?: number; bold?: boolean; italic?: boolean; color?: string; name?: string }
+interface SlideBuilder {
+  setBackground(hexColor: string): SlideBuilder;
+  addText(text: string, opts: Rect & { name?: string; fill?: string; font?: FontSpec }): SlideBuilder;
+  addShape(geometry: string, opts: Rect & { text?: string; name?: string; fill?: string; lineVisible?: boolean; lineColor?: string; lineWeight?: number; font?: FontSpec }): SlideBuilder;
+  addCard(opts: Rect & { title: string; body: string; fill?: string; borderColor?: string; titleColor?: string; bodyColor?: string; fontName?: string; name?: string }): SlideBuilder;
+  setText(shapeId: string, text: string, font?: FontSpec): SlideBuilder;
+  setStyle(shapeId: string, opts: { fill?: string; lineVisible?: boolean; lineColor?: string; lineWeight?: number; font?: FontSpec }): SlideBuilder;
+  setGeometry(shapeId: string, opts: Partial<Rect>): SlideBuilder;
+  deleteShapes(shapeIds: string[]): SlideBuilder;
+}`,
+  tables: `// Native PowerPoint tables
+interface SlideTableBuilder {
+  addTable(rows: number, cols: number, opts: Rect & { values?: string[][] }): SlideBuilder;
+}`,
+  charts: `// Native OOXML charts (server-side OOXML injection + atomic reimport)
+interface SlideChartBuilder {
+  addChart(opts: {
+    chartType?: 'column' | 'bar' | 'line' | 'pie' | 'doughnut' | 'area';
+    title: string;
+    categories: string[];
+    series: Array<{ name: string; values: number[] }>;
+    left?: number; top?: number; width?: number; height?: number;
+    options?: { stacked?: boolean; showDataLabels?: boolean; showLegend?: boolean; legendPosition?: 't' | 'b' | 'l' | 'r' };
+  }): SlideBuilder;
+}`,
+  media: `// Images & Fluent UI icons
+interface SlideMediaBuilder {
+  addImage(opts: { source: string; sourceType?: 'file' | 'url' | 'base64'; left?: number; top?: number; width?: number; height?: number; color?: string }): SlideBuilder;
+  addIcon(opts: { iconId?: string; query?: string; style?: 'regular' | 'filled'; color?: string; left?: number; top?: number; width?: number; height?: number }): SlideBuilder;
+}`,
+  notes: `// Speaker notes (markdown supported; server-side OOXML injection + atomic reimport)
+interface SlideNotesBuilder {
+  setNotes(markdownText: string): SlideBuilder;
+}`
+};
+function getSdkReference(query = "all") {
+  const dts = query === "all" ? [
+    SDK_SLICES.slide,
+    SDK_SLICES.layout,
+    SDK_SLICES.shapes,
+    SDK_SLICES.tables,
+    SDK_SLICES.charts,
+    SDK_SLICES.media,
+    SDK_SLICES.notes
+  ].join("\n\n") : SDK_SLICES[query];
+  return {
+    query,
+    dts,
+    limits: {
+      maxCommands: MAX_BATCH_COMMANDS,
+      defaultTimeoutMs: DEFAULT_SCRIPT_TIMEOUT_MS,
+      maxTimeoutMs: MAX_SCRIPT_TIMEOUT_MS,
+      maxResultBytes: MAX_SCRIPT_RESULT_BYTES
+    }
+  };
+}
+
+// server/v2/compose.ts
+function requireHex2(raw) {
+  const hex3 = normalizeHex(raw);
+  if (!hex3) throw new Error(`INVALID_HEX: "${raw}"`);
+  return hex3;
+}
+var ComposeTemplateSchema = external_exports.enum([
+  "title",
+  "bullets",
+  "card-grid",
+  "stat-panel",
+  "two-column",
+  "quote",
+  "table",
+  "chart"
+]);
+var ComposeThemeOverrideSchema = external_exports.object({
+  background: HexColorSchema.transform(requireHex2).optional(),
+  surface: HexColorSchema.transform(requireHex2).optional(),
+  border: HexColorSchema.transform(requireHex2).optional(),
+  text: HexColorSchema.transform(requireHex2).optional(),
+  muted: HexColorSchema.transform(requireHex2).optional(),
+  accent: HexColorSchema.transform(requireHex2).optional(),
+  fontHeading: external_exports.string().min(1).max(80).optional(),
+  fontBody: external_exports.string().min(1).max(80).optional()
+}).strict();
+var ComposeContentSchema = external_exports.object({
+  eyebrow: external_exports.string().optional(),
+  title: external_exports.string().min(1),
+  subtitle: external_exports.string().optional(),
+  bullets: external_exports.array(external_exports.string().min(1)).optional(),
+  cards: external_exports.array(
+    external_exports.object({
+      title: external_exports.string().min(1),
+      body: external_exports.string().min(1)
+    })
+  ).optional(),
+  stats: external_exports.array(
+    external_exports.object({
+      value: external_exports.string().min(1),
+      label: external_exports.string().min(1),
+      detail: external_exports.string().optional()
+    })
+  ).optional(),
+  leftColumn: external_exports.object({
+    heading: external_exports.string().min(1),
+    bullets: external_exports.array(external_exports.string().min(1)).min(1)
+  }).optional(),
+  rightColumn: external_exports.object({
+    heading: external_exports.string().min(1),
+    bullets: external_exports.array(external_exports.string().min(1)).min(1)
+  }).optional(),
+  quote: external_exports.string().optional(),
+  attribution: external_exports.string().optional(),
+  headers: external_exports.array(external_exports.string().min(1)).optional(),
+  rows: external_exports.array(external_exports.array(external_exports.string())).optional(),
+  chart: external_exports.object({
+    type: ChartTypeSchema.default("column"),
+    title: external_exports.string().min(1).optional(),
+    categories: external_exports.array(external_exports.string().min(1)).min(1),
+    series: external_exports.array(
+      external_exports.object({
+        name: external_exports.string().min(1),
+        values: external_exports.array(external_exports.number().finite()).min(1)
+      })
+    ).min(1),
+    options: external_exports.object({
+      stacked: external_exports.boolean().optional(),
+      showDataLabels: external_exports.boolean().optional(),
+      showLegend: external_exports.boolean().optional(),
+      legendPosition: external_exports.enum(["t", "b", "l", "r"]).optional()
+    }).strict().optional()
+  }).optional(),
+  notes: external_exports.string().optional()
+});
+var ComposeSlideInputSchema = external_exports.object({
+  template: ComposeTemplateSchema,
+  slide: external_exports.number().int().min(1).optional(),
+  slideId: external_exports.string().min(1).optional(),
+  layoutId: external_exports.string().min(1).optional(),
+  content: ComposeContentSchema,
+  themeOverride: ComposeThemeOverrideSchema.optional(),
+  slideWidth: external_exports.number().positive().default(960),
+  slideHeight: external_exports.number().positive().default(540),
+  minMarginPt: external_exports.number().min(36).max(120).default(48),
+  minFontSizePt: external_exports.number().min(12).max(28).default(14),
+  /** Optional unique plan-local slide reference token (e.g. "$created:0") for new slides. */
+  slideRefId: external_exports.string().min(1).max(64).optional(),
+  /** Optional existing shapes already on the target slide when composing onto an existing slide. */
+  existingShapes: external_exports.array(
+    external_exports.object({
+      name: external_exports.string(),
+      left: external_exports.number(),
+      top: external_exports.number(),
+      width: external_exports.number().nonnegative(),
+      height: external_exports.number().nonnegative()
+    })
+  ).optional()
+});
+function estimateWrappedTextHeight(text, widthPt, fontSizePt) {
+  const availW = Math.max(8, widthPt - 14.4);
+  const lineHeight = fontSizePt * 1.25;
+  const avgCharW = fontSizePt * 0.52;
+  const charsPerLine = Math.max(1, Math.floor(availW / avgCharW));
+  let totalLines = 0;
+  for (const para of text.split("\n")) {
+    totalLines += Math.max(1, Math.ceil(para.length / charsPerLine));
+  }
+  return Math.round((totalLines * lineHeight + 7.2) * 10) / 10;
+}
+function rectIntersectionArea(a, b) {
+  const x = Math.max(0, Math.min(a.left + a.width, b.left + b.width) - Math.max(a.left, b.left));
+  const y = Math.max(0, Math.min(a.top + a.height, b.top + b.height) - Math.max(a.top, b.top));
+  return x * y;
+}
+function roundRect(r) {
+  return {
+    left: Math.round(r.left * 100) / 100,
+    top: Math.round(r.top * 100) / 100,
+    width: Math.round(r.width * 100) / 100,
+    height: Math.round(r.height * 100) / 100
+  };
+}
+function validateComposedLayout(boxes, slideWidth, slideHeight, margin, existingShapes = []) {
+  const containersByName = /* @__PURE__ */ new Map();
+  for (const b of boxes) {
+    if (b.isContainer) containersByName.set(b.name, b);
+  }
+  const EPS = 0.5;
+  for (const b of boxes) {
+    const r = b.rect;
+    if (r.width <= 0 || r.height <= 0) {
+      throw new Error(
+        `COMPOSE_LAYOUT_OVERFLOW: "${b.name}" has non-positive dimensions (${r.width}x${r.height}pt) on ${slideWidth}x${slideHeight}pt canvas`
+      );
+    }
+    if (r.left < margin - EPS || r.top < margin - EPS || r.left + r.width > slideWidth - margin + EPS || r.top + r.height > slideHeight - margin + EPS) {
+      throw new Error(
+        `COMPOSE_LAYOUT_OVERFLOW: "${b.name}" (${r.left},${r.top},${r.width}x${r.height}pt) exceeds safe content region [${margin}..${slideWidth - margin}]x[${margin}..${slideHeight - margin}]pt`
+      );
+    }
+    if (b.containerName) {
+      const parent = containersByName.get(b.containerName);
+      if (parent) {
+        const p = parent.rect;
+        if (r.left < p.left - EPS || r.top < p.top - EPS || r.left + r.width > p.left + p.width + EPS || r.top + r.height > p.top + p.height + EPS) {
+          throw new Error(
+            `COMPOSE_LAYOUT_OVERFLOW: "${b.name}" (${r.left},${r.top},${r.width}x${r.height}pt) overflows container "${parent.name}" (${p.left},${p.top},${p.width}x${p.height}pt)`
+          );
+        }
+      }
+    }
+    if (b.text && b.fontSize) {
+      const neededH = estimateWrappedTextHeight(b.text, r.width, b.fontSize);
+      if (neededH > r.height * 1.02) {
+        throw new Error(
+          `COMPOSE_LAYOUT_OVERFLOW: Text in "${b.name}" requires ~${neededH}pt height at ${b.fontSize}pt, exceeding box height ${r.height}pt`
+        );
+      }
+    }
+  }
+  for (let i = 0; i < boxes.length; i++) {
+    for (let j = i + 1; j < boxes.length; j++) {
+      const a = boxes[i];
+      const b = boxes[j];
+      if (a.containerName === b.name || b.containerName === a.name) continue;
+      const ov = rectIntersectionArea(a.rect, b.rect);
+      if (ov > 1) {
+        throw new Error(
+          `COMPOSE_LAYOUT_OVERFLOW: "${a.name}" overlaps "${b.name}" by ${Math.round(ov)}pt\xB2 (non-overlapping layout violated)`
+        );
+      }
+    }
+  }
+  for (const existing of existingShapes) {
+    if (existing.width <= 0 || existing.height <= 0) continue;
+    for (const b of boxes) {
+      const ov = rectIntersectionArea(b.rect, existing);
+      if (ov > 1) {
+        throw new Error(
+          `COMPOSE_LAYOUT_OVERFLOW: Newly composed "${b.name}" overlaps existing slide shape "${existing.name}" by ${Math.round(ov)}pt\xB2. Compose onto a new/blank slide or clear overlapping shapes first.`
+        );
+      }
+    }
+  }
+}
+function ensureAccessibleColor(preferredHex, bgHex, minRatio, constraintsApplied, label) {
+  if (wcagContrastRatio(preferredHex, bgHex) >= minRatio) {
+    return preferredHex;
+  }
+  const darkCandidate = "#000000";
+  const lightCandidate = "#FFFFFF";
+  const best = wcagContrastRatio(darkCandidate, bgHex) >= wcagContrastRatio(lightCandidate, bgHex) ? darkCandidate : lightCandidate;
+  constraintsApplied.push(`contrast_adjusted:${label} (${preferredHex} -> ${best} on ${bgHex})`);
+  return best;
+}
+function clampFontSize(requested, floor, constraintsApplied, label) {
+  if (requested >= floor) return requested;
+  constraintsApplied.push(`font_floor_clamped:${label} (${requested}pt -> ${floor}pt)`);
+  return floor;
+}
+function resolvePalette(override, constraintsApplied) {
+  const background = override?.background ?? "#FFFFFF";
+  const surface = override?.surface ?? "#E7E6E6";
+  const border = override?.border ?? "#44546A";
+  const accent = override?.accent ?? "#4472C4";
+  const rawText = override?.text ?? "#000000";
+  const rawMuted = override?.muted ?? "#44546A";
+  const text = ensureAccessibleColor(rawText, background, 4.5, constraintsApplied, "body_text");
+  const muted = ensureAccessibleColor(rawMuted, background, 4.5, constraintsApplied, "muted_text");
+  return {
+    background,
+    surface,
+    border,
+    text,
+    muted,
+    accent,
+    ...override?.fontHeading ? { fontHeading: override.fontHeading } : {},
+    ...override?.fontBody ? { fontBody: override.fontBody } : {}
+  };
+}
+function composeSlide(input2) {
+  const parsed = ComposeSlideInputSchema.parse(input2);
+  const constraintsApplied = [];
+  const palette = resolvePalette(parsed.themeOverride, constraintsApplied);
+  const W = parsed.slideWidth;
+  const H = parsed.slideHeight;
+  const M = parsed.minMarginPt;
+  const floor = parsed.minFontSizePt;
+  const contentW = W - M * 2;
+  const contentH = H - M * 2;
+  if (contentW < 220 || contentH < 160) {
+    throw new Error(
+      `COMPOSE_LAYOUT_OVERFLOW: Canvas ${W}x${H}pt with ${M}pt margins leaves only ${contentW}x${contentH}pt usable area (minimum 220x160pt required)`
+    );
+  }
+  const ops = [];
+  const synthShapes = [];
+  const trackedBoxes = [];
+  let synthChart;
+  let nextShapeId = 2;
+  const hasExistingTarget = parsed.slide !== void 0 || parsed.slideId !== void 0;
+  const createdRefId = parsed.slideRefId ?? "$created:0";
+  const slideRef = parsed.slide !== void 0 ? { slide: parsed.slide } : parsed.slideId !== void 0 ? { slideId: parsed.slideId } : { slideId: createdRefId };
+  if (!hasExistingTarget) {
+    ops.push({
+      op: "addSlide",
+      refId: createdRefId,
+      ...parsed.layoutId ? { layoutId: parsed.layoutId } : {}
+    });
+  }
+  ops.push({ op: "setBackground", ...slideRef, color: palette.background });
+  const pushText = (spec) => {
+    const rect = roundRect(spec);
+    const size = clampFontSize(spec.fontSize, floor, constraintsApplied, spec.name);
+    const bgHex = spec.bgHex ?? palette.background;
+    const minRatio = size >= 18 || size >= 14 && spec.bold ? 3 : 4.5;
+    const color = ensureAccessibleColor(spec.color ?? palette.text, bgHex, minRatio, constraintsApplied, spec.name);
+    const fontName = spec.fontName ?? palette.fontBody;
+    ops.push({
+      op: "addTextBox",
+      ...slideRef,
+      name: spec.name,
+      text: spec.text,
+      ...rect,
+      font: {
+        size,
+        ...spec.bold !== void 0 ? { bold: spec.bold } : {},
+        ...spec.italic !== void 0 ? { italic: spec.italic } : {},
+        color,
+        ...fontName ? { name: fontName } : {}
+      }
+    });
+    synthShapes.push({
+      id: String(nextShapeId++),
+      name: spec.name,
+      ...rect,
+      text: spec.text,
+      fontSizePt: size,
+      fontColorHex: color,
+      ...fontName ? { fontFamily: fontName } : {},
+      bold: spec.bold
+    });
+    trackedBoxes.push({
+      name: spec.name,
+      rect,
+      ...spec.containerName ? { containerName: spec.containerName } : {},
+      text: spec.text,
+      fontSize: size
+    });
+  };
+  const pushCardBox = (spec) => {
+    const rect = roundRect(spec);
+    const fillHex = spec.fill ?? palette.surface;
+    ops.push({
+      op: "addShape",
+      ...slideRef,
+      geometry: "RoundRectangle",
+      name: spec.name,
+      ...rect,
+      fill: fillHex,
+      lineVisible: true,
+      lineColor: spec.borderColor ?? palette.border,
+      lineWeight: 1
+    });
+    synthShapes.push({
+      id: String(nextShapeId++),
+      name: spec.name,
+      ...rect,
+      fillHex
+    });
+    trackedBoxes.push({
+      name: spec.name,
+      rect,
+      isContainer: true
+    });
+    return { rect, fillHex };
+  };
+  const addHeader = () => {
+    let cursorY = M;
+    if (parsed.content.eyebrow) {
+      pushText({
+        name: "Eyebrow",
+        text: parsed.content.eyebrow.toUpperCase(),
+        left: M,
+        top: cursorY,
+        width: contentW,
+        height: 26,
+        fontSize: Math.max(floor, 14),
+        bold: true,
+        color: palette.accent,
+        fontName: palette.fontHeading
+      });
+      cursorY += 30;
+    }
+    const titleSize = 28;
+    const titleNeeded = estimateWrappedTextHeight(parsed.content.title, contentW, titleSize);
+    const titleH = Math.max(44, Math.min(88, Math.ceil(titleNeeded)));
+    pushText({
+      name: "Slide Title",
+      text: parsed.content.title,
+      left: M,
+      top: cursorY,
+      width: contentW,
+      height: titleH,
+      fontSize: titleSize,
+      bold: true,
+      color: palette.text,
+      fontName: palette.fontHeading
+    });
+    cursorY += titleH + 6;
+    if (parsed.content.subtitle) {
+      const subSize = 16;
+      const subNeeded = estimateWrappedTextHeight(parsed.content.subtitle, contentW, subSize);
+      const subH = Math.max(28, Math.min(56, Math.ceil(subNeeded)));
+      pushText({
+        name: "Slide Subtitle",
+        text: parsed.content.subtitle,
+        left: M,
+        top: cursorY,
+        width: contentW,
+        height: subH,
+        fontSize: subSize,
+        color: palette.muted,
+        fontName: palette.fontBody
+      });
+      cursorY += subH + 10;
+    } else {
+      cursorY += 12;
+    }
+    return cursorY;
+  };
+  const tpl = parsed.template;
+  if (tpl === "title") {
+    const titleSize = 40;
+    const titleNeeded = estimateWrappedTextHeight(parsed.content.title, contentW, titleSize);
+    const titleH = Math.max(58, Math.ceil(titleNeeded) + 4);
+    const subtitleH = parsed.content.subtitle ? Math.max(36, Math.ceil(estimateWrappedTextHeight(parsed.content.subtitle, Math.round(contentW * 0.85), 20)) + 4) : 0;
+    const totalBlockH = 10 + 20 + titleH + (subtitleH > 0 ? 14 + subtitleH : 0);
+    const blockTop = Math.max(M, Math.round((H - totalBlockH) * 0.44));
+    const accentRect = roundRect({ left: M, top: blockTop, width: 72, height: 10 });
+    ops.push({
+      op: "addShape",
+      ...slideRef,
+      geometry: "Rectangle",
+      name: "Accent Bar",
+      ...accentRect,
+      fill: palette.accent,
+      lineVisible: false
+    });
+    synthShapes.push({ id: String(nextShapeId++), name: "Accent Bar", ...accentRect, fillHex: palette.accent });
+    trackedBoxes.push({ name: "Accent Bar", rect: accentRect });
+    const titleTop = accentRect.top + 24;
+    pushText({
+      name: "Deck Title",
+      text: parsed.content.title,
+      left: M,
+      top: titleTop,
+      width: contentW,
+      height: titleH,
+      fontSize: titleSize,
+      bold: true,
+      color: palette.text,
+      fontName: palette.fontHeading
+    });
+    if (parsed.content.subtitle) {
+      pushText({
+        name: "Deck Subtitle",
+        text: parsed.content.subtitle,
+        left: M,
+        top: titleTop + titleH + 14,
+        width: Math.round(contentW * 0.85),
+        height: subtitleH,
+        fontSize: 20,
+        color: palette.muted,
+        fontName: palette.fontBody
+      });
+    }
+  } else if (tpl === "bullets") {
+    const bodyTop = addHeader();
+    const bullets = parsed.content.bullets ?? [];
+    if (bullets.length === 0) {
+      throw new Error("COMPOSE_INVALID_CONTENT: `bullets` template requires at least one bullet in content.bullets");
+    }
+    const bodyH = H - M - bodyTop;
+    if (bodyH < 60) {
+      throw new Error(`COMPOSE_LAYOUT_OVERFLOW: Insufficient vertical space (${bodyH}pt) for bullet list`);
+    }
+    const text = bullets.map((b) => `\u2022 ${b}`).join("\n");
+    let fontSize = bullets.length > 6 ? 15 : 18;
+    while (fontSize > floor && estimateWrappedTextHeight(text, contentW, fontSize) > bodyH) {
+      fontSize -= 1;
+    }
+    if (fontSize < (bullets.length > 6 ? 15 : 18)) {
+      constraintsApplied.push(`reflow_font_size:Bullet List (${fontSize}pt)`);
+    }
+    pushText({
+      name: "Bullet List",
+      text,
+      left: M,
+      top: bodyTop,
+      width: contentW,
+      height: bodyH,
+      fontSize,
+      color: palette.text,
+      fontName: palette.fontBody
+    });
+  } else if (tpl === "card-grid") {
+    const bodyTop = addHeader();
+    const cards = parsed.content.cards ?? [];
+    if (cards.length === 0) {
+      throw new Error("COMPOSE_INVALID_CONTENT: `card-grid` template requires at least one item in content.cards");
+    }
+    const availH = H - M - bodyTop;
+    if (availH < 100) {
+      throw new Error(`COMPOSE_LAYOUT_OVERFLOW: Insufficient vertical space (${availH}pt) for card-grid`);
+    }
+    const preferredCols = cards.length <= 3 ? cards.length : cards.length === 4 ? 2 : 3;
+    const candidateCols = [preferredCols, ...[4, 3, 2, 1].filter((c) => c !== preferredCols && c <= cards.length)];
+    const candidateConfigs = [];
+    for (const cols of candidateCols) {
+      candidateConfigs.push({ cols, gapX: 20, gapY: 20, pad: 20, titleSize: 19, bodySize: Math.max(floor, 15) });
+      candidateConfigs.push({ cols, gapX: 16, gapY: 16, pad: 16, titleSize: 18, bodySize: Math.max(floor, 14) });
+      candidateConfigs.push({ cols, gapX: 12, gapY: 12, pad: 12, titleSize: Math.max(floor, 16), bodySize: floor });
+    }
+    let chosen = null;
+    for (let cIdx = 0; cIdx < candidateConfigs.length; cIdx++) {
+      const cfg = candidateConfigs[cIdx];
+      const rows = Math.ceil(cards.length / cfg.cols);
+      const cellW = (contentW - cfg.gapX * (cfg.cols - 1)) / cfg.cols;
+      if (cellW < 140) continue;
+      const innerW = cellW - cfg.pad * 2;
+      const maxTitleH = Math.max(
+        28,
+        ...cards.map((c) => Math.ceil(estimateWrappedTextHeight(c.title, innerW, cfg.titleSize)))
+      );
+      const maxBodyH = Math.max(
+        36,
+        ...cards.map((c) => Math.ceil(estimateWrappedTextHeight(c.body, innerW, cfg.bodySize)))
+      );
+      const innerGap = 8;
+      const minCardH = cfg.pad * 2 + maxTitleH + innerGap + maxBodyH;
+      const maxRowH = (availH - cfg.gapY * (rows - 1)) / rows;
+      if (maxRowH < minCardH) continue;
+      let gridH = availH;
+      let gridTop = bodyTop;
+      if (rows === 1) {
+        const balancedH = Math.min(availH, minCardH);
+        gridH = balancedH;
+        gridTop = bodyTop + 12;
+      }
+      const cells = layoutGrid({
+        left: M,
+        top: gridTop,
+        width: contentW,
+        height: gridH,
+        cols: cfg.cols,
+        rows,
+        gapX: cfg.gapX,
+        gapY: cfg.gapY
+      });
+      chosen = {
+        cells,
+        pad: cfg.pad,
+        titleSize: cfg.titleSize,
+        bodySize: cfg.bodySize,
+        titleH: maxTitleH,
+        innerGap,
+        reflowed: cIdx > 0
+      };
+      break;
+    }
+    if (!chosen) {
+      throw new Error(
+        `COMPOSE_LAYOUT_OVERFLOW: Cannot fit ${cards.length} cards without overlap/overflow in ${contentW}x${availH}pt body region on ${W}x${H}pt canvas`
+      );
+    }
+    if (chosen.reflowed) {
+      constraintsApplied.push(`reflow_grid:card-grid (${cards.length} cards)`);
+    }
+    for (let i = 0; i < cards.length; i++) {
+      const card = cards[i];
+      const cell = chosen.cells[i];
+      const cardName = `Card ${i + 1}`;
+      const { rect, fillHex } = pushCardBox({ name: cardName, ...cell });
+      const innerW = rect.width - chosen.pad * 2;
+      const bodyBoxTop = rect.top + chosen.pad + chosen.titleH + chosen.innerGap;
+      const bodyBoxH = rect.top + rect.height - chosen.pad - bodyBoxTop;
+      pushText({
+        name: `${cardName} Title`,
+        text: card.title,
+        left: rect.left + chosen.pad,
+        top: rect.top + chosen.pad,
+        width: innerW,
+        height: chosen.titleH,
+        fontSize: chosen.titleSize,
+        bold: true,
+        color: palette.text,
+        fontName: palette.fontHeading,
+        bgHex: fillHex,
+        containerName: cardName
+      });
+      pushText({
+        name: `${cardName} Body`,
+        text: card.body,
+        left: rect.left + chosen.pad,
+        top: bodyBoxTop,
+        width: innerW,
+        height: bodyBoxH,
+        fontSize: chosen.bodySize,
+        color: palette.muted,
+        fontName: palette.fontBody,
+        bgHex: fillHex,
+        containerName: cardName
+      });
+    }
+  } else if (tpl === "stat-panel") {
+    const bodyTop = addHeader();
+    const stats = parsed.content.stats ?? [];
+    if (stats.length === 0) {
+      throw new Error("COMPOSE_INVALID_CONTENT: `stat-panel` template requires at least one item in content.stats");
+    }
+    const availH = H - M - bodyTop;
+    if (availH < 120) {
+      throw new Error(`COMPOSE_LAYOUT_OVERFLOW: Insufficient vertical space (${availH}pt) for stat-panel`);
+    }
+    const preferredCols = stats.length <= 3 ? stats.length : stats.length === 4 ? 2 : 3;
+    const candidateCols = [preferredCols, ...[4, 3, 2, 1].filter((c) => c !== preferredCols && c <= stats.length)];
+    const candidateConfigs = [];
+    for (const cols of candidateCols) {
+      candidateConfigs.push({
+        cols,
+        gapX: 20,
+        gapY: 20,
+        pad: 22,
+        valSize: 42,
+        labelSize: 18,
+        detailSize: Math.max(floor, 15)
+      });
+      candidateConfigs.push({
+        cols,
+        gapX: 16,
+        gapY: 16,
+        pad: 18,
+        valSize: 36,
+        labelSize: 16,
+        detailSize: Math.max(floor, 14)
+      });
+      candidateConfigs.push({
+        cols,
+        gapX: 12,
+        gapY: 12,
+        pad: 12,
+        valSize: 28,
+        labelSize: Math.max(floor, 15),
+        detailSize: floor
+      });
+    }
+    let chosen = null;
+    for (let cIdx = 0; cIdx < candidateConfigs.length; cIdx++) {
+      const cfg = candidateConfigs[cIdx];
+      const rows = Math.ceil(stats.length / cfg.cols);
+      const cellW = (contentW - cfg.gapX * (cfg.cols - 1)) / cfg.cols;
+      if (cellW < 140) continue;
+      const innerW = cellW - cfg.pad * 2;
+      const valH = Math.max(44, ...stats.map((s) => Math.ceil(estimateWrappedTextHeight(s.value, innerW, cfg.valSize))));
+      const labelH = Math.max(
+        28,
+        ...stats.map((s) => Math.ceil(estimateWrappedTextHeight(s.label, innerW, cfg.labelSize)))
+      );
+      const detailH = Math.max(
+        0,
+        ...stats.map((s) => s.detail ? Math.ceil(estimateWrappedTextHeight(s.detail, innerW, cfg.detailSize)) : 0)
+      );
+      const minCardH = cfg.pad * 2 + valH + 6 + labelH + (detailH > 0 ? 6 + detailH : 0);
+      const maxRowH = (availH - cfg.gapY * (rows - 1)) / rows;
+      if (maxRowH < minCardH) continue;
+      let gridH = availH;
+      let gridTop = bodyTop;
+      if (rows === 1) {
+        const balancedH = Math.min(availH, minCardH);
+        gridH = balancedH;
+        gridTop = bodyTop + 12;
+      }
+      const cells = layoutGrid({
+        left: M,
+        top: gridTop,
+        width: contentW,
+        height: gridH,
+        cols: cfg.cols,
+        rows,
+        gapX: cfg.gapX,
+        gapY: cfg.gapY
+      });
+      chosen = {
+        cells,
+        pad: cfg.pad,
+        valSize: cfg.valSize,
+        valH,
+        labelSize: cfg.labelSize,
+        labelH,
+        detailSize: cfg.detailSize,
+        reflowed: cIdx > 0
+      };
+      break;
+    }
+    if (!chosen) {
+      throw new Error(
+        `COMPOSE_LAYOUT_OVERFLOW: Cannot fit ${stats.length} stat panels without overlap/overflow in ${contentW}x${availH}pt body region`
+      );
+    }
+    if (chosen.reflowed) {
+      constraintsApplied.push(`reflow_grid:stat-panel (${stats.length} stats)`);
+    }
+    for (let i = 0; i < stats.length; i++) {
+      const st = stats[i];
+      const cell = chosen.cells[i];
+      const cardName = `Stat ${i + 1}`;
+      const { rect, fillHex } = pushCardBox({ name: cardName, ...cell });
+      const innerW = rect.width - chosen.pad * 2;
+      const valTop = rect.top + chosen.pad;
+      const labelTop = valTop + chosen.valH + 6;
+      pushText({
+        name: `${cardName} Value`,
+        text: st.value,
+        left: rect.left + chosen.pad,
+        top: valTop,
+        width: innerW,
+        height: chosen.valH,
+        fontSize: chosen.valSize,
+        bold: true,
+        color: palette.accent,
+        fontName: palette.fontHeading,
+        bgHex: fillHex,
+        containerName: cardName
+      });
+      pushText({
+        name: `${cardName} Label`,
+        text: st.label,
+        left: rect.left + chosen.pad,
+        top: labelTop,
+        width: innerW,
+        height: chosen.labelH,
+        fontSize: chosen.labelSize,
+        bold: true,
+        color: palette.text,
+        fontName: palette.fontHeading,
+        bgHex: fillHex,
+        containerName: cardName
+      });
+      if (st.detail) {
+        const detailTop = labelTop + chosen.labelH + 6;
+        const detailBoxH = rect.top + rect.height - chosen.pad - detailTop;
+        pushText({
+          name: `${cardName} Detail`,
+          text: st.detail,
+          left: rect.left + chosen.pad,
+          top: detailTop,
+          width: innerW,
+          height: detailBoxH,
+          fontSize: chosen.detailSize,
+          color: palette.muted,
+          fontName: palette.fontBody,
+          bgHex: fillHex,
+          containerName: cardName
+        });
+      }
+    }
+  } else if (tpl === "two-column") {
+    const bodyTop = addHeader();
+    if (!parsed.content.leftColumn || !parsed.content.rightColumn) {
+      throw new Error("COMPOSE_INVALID_CONTENT: `two-column` template requires both leftColumn and rightColumn");
+    }
+    const availH = H - M - bodyTop;
+    if (availH < 110) {
+      throw new Error(`COMPOSE_LAYOUT_OVERFLOW: Insufficient vertical space (${availH}pt) for two-column layout`);
+    }
+    const pad = 22;
+    const colW = (contentW - 24) / 2;
+    const innerW = colW - pad * 2;
+    const rawCols = [
+      { label: "Left", col: parsed.content.leftColumn },
+      { label: "Right", col: parsed.content.rightColumn }
+    ];
+    const headingHs = rawCols.map(
+      ({ col }) => Math.max(30, Math.ceil(estimateWrappedTextHeight(col.heading, innerW, 19)))
+    );
+    const sharedHeadingH = Math.max(...headingHs);
+    const maxBulletsH = availH - pad * 2 - sharedHeadingH - 12;
+    const airyTexts = rawCols.map(({ col }) => col.bullets.map((b) => `\u2022 ${b}`).join("\n\n"));
+    const compactTexts = rawCols.map(({ col }) => col.bullets.map((b) => `\u2022 ${b}`).join("\n"));
+    let bulletSize = 15;
+    const bothFitAiry = airyTexts.every((t) => estimateWrappedTextHeight(t, innerW, bulletSize) <= maxBulletsH);
+    const chosenTexts = bothFitAiry ? airyTexts : compactTexts;
+    if (!bothFitAiry) {
+      while (bulletSize > floor && chosenTexts.some((t) => estimateWrappedTextHeight(t, innerW, bulletSize) > maxBulletsH)) {
+        bulletSize -= 1;
+      }
+    }
+    const prepared = rawCols.map(({ label, col }, idx) => {
+      const bulletText = chosenTexts[idx];
+      const bulletsNeededH = Math.ceil(estimateWrappedTextHeight(bulletText, innerW, bulletSize));
+      const neededCardH = pad * 2 + sharedHeadingH + 12 + bulletsNeededH;
+      return { label, col, headingH: sharedHeadingH, bulletText, bulletSize, neededCardH };
+    });
+    const cardH = Math.min(availH, Math.max(...prepared.map((p) => p.neededCardH)));
+    const cols = layoutSplit({
+      left: M,
+      top: bodyTop + 12,
+      width: contentW,
+      height: cardH,
+      ratios: [1, 1],
+      direction: "horizontal",
+      gap: 24
+    });
+    for (let i = 0; i < prepared.length; i++) {
+      const p = prepared[i];
+      const colName = `${p.label} Column`;
+      const { rect, fillHex } = pushCardBox({ name: colName, ...cols[i] });
+      const bulletsTop = rect.top + pad + p.headingH + 12;
+      const bulletsH = rect.top + rect.height - pad - bulletsTop;
+      pushText({
+        name: `${p.label} Heading`,
+        text: p.col.heading,
+        left: rect.left + pad,
+        top: rect.top + pad,
+        width: innerW,
+        height: p.headingH,
+        fontSize: 19,
+        bold: true,
+        color: palette.text,
+        fontName: palette.fontHeading,
+        bgHex: fillHex,
+        containerName: colName
+      });
+      pushText({
+        name: `${p.label} Bullets`,
+        text: p.bulletText,
+        left: rect.left + pad,
+        top: bulletsTop,
+        width: innerW,
+        height: bulletsH,
+        fontSize: p.bulletSize,
+        color: palette.text,
+        fontName: palette.fontBody,
+        bgHex: fillHex,
+        containerName: colName
+      });
+    }
+  } else if (tpl === "quote") {
+    const bodyTop = addHeader();
+    const quoteText = parsed.content.quote ?? parsed.content.subtitle;
+    if (!quoteText) {
+      throw new Error("COMPOSE_INVALID_CONTENT: `quote` template requires content.quote");
+    }
+    const availH = H - M - bodyTop;
+    const panelH = Math.min(availH, Math.max(180, Math.min(280, Math.round(availH * 0.78))));
+    const panelTop = bodyTop + Math.round((availH - panelH) * 0.35);
+    const panelName = "Quote Panel";
+    const { rect, fillHex } = pushCardBox({
+      name: panelName,
+      left: M,
+      top: panelTop,
+      width: contentW,
+      height: panelH
+    });
+    const innerW = rect.width - 64;
+    const attrReserve = parsed.content.attribution ? 48 : 0;
+    const quoteBoxH = rect.height - 64 - attrReserve;
+    let quoteFontSize = 24;
+    const formattedQuote = `\u201C${quoteText}\u201D`;
+    while (quoteFontSize > floor && estimateWrappedTextHeight(formattedQuote, innerW, quoteFontSize) > quoteBoxH) {
+      quoteFontSize -= 2;
+    }
+    pushText({
+      name: "Quote Text",
+      text: formattedQuote,
+      left: rect.left + 32,
+      top: rect.top + 28,
+      width: innerW,
+      height: quoteBoxH,
+      fontSize: quoteFontSize,
+      italic: true,
+      color: palette.text,
+      fontName: palette.fontHeading,
+      bgHex: fillHex,
+      containerName: panelName
+    });
+    if (parsed.content.attribution) {
+      pushText({
+        name: "Quote Attribution",
+        text: `\u2014 ${parsed.content.attribution}`,
+        left: rect.left + 32,
+        top: rect.top + rect.height - 54,
+        width: innerW,
+        height: 30,
+        fontSize: 16,
+        bold: true,
+        color: palette.accent,
+        fontName: palette.fontBody,
+        bgHex: fillHex,
+        containerName: panelName
+      });
+    }
+  } else if (tpl === "table") {
+    const bodyTop = addHeader();
+    const headers = parsed.content.headers ?? [];
+    const rows = parsed.content.rows ?? [];
+    if (headers.length === 0 || rows.length === 0) {
+      throw new Error("COMPOSE_INVALID_CONTENT: `table` template requires content.headers and content.rows");
+    }
+    const availH = H - M - bodyTop;
+    const allRows = [headers, ...rows];
+    const minTableH = Math.min(availH, allRows.length * 28);
+    if (availH < 80 || availH < allRows.length * 22) {
+      throw new Error(
+        `COMPOSE_LAYOUT_OVERFLOW: Table with ${allRows.length} rows cannot fit in ${availH}pt vertical space`
+      );
+    }
+    const rect = roundRect({
+      left: M,
+      top: bodyTop,
+      width: contentW,
+      height: Math.max(minTableH, Math.min(availH, allRows.length * 42))
+    });
+    const colCount = headers.length;
+    const cellW = rect.width / colCount;
+    const cellH = rect.height / allRows.length;
+    if (cellW < 40) {
+      throw new Error(
+        `COMPOSE_LAYOUT_OVERFLOW: Table with ${colCount} columns leaves only ${Math.round(cellW)}pt per column (min 40pt)`
+      );
+    }
+    let tableFontSize = Math.max(floor, 14);
+    const cellsFitAt = (fs) => {
+      for (let rIdx = 0; rIdx < allRows.length; rIdx++) {
+        const row = allRows[rIdx];
+        for (let cIdx = 0; cIdx < colCount; cIdx++) {
+          const cellText = row[cIdx] ?? "";
+          if (!cellText) continue;
+          const needed = estimateWrappedTextHeight(cellText, cellW, fs);
+          if (needed > cellH * 1.02) {
+            return { ok: false, row: rIdx + 1, col: cIdx + 1, needed };
+          }
+        }
+      }
+      return { ok: true };
+    };
+    let fitCheck = cellsFitAt(tableFontSize);
+    while (!fitCheck.ok && tableFontSize > floor) {
+      tableFontSize -= 1;
+      fitCheck = cellsFitAt(tableFontSize);
+    }
+    if (!fitCheck.ok) {
+      throw new Error(
+        `COMPOSE_LAYOUT_OVERFLOW: Table cell (${fitCheck.row},${fitCheck.col}) requires ~${fitCheck.needed}pt height at ${tableFontSize}pt, exceeding cell height ${Math.round(cellH)}pt (cell width ${Math.round(cellW)}pt)`
+      );
+    }
+    const resolvedTableFontSize = clampFontSize(tableFontSize, floor, constraintsApplied, "Data Table");
+    const resolvedTableColor = ensureAccessibleColor(
+      palette.text,
+      palette.surface,
+      4.5,
+      constraintsApplied,
+      "Data Table"
+    );
+    ops.push({
+      op: "addTable",
+      ...slideRef,
+      rows: allRows.length,
+      cols: headers.length,
+      ...rect,
+      values: allRows,
+      font: {
+        size: resolvedTableFontSize,
+        color: resolvedTableColor,
+        ...palette.fontBody ? { name: palette.fontBody } : {}
+      }
+    });
+    synthShapes.push({
+      id: String(nextShapeId++),
+      name: "Data Table",
+      ...rect,
+      fillHex: palette.surface,
+      text: allRows.map((r) => r.join("  |  ")).join("\n"),
+      fontSizePt: resolvedTableFontSize,
+      fontColorHex: resolvedTableColor,
+      ...palette.fontBody ? { fontFamily: palette.fontBody } : {}
+    });
+    trackedBoxes.push({ name: "Data Table", rect });
+  } else if (tpl === "chart") {
+    const bodyTop = addHeader();
+    const chart = parsed.content.chart;
+    if (!chart) {
+      throw new Error("COMPOSE_INVALID_CONTENT: `chart` template requires content.chart");
+    }
+    for (const s of chart.series) {
+      if (s.values.length !== chart.categories.length) {
+        throw new Error(
+          `COMPOSE_INVALID_CONTENT: chart series "${s.name}" length (${s.values.length}) does not match categories (${chart.categories.length})`
+        );
+      }
+    }
+    const availH = H - M - bodyTop;
+    if (availH < 140) {
+      throw new Error(`COMPOSE_LAYOUT_OVERFLOW: Insufficient vertical space (${availH}pt) for chart`);
+    }
+    const rect = roundRect({
+      left: M,
+      top: bodyTop,
+      width: contentW,
+      height: availH
+    });
+    const chartTitle = chart.title ?? parsed.content.title;
+    ops.push({
+      op: "insertChart",
+      ...slideRef,
+      chartType: chart.type,
+      title: chartTitle,
+      categories: chart.categories,
+      series: chart.series,
+      ...rect,
+      ...chart.options ? { options: chart.options } : {}
+    });
+    synthChart = {
+      id: String(nextShapeId++),
+      name: "Chart 1",
+      ...rect,
+      chartXml: buildChartXml(chart.type, chartTitle, chart.categories, chart.series, chart.options)
+    };
+    trackedBoxes.push({ name: "Chart 1", rect });
+  }
+  if (parsed.content.notes !== void 0) {
+    ops.push({
+      op: "setNotes",
+      ...slideRef,
+      text: parsed.content.notes
+    });
+  }
+  validateComposedLayout(trackedBoxes, W, H, M, parsed.existingShapes);
+  const validatedOps = BatchPlanSchema.parse(ops);
+  const syntheticSlide = {
+    backgroundHex: palette.background,
+    shapes: synthShapes,
+    ...synthChart ? { chart: synthChart } : {},
+    ...parsed.content.notes ? { notes: parsed.content.notes } : {}
+  };
+  constraintsApplied.push(`safe_margin:${M}pt`);
+  constraintsApplied.push(`font_floor:${floor}pt`);
+  constraintsApplied.push(`layout_verified:${trackedBoxes.length}_boxes`);
+  return {
+    template: tpl,
+    ops: validatedOps,
+    syntheticSlide,
+    constraintsApplied
+  };
+}
+
+// server/v2/live-extractor.ts
+var import_node_crypto5 = require("node:crypto");
+var import_node_fs10 = require("node:fs");
+var import_node_path4 = require("node:path");
+
+// server/v2/offline-extractor.ts
+var import_node_crypto4 = require("node:crypto");
+var import_node_fs9 = require("node:fs");
+var import_xmldom4 = __toESM(require_lib(), 1);
+var import_jszip5 = __toESM(require_lib4(), 1);
+var NS_P3 = "http://schemas.openxmlformats.org/presentationml/2006/main";
+var NS_A4 = "http://schemas.openxmlformats.org/drawingml/2006/main";
+var NS_C = "http://schemas.openxmlformats.org/drawingml/2006/chart";
+var NS_R3 = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+var NS_RELS3 = "http://schemas.openxmlformats.org/package/2006/relationships";
+var REL_TYPE_SLIDE2 = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide";
+var REL_TYPE_LAYOUT = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout";
+var REL_TYPE_MASTER = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster";
+var REL_TYPE_THEME = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme";
+var REL_TYPE_NOTES = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide";
+var REL_TYPE_CHART = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart";
+var EMU_PER_PT2 = 12700;
+var MAX_ZIP_ENTRIES = 2e3;
+var MAX_ZIP_UNCOMPRESSED_BYTES = 100 * 1024 * 1024;
+var SUPPORTED_CHART_TYPES = /* @__PURE__ */ new Set([
+  "barChart",
+  "bar3DChart",
+  "lineChart",
+  "line3DChart",
+  "pieChart",
+  "pie3DChart",
+  "doughnutChart",
+  "areaChart",
+  "area3DChart",
+  "scatterChart"
+]);
+function parseOoxmlBool(val) {
+  if (val === null || val === void 0 || val === "") return void 0;
+  const lower = val.trim().toLowerCase();
+  if (lower === "1" || lower === "true") return true;
+  if (lower === "0" || lower === "false") return false;
+  return void 0;
+}
+function emuToPt(emu) {
+  return Math.round(emu / EMU_PER_PT2 * 100) / 100;
+}
+function sha256(parts) {
+  const h = (0, import_node_crypto4.createHash)("sha256");
+  for (const part of parts) {
+    h.update(part);
+    h.update("\0");
+  }
+  return h.digest("hex").slice(0, 16);
+}
+function normalizeTargetPath(basePartPath, target) {
+  if (target.startsWith("/")) return target.slice(1);
+  const dir = basePartPath.split("/").slice(0, -1);
+  for (const seg of target.split("/")) {
+    if (seg === "" || seg === ".") continue;
+    if (seg === "..") dir.pop();
+    else dir.push(seg);
+  }
+  return dir.join("/");
+}
+function relsPathFor(partPath) {
+  const idx = partPath.lastIndexOf("/");
+  if (idx === -1) return `_rels/${partPath}.rels`;
+  return `${partPath.slice(0, idx)}/_rels/${partPath.slice(idx + 1)}.rels`;
+}
+async function readRels(zip, partPath, parser) {
+  const f = zip.file(relsPathFor(partPath));
+  if (!f) return [];
+  const xml = await f.async("string");
+  const doc = parser.parseFromString(xml, "text/xml");
+  const rels = doc.getElementsByTagNameNS(NS_RELS3, "Relationship");
+  const out = [];
+  for (let i = 0; i < rels.length; i++) {
+    const el = rels[i];
+    const id = el.getAttribute("Id") ?? "";
+    const type = el.getAttribute("Type") ?? "";
+    const target = el.getAttribute("Target") ?? "";
+    const targetMode = el.getAttribute("TargetMode") ?? void 0;
+    if (id && target) {
+      out.push({
+        id,
+        type,
+        target: targetMode === "External" ? target : normalizeTargetPath(partPath, target),
+        ...targetMode ? { targetMode } : {}
+      });
+    }
+  }
+  return out;
+}
+function normalizeZipEntryName(name) {
+  const cleaned = name.replace(/\\/g, "/");
+  if (cleaned.startsWith("/") || /^[A-Za-z]:/.test(cleaned)) {
+    throw new Error(`Invalid absolute ZIP entry path: "${name}"`);
+  }
+  const parts = cleaned.split("/");
+  for (const part of parts) {
+    if (part === "..") {
+      throw new Error(`Invalid path traversal in ZIP entry: "${name}"`);
+    }
+  }
+  return parts.filter((p) => p !== "" && p !== ".").join("/");
+}
+async function streamCountBytesWithLimit(entry, remainingBytes) {
+  return new Promise((resolve7, reject) => {
+    const stream = entry.nodeStream("nodebuffer");
+    let bytes = 0;
+    let settled = false;
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      stream.destroy?.();
+      reject(err);
+    };
+    stream.on("data", (chunk) => {
+      bytes += chunk.byteLength;
+      if (bytes > remainingBytes) {
+        fail(new Error(`PPTX exceeds maximum uncompressed size (> ${MAX_ZIP_UNCOMPRESSED_BYTES} bytes)`));
+      }
+    });
+    stream.on("error", (err) => fail(err));
+    stream.on("end", () => {
+      if (!settled) {
+        settled = true;
+        resolve7(bytes);
+      }
+    });
+  });
+}
+async function validateZipLimits(zip) {
+  const entries = Object.values(zip.files).filter((f) => !f.dir);
+  if (entries.length > MAX_ZIP_ENTRIES) {
+    throw new Error(`PPTX exceeds maximum entry count (${entries.length} > ${MAX_ZIP_ENTRIES})`);
+  }
+  const seenNormalized = /* @__PURE__ */ new Set();
+  let totalBytes = 0;
+  for (const entry of entries) {
+    const normalized = normalizeZipEntryName(entry.name);
+    if (seenNormalized.has(normalized)) {
+      throw new Error(`PPTX contains duplicate normalized ZIP entry path: "${normalized}"`);
+    }
+    seenNormalized.add(normalized);
+    const remaining = MAX_ZIP_UNCOMPRESSED_BYTES - totalBytes;
+    const entryBytes = await streamCountBytesWithLimit(entry, remaining);
+    totalBytes += entryBytes;
+  }
+}
+function parseColorMapElement(el, baseMap) {
+  const map2 = { ...baseMap };
+  if (!el) return map2;
+  for (const key of Object.keys(DEFAULT_COLOR_MAP)) {
+    const val = el.getAttribute(key);
+    if (val) map2[key] = val;
+  }
+  return map2;
+}
+function parseColorMap(masterDoc) {
+  const clrMap = masterDoc.getElementsByTagNameNS(NS_P3, "clrMap")[0];
+  return parseColorMapElement(clrMap, DEFAULT_COLOR_MAP);
+}
+function applyColorMapOverride(doc, baseMap, masterMap) {
+  if (!doc) return baseMap;
+  const ovr = doc.getElementsByTagNameNS(NS_P3, "clrMapOvr")[0];
+  if (!ovr) return baseMap;
+  if (ovr.getElementsByTagNameNS(NS_A4, "masterClrMapping").length > 0) {
+    return { ...masterMap };
+  }
+  const overrideMapping = ovr.getElementsByTagNameNS(NS_A4, "overrideClrMapping")[0];
+  if (!overrideMapping) return baseMap;
+  return parseColorMapElement(overrideMapping, baseMap);
+}
+function getDirectElementChildren(parent) {
+  if (!parent) return [];
+  const out = [];
+  for (let i = 0; i < parent.childNodes.length; i++) {
+    const child = parent.childNodes[i];
+    if (child.nodeType === 1) out.push(child);
+  }
+  return out;
+}
+function parseThemeXml(themeXml, masterIndex, colorMap, parser) {
+  const doc = parser.parseFromString(themeXml, "text/xml");
+  const clrScheme = doc.getElementsByTagNameNS(NS_A4, "clrScheme")[0];
+  const colors = { ...DEFAULT_THEME.colors };
+  if (clrScheme) {
+    for (let i = 0; i < clrScheme.childNodes.length; i++) {
+      const node2 = clrScheme.childNodes[i];
+      if (node2.nodeType !== 1 || !node2.localName) continue;
+      const resolved = resolveColorElement(node2, DEFAULT_THEME);
+      if (resolved.status === "resolved") {
+        colors[node2.localName] = resolved.hex;
+      }
+    }
+  }
+  const fontScheme = doc.getElementsByTagNameNS(NS_A4, "fontScheme")[0];
+  const majorLatin = fontScheme?.getElementsByTagNameNS(NS_A4, "majorFont")[0]?.getElementsByTagNameNS(NS_A4, "latin")[0];
+  const minorLatin = fontScheme?.getElementsByTagNameNS(NS_A4, "minorFont")[0]?.getElementsByTagNameNS(NS_A4, "latin")[0];
+  const fmtScheme = doc.getElementsByTagNameNS(NS_A4, "fmtScheme")[0];
+  const fillStyleLst = fmtScheme?.getElementsByTagNameNS(NS_A4, "fillStyleLst")[0];
+  const bgFillStyleLst = fmtScheme?.getElementsByTagNameNS(NS_A4, "bgFillStyleLst")[0];
+  return {
+    theme: {
+      name: clrScheme?.getAttribute("name") ?? "Office Theme",
+      masterIndex,
+      colors,
+      colorMap,
+      fonts: {
+        major: majorLatin?.getAttribute("typeface") || DEFAULT_THEME.fonts.major,
+        minor: minorLatin?.getAttribute("typeface") || DEFAULT_THEME.fonts.minor
+      }
+    },
+    fillStyleElements: getDirectElementChildren(fillStyleLst),
+    bgFillStyleElements: getDirectElementChildren(bgFillStyleLst)
+  };
+}
+function parseFillElement(container, theme, placeholderColorHex) {
+  if (!container) return { kind: "inherited" };
+  const children = container.localName === "noFill" || container.localName === "solidFill" || container.localName === "gradFill" || container.localName === "blipFill" || container.localName === "pattFill" ? [container] : getDirectElementChildren(container);
+  for (const child of children) {
+    if (child.localName === "noFill") return { kind: "none" };
+    if (child.localName === "solidFill") {
+      return { kind: "solid", color: resolveColorElement(child, theme, placeholderColorHex) };
+    }
+    if (child.localName === "gradFill") {
+      const firstStop = child.getElementsByTagNameNS(NS_A4, "gs")[0];
+      return {
+        kind: "gradient",
+        ...firstStop ? { resolvedColor: resolveColorElement(firstStop, theme, placeholderColorHex) } : {}
+      };
+    }
+    if (child.localName === "blipFill") return { kind: "picture" };
+    if (child.localName === "pattFill") {
+      const fgClr = child.getElementsByTagNameNS(NS_A4, "fgClr")[0];
+      return {
+        kind: "pattern",
+        ...fgClr ? { resolvedColor: resolveColorElement(fgClr, theme, placeholderColorHex) } : {}
+      };
+    }
+  }
+  return { kind: "inherited" };
+}
+function parseBackground(doc, theme, themeBundle) {
+  if (!doc) return { kind: "inherited" };
+  const bg = doc.getElementsByTagNameNS(NS_P3, "bg")[0];
+  if (!bg) return { kind: "inherited" };
+  const bgPr = bg.getElementsByTagNameNS(NS_P3, "bgPr")[0];
+  if (bgPr) return parseFillElement(bgPr, theme);
+  const bgRef = bg.getElementsByTagNameNS(NS_P3, "bgRef")[0];
+  if (bgRef) {
+    const idx = Number.parseInt(bgRef.getAttribute("idx") ?? "0", 10);
+    const refColor = resolveColorElement(bgRef, theme);
+    const phHex = refColor.status === "resolved" ? refColor.hex : void 0;
+    let styleEl;
+    if (idx >= 1001 && themeBundle) {
+      styleEl = themeBundle.bgFillStyleElements[idx - 1001];
+    } else if (idx >= 1 && idx <= 999 && themeBundle) {
+      styleEl = themeBundle.fillStyleElements[idx - 1];
+    }
+    if (styleEl) {
+      return parseFillElement(styleEl, theme, phHex);
+    }
+    return { kind: "unknown", reason: `Unresolved bgRef idx="${idx}"` };
+  }
+  return { kind: "inherited" };
+}
+function resolveFontTypeface(raw, theme) {
+  if (!raw) return void 0;
+  if (raw === "+mj-lt" || raw === "+mj-ea" || raw === "+mj-cs") return theme.fonts.major;
+  if (raw === "+mn-lt" || raw === "+mn-ea" || raw === "+mn-cs") return theme.fonts.minor;
+  return raw;
+}
+function extractRunStyleProps(rPr, theme) {
+  if (!rPr) return {};
+  const out = {};
+  const szAttr = rPr.getAttribute("sz");
+  if (szAttr) {
+    const sz = Number.parseInt(szAttr, 10);
+    if (Number.isFinite(sz) && sz > 0) out.fontSizePt = sz / 100;
+  }
+  const latin = rPr.getElementsByTagNameNS(NS_A4, "latin")[0]?.getAttribute("typeface");
+  const fontFamily = resolveFontTypeface(latin, theme);
+  if (fontFamily) out.fontFamily = fontFamily;
+  const b = parseOoxmlBool(rPr.getAttribute("b"));
+  if (b !== void 0) out.bold = b;
+  const it = parseOoxmlBool(rPr.getAttribute("i"));
+  if (it !== void 0) out.italic = it;
+  const solidFill = rPr.getElementsByTagNameNS(NS_A4, "solidFill")[0];
+  if (solidFill) out.color = resolveColorElement(solidFill, theme);
+  return out;
+}
+function extractLevelStyleFromContainer(container, level, theme) {
+  if (!container) return {};
+  const clamped = Math.max(0, Math.min(8, level));
+  const lvlTag = `lvl${clamped + 1}pPr`;
+  const lvlEl = container.getElementsByTagNameNS(NS_A4, lvlTag)[0];
+  const defPPr = container.getElementsByTagNameNS(NS_A4, "defPPr")[0];
+  const defProps = extractRunStyleProps(defPPr?.getElementsByTagNameNS(NS_A4, "defRPr")[0], theme);
+  const lvlProps = extractRunStyleProps(lvlEl?.getElementsByTagNameNS(NS_A4, "defRPr")[0], theme);
+  return mergeTextStyles(defProps, lvlProps);
+}
+function mergeTextStyles(...layers) {
+  const out = {};
+  for (const layer of layers) {
+    if (!layer) continue;
+    if (layer.fontSizePt !== void 0) out.fontSizePt = layer.fontSizePt;
+    if (layer.fontFamily !== void 0) out.fontFamily = layer.fontFamily;
+    if (layer.bold !== void 0) out.bold = layer.bold;
+    if (layer.italic !== void 0) out.italic = layer.italic;
+    if (layer.color !== void 0) out.color = layer.color;
+  }
+  return out;
+}
+var IDENTITY_MAT = [1, 0, 0, 1, 0, 0];
+function matMul(m1, m2) {
+  return [
+    m1[0] * m2[0] + m1[2] * m2[1],
+    m1[1] * m2[0] + m1[3] * m2[1],
+    m1[0] * m2[2] + m1[2] * m2[3],
+    m1[1] * m2[2] + m1[3] * m2[3],
+    m1[0] * m2[4] + m1[2] * m2[5] + m1[4],
+    m1[1] * m2[4] + m1[3] * m2[5] + m1[5]
+  ];
+}
+function applyPoint(m, x, y) {
+  return [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
+}
+function buildGroupTransform(grpSpPr) {
+  const xfrm = grpSpPr?.getElementsByTagNameNS(NS_A4, "xfrm")[0];
+  if (!xfrm) return { mat: IDENTITY_MAT, rotDeg: 0 };
+  const off = xfrm.getElementsByTagNameNS(NS_A4, "off")[0];
+  const ext = xfrm.getElementsByTagNameNS(NS_A4, "ext")[0];
+  const chOff = xfrm.getElementsByTagNameNS(NS_A4, "chOff")[0];
+  const chExt = xfrm.getElementsByTagNameNS(NS_A4, "chExt")[0];
+  if (!off || !ext || !chOff || !chExt) return { mat: IDENTITY_MAT, rotDeg: 0 };
+  const ox = emuToPt(Number(off.getAttribute("x") ?? 0));
+  const oy = emuToPt(Number(off.getAttribute("y") ?? 0));
+  const ow = emuToPt(Number(ext.getAttribute("cx") ?? 0));
+  const oh = emuToPt(Number(ext.getAttribute("cy") ?? 0));
+  const cx = emuToPt(Number(chOff.getAttribute("x") ?? 0));
+  const cy = emuToPt(Number(chOff.getAttribute("y") ?? 0));
+  const cw = emuToPt(Number(chExt.getAttribute("cx") ?? 0));
+  const ch = emuToPt(Number(chExt.getAttribute("cy") ?? 0));
+  const sx = cw > 0 ? ow / cw : 1;
+  const sy = ch > 0 ? oh / ch : 1;
+  const flipH = parseOoxmlBool(xfrm.getAttribute("flipH")) === true ? -1 : 1;
+  const flipV = parseOoxmlBool(xfrm.getAttribute("flipV")) === true ? -1 : 1;
+  const rotAttr = xfrm.getAttribute("rot");
+  const rotDeg = rotAttr ? Number.parseInt(rotAttr, 10) / 6e4 : 0;
+  const rad = rotDeg * Math.PI / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const tToOrigin = [1, 0, 0, 1, -(cx + cw / 2), -(cy + ch / 2)];
+  const tScaleFlip = [sx * flipH, 0, 0, sy * flipV, 0, 0];
+  const tRot = [cos, sin, -sin, cos, 0, 0];
+  const tToGroup = [1, 0, 0, 1, ox + ow / 2, oy + oh / 2];
+  const mat = matMul(tToGroup, matMul(tRot, matMul(tScaleFlip, tToOrigin)));
+  return { mat, rotDeg };
+}
+function transformChildBounds(raw, childRotDeg, groupMat, groupRotDeg) {
+  if (groupMat[0] === 1 && groupMat[1] === 0 && groupMat[2] === 0 && groupMat[3] === 1 && groupMat[4] === 0 && groupMat[5] === 0) {
+    return { bounds: raw, rotationDeg: Math.round(childRotDeg * 100) / 100 };
+  }
+  const centerX = raw.left + raw.width / 2;
+  const centerY = raw.top + raw.height / 2;
+  const [tcx, tcy] = applyPoint(groupMat, centerX, centerY);
+  const scaleX = Math.hypot(groupMat[0], groupMat[1]);
+  const scaleY = Math.hypot(groupMat[2], groupMat[3]);
+  const w = Math.max(0, Math.round(raw.width * scaleX * 100) / 100);
+  const h = Math.max(0, Math.round(raw.height * scaleY * 100) / 100);
+  const totalRot = ((childRotDeg + groupRotDeg) % 360 + 360) % 360;
+  return {
+    bounds: {
+      left: Math.round((tcx - w / 2) * 100) / 100,
+      top: Math.round((tcy - h / 2) * 100) / 100,
+      width: w,
+      height: h
+    },
+    rotationDeg: Math.round(totalRot * 100) / 100
+  };
+}
+function parseBounds(spPr) {
+  if (!spPr) return { rotationDeg: 0 };
+  const xfrm = spPr.getElementsByTagNameNS(NS_A4, "xfrm")[0];
+  if (!xfrm) return { rotationDeg: 0 };
+  const rotAttr = xfrm.getAttribute("rot");
+  const rotationDeg = rotAttr ? Math.round(Number.parseInt(rotAttr, 10) / 6e4 * 100) / 100 : 0;
+  const off = xfrm.getElementsByTagNameNS(NS_A4, "off")[0];
+  const ext = xfrm.getElementsByTagNameNS(NS_A4, "ext")[0];
+  if (!off || !ext) return { rotationDeg };
+  const x = Number.parseInt(off.getAttribute("x") ?? "0", 10);
+  const y = Number.parseInt(off.getAttribute("y") ?? "0", 10);
+  const cx = Number.parseInt(ext.getAttribute("cx") ?? "0", 10);
+  const cy = Number.parseInt(ext.getAttribute("cy") ?? "0", 10);
+  if (cx < 0 || cy < 0) return { rotationDeg };
+  return {
+    bounds: { left: emuToPt(x), top: emuToPt(y), width: emuToPt(cx), height: emuToPt(cy) },
+    rotationDeg
+  };
+}
+function parseLine(spPr, theme) {
+  if (!spPr) return void 0;
+  const ln = spPr.getElementsByTagNameNS(NS_A4, "ln")[0];
+  if (!ln) return void 0;
+  if (ln.getElementsByTagNameNS(NS_A4, "noFill").length > 0) return void 0;
+  const wAttr = ln.getAttribute("w");
+  const widthPt = wAttr ? emuToPt(Number.parseInt(wAttr, 10)) : void 0;
+  const solid = ln.getElementsByTagNameNS(NS_A4, "solidFill")[0];
+  const color = solid ? resolveColorElement(solid, theme) : void 0;
+  if (widthPt === void 0 && !color) return void 0;
+  return { ...widthPt !== void 0 ? { widthPt } : {}, ...color ? { color } : {} };
+}
+function parseTextBody(txBody, theme, inheritance) {
+  if (!txBody) return void 0;
+  const bodyPr = txBody.getElementsByTagNameNS(NS_A4, "bodyPr")[0];
+  let marginsPt;
+  let wrap;
+  let autoFit;
+  if (bodyPr) {
+    const lIns = bodyPr.getAttribute("lIns");
+    const rIns = bodyPr.getAttribute("rIns");
+    const tIns = bodyPr.getAttribute("tIns");
+    const bIns = bodyPr.getAttribute("bIns");
+    marginsPt = {
+      left: lIns ? emuToPt(Number.parseInt(lIns, 10)) : 7.2,
+      right: rIns ? emuToPt(Number.parseInt(rIns, 10)) : 7.2,
+      top: tIns ? emuToPt(Number.parseInt(tIns, 10)) : 3.6,
+      bottom: bIns ? emuToPt(Number.parseInt(bIns, 10)) : 3.6
+    };
+    const wrapAttr = bodyPr.getAttribute("wrap");
+    if (wrapAttr === "none") wrap = false;
+    else if (wrapAttr === "square") wrap = true;
+    if (bodyPr.getElementsByTagNameNS(NS_A4, "noAutofit").length > 0) autoFit = "none";
+    else if (bodyPr.getElementsByTagNameNS(NS_A4, "normAutofit").length > 0) autoFit = "normal";
+    else if (bodyPr.getElementsByTagNameNS(NS_A4, "spAutoFit").length > 0) autoFit = "shape";
+    else autoFit = "unknown";
+  }
+  const shapeLstStyle = txBody.getElementsByTagNameNS(NS_A4, "lstStyle")[0] ?? inheritance.shapeLstStyle;
+  const pElems = txBody.getElementsByTagNameNS(NS_A4, "p");
+  const paragraphs = [];
+  const paraTexts = [];
+  for (let i = 0; i < pElems.length; i++) {
+    const p = pElems[i];
+    const pPr = p.getElementsByTagNameNS(NS_A4, "pPr")[0];
+    const level = pPr?.getAttribute("lvl") ? Number.parseInt(pPr.getAttribute("lvl"), 10) : 0;
+    const alignment = pPr?.getAttribute("algn") ?? void 0;
+    const defRPr = pPr?.getElementsByTagNameNS(NS_A4, "defRPr")[0];
+    const inheritedForLevel = mergeTextStyles(
+      extractLevelStyleFromContainer(inheritance.presDefaultTextStyle, level, theme),
+      extractLevelStyleFromContainer(inheritance.masterStyleEl, level, theme),
+      extractLevelStyleFromContainer(inheritance.masterPhLstStyle, level, theme),
+      extractLevelStyleFromContainer(inheritance.layoutLstStyle, level, theme),
+      extractLevelStyleFromContainer(shapeLstStyle, level, theme),
+      extractRunStyleProps(defRPr, theme)
+    );
+    const runs = [];
+    let pText = "";
+    for (let j = 0; j < p.childNodes.length; j++) {
+      const child = p.childNodes[j];
+      if (child.nodeType !== 1) continue;
+      if (child.localName === "br") {
+        pText += "\n";
+        continue;
+      }
+      if (child.localName !== "r" && child.localName !== "fld") continue;
+      const tEl = child.getElementsByTagNameNS(NS_A4, "t")[0];
+      const runText = tEl?.textContent ?? "";
+      pText += runText;
+      const rPr = child.getElementsByTagNameNS(NS_A4, "rPr")[0];
+      const effective = mergeTextStyles(inheritedForLevel, extractRunStyleProps(rPr, theme));
+      const color = effective.color ?? {
+        status: "unresolved",
+        reason: "Text color not specified in run or inheritance chain"
+      };
+      runs.push({
+        text: runText,
+        ...effective.fontFamily ? { fontFamily: effective.fontFamily } : {},
+        ...effective.fontSizePt !== void 0 ? { fontSizePt: effective.fontSizePt } : {},
+        ...effective.bold !== void 0 ? { bold: effective.bold } : {},
+        ...effective.italic !== void 0 ? { italic: effective.italic } : {},
+        color
+      });
+    }
+    paragraphs.push({
+      text: pText,
+      level,
+      ...alignment ? { alignment } : {},
+      runs
+    });
+    paraTexts.push(pText);
+  }
+  return {
+    fullText: paraTexts.join("\n"),
+    paragraphs,
+    ...marginsPt ? { marginsPt } : {},
+    ...wrap !== void 0 ? { wrap } : {},
+    ...autoFit ? { autoFit } : {}
+  };
+}
+function parseIndexedNumCache(container) {
+  if (!container) return { values: [], hasSparseHoles: false };
+  const ptCountEl = container.getElementsByTagNameNS(NS_C, "ptCount")[0];
+  const declared = ptCountEl?.getAttribute("val") ? Number.parseInt(ptCountEl.getAttribute("val"), 10) : void 0;
+  const pts = container.getElementsByTagNameNS(NS_C, "pt");
+  const byIdx = /* @__PURE__ */ new Map();
+  let maxIdx = -1;
+  for (let j = 0; j < pts.length; j++) {
+    const pt = pts[j];
+    const idxAttr = pt.getAttribute("idx");
+    const idx = idxAttr !== null ? Number.parseInt(idxAttr, 10) : j;
+    if (!Number.isFinite(idx) || idx < 0) continue;
+    maxIdx = Math.max(maxIdx, idx);
+    const raw = pt.getElementsByTagNameNS(NS_C, "v")[0]?.textContent?.trim() ?? "";
+    if (raw === "") {
+      byIdx.set(idx, null);
+    } else {
+      const num = Number(raw);
+      byIdx.set(idx, Number.isFinite(num) ? num : null);
+    }
+  }
+  const len = Math.max(declared ?? 0, maxIdx + 1);
+  const values = [];
+  let hasSparseHoles = false;
+  for (let idx = 0; idx < len; idx++) {
+    if (!byIdx.has(idx)) {
+      hasSparseHoles = true;
+      values.push(null);
+    } else {
+      values.push(byIdx.get(idx) ?? null);
+    }
+  }
+  return { values, ...declared !== void 0 ? { declaredPointCount: declared } : {}, hasSparseHoles };
+}
+function parseIndexedStrCache(container) {
+  if (!container) return [];
+  const ptCountEl = container.getElementsByTagNameNS(NS_C, "ptCount")[0];
+  const declared = ptCountEl?.getAttribute("val") ? Number.parseInt(ptCountEl.getAttribute("val"), 10) : void 0;
+  const pts = container.getElementsByTagNameNS(NS_C, "pt");
+  const byIdx = /* @__PURE__ */ new Map();
+  let maxIdx = -1;
+  for (let j = 0; j < pts.length; j++) {
+    const pt = pts[j];
+    const idxAttr = pt.getAttribute("idx");
+    const idx = idxAttr !== null ? Number.parseInt(idxAttr, 10) : j;
+    if (!Number.isFinite(idx) || idx < 0) continue;
+    maxIdx = Math.max(maxIdx, idx);
+    const raw = pt.getElementsByTagNameNS(NS_C, "v")[0]?.textContent ?? null;
+    byIdx.set(idx, raw);
+  }
+  const len = Math.max(declared ?? 0, maxIdx + 1);
+  const out = [];
+  for (let idx = 0; idx < len; idx++) {
+    out.push(byIdx.get(idx) ?? null);
+  }
+  return out;
+}
+function parseChartXml(chartXml, parser) {
+  try {
+    const doc = parser.parseFromString(chartXml, "text/xml");
+    const plotArea = doc.getElementsByTagNameNS(NS_C, "plotArea")[0];
+    let chartType = "unknown";
+    if (plotArea) {
+      for (let i = 0; i < plotArea.childNodes.length; i++) {
+        const node2 = plotArea.childNodes[i];
+        if (node2.nodeType === 1 && node2.localName?.endsWith("Chart")) {
+          chartType = node2.localName;
+          break;
+        }
+      }
+    }
+    const supported = SUPPORTED_CHART_TYPES.has(chartType);
+    const titleEl = doc.getElementsByTagNameNS(NS_C, "title")[0];
+    const titleTexts = [];
+    if (titleEl) {
+      const tNodes = titleEl.getElementsByTagNameNS(NS_A4, "t");
+      for (let i = 0; i < tNodes.length; i++) {
+        if (tNodes[i].textContent) titleTexts.push(tNodes[i].textContent);
+      }
+    }
+    const serNodes = doc.getElementsByTagNameNS(NS_C, "ser");
+    let categories = [];
+    const series = [];
+    for (let i = 0; i < serNodes.length; i++) {
+      const ser = serNodes[i];
+      const txEl = ser.getElementsByTagNameNS(NS_C, "tx")[0];
+      const serName = txEl?.getElementsByTagNameNS(NS_C, "v")[0]?.textContent ?? txEl?.getElementsByTagNameNS(NS_C, "t")[0]?.textContent ?? `Series ${i + 1}`;
+      if (chartType === "scatterChart") {
+        const xVal = parseIndexedNumCache(ser.getElementsByTagNameNS(NS_C, "xVal")[0]);
+        const yVal = parseIndexedNumCache(ser.getElementsByTagNameNS(NS_C, "yVal")[0]);
+        series.push({
+          name: serName,
+          values: yVal.values,
+          xValues: xVal.values,
+          ...yVal.declaredPointCount !== void 0 ? { declaredPointCount: yVal.declaredPointCount } : {},
+          hasSparseHoles: xVal.hasSparseHoles || yVal.hasSparseHoles
+        });
+      } else {
+        const catEl = ser.getElementsByTagNameNS(NS_C, "cat")[0];
+        const serCats = parseIndexedStrCache(catEl);
+        if (i === 0 && serCats.length > 0) {
+          categories = serCats.map((c) => c ?? "");
+        }
+        const val = parseIndexedNumCache(ser.getElementsByTagNameNS(NS_C, "val")[0]);
+        series.push({
+          name: serName,
+          values: val.values,
+          ...serCats.length > 0 ? { categories: serCats } : {},
+          ...val.declaredPointCount !== void 0 ? { declaredPointCount: val.declaredPointCount } : {},
+          hasSparseHoles: val.hasSparseHoles
+        });
+      }
+    }
+    return {
+      chartType,
+      ...titleTexts.length > 0 ? { title: titleTexts.join("") } : {},
+      categories,
+      series,
+      supported,
+      ...!supported ? { unsupportedReason: `Chart type "${chartType}" semantics are not validated` } : {}
+    };
+  } catch (err) {
+    return {
+      chartType: "unknown",
+      categories: [],
+      series: [],
+      supported: false,
+      parseError: err instanceof Error ? err.message : String(err)
+    };
+  }
+}
+async function resolveOrderedSlidesStrict(zip, presDoc, presRels, strict) {
+  const relById = new Map(presRels.map((r) => [r.id, r]));
+  const sldIdLst = presDoc.getElementsByTagNameNS(NS_P3, "sldIdLst")[0];
+  const out = [];
+  if (sldIdLst) {
+    const sldIds = sldIdLst.getElementsByTagNameNS(NS_P3, "sldId");
+    for (let i = 0; i < sldIds.length; i++) {
+      const el = sldIds[i];
+      const idAttr = el.getAttribute("id") ?? String(256 + i);
+      const rId = el.getAttributeNS(NS_R3, "id") ?? el.getAttribute("r:id") ?? "";
+      const rel = relById.get(rId);
+      if (!rel || rel.type !== REL_TYPE_SLIDE2) {
+        if (strict) throw new Error(`Invalid or missing slide relationship "${rId}" in presentation.xml`);
+        continue;
+      }
+      if (!zip.file(rel.target)) {
+        if (strict) throw new Error(`Missing slide part "${rel.target}" referenced by presentation.xml`);
+        continue;
+      }
+      out.push({ slidePath: rel.target, slideId: `sld-${idAttr}` });
+    }
+    return out;
+  }
+  return out;
+}
+function resolveOrderedMasterPaths(presDoc, presRels, zip, strict) {
+  const relById = new Map(presRels.map((r) => [r.id, r]));
+  const masterIdLst = presDoc.getElementsByTagNameNS(NS_P3, "sldMasterIdLst")[0];
+  const ordered = [];
+  if (masterIdLst) {
+    const masterIds = masterIdLst.getElementsByTagNameNS(NS_P3, "sldMasterId");
+    for (let i = 0; i < masterIds.length; i++) {
+      const el = masterIds[i];
+      const rId = el.getAttributeNS(NS_R3, "id") ?? el.getAttribute("r:id") ?? "";
+      const rel = relById.get(rId);
+      if (!rel || rel.type !== REL_TYPE_MASTER) {
+        if (strict) {
+          throw new Error(
+            `Invalid PPTX package: <p:sldMasterId r:id="${rId}"> does not resolve to a slideMaster relationship`
+          );
+        }
+        continue;
+      }
+      if (!ordered.includes(rel.target)) {
+        ordered.push(rel.target);
+      }
+    }
+  }
+  if (strict) {
+    if (ordered.length === 0) {
+      throw new Error("Invalid PPTX package: presentation.xml has no valid <p:sldMasterIdLst> slideMaster entries");
+    }
+    return ordered;
+  }
+  if (ordered.length === 0) {
+    for (const rel of presRels) {
+      if (rel.type === REL_TYPE_MASTER && !ordered.includes(rel.target)) {
+        ordered.push(rel.target);
+      }
+    }
+  }
+  if (ordered.length === 0) {
+    const fallback = Object.keys(zip.files).filter((p) => /^ppt\/slideMasters\/slideMaster\d+\.xml$/.test(p)).sort();
+    ordered.push(...fallback);
+  }
+  return ordered;
+}
+async function resolveLayoutPartPathsForMaster(zip, masterDoc, masterPath, parser) {
+  const byLayoutIndex = /* @__PURE__ */ new Map();
+  if (!masterDoc) return byLayoutIndex;
+  const mRels = await readRels(zip, masterPath, parser);
+  const relById = new Map(mRels.map((r) => [r.id, r]));
+  const layoutIdLst = masterDoc.getElementsByTagNameNS(NS_P3, "sldLayoutIdLst")[0];
+  if (!layoutIdLst) return byLayoutIndex;
+  const ids = layoutIdLst.getElementsByTagNameNS(NS_P3, "sldLayoutId");
+  for (let i = 0; i < ids.length; i++) {
+    const rId = ids[i].getAttributeNS(NS_R3, "id") ?? ids[i].getAttribute("r:id") ?? "";
+    const rel = relById.get(rId);
+    if (rel && rel.type === REL_TYPE_LAYOUT) {
+      byLayoutIndex.set(i, rel.target);
+    }
+  }
+  return byLayoutIndex;
+}
+function collectPlaceholderMap(doc) {
+  const map2 = /* @__PURE__ */ new Map();
+  if (!doc) return map2;
+  const sps = doc.getElementsByTagNameNS(NS_P3, "sp");
+  for (let i = 0; i < sps.length; i++) {
+    const sp = sps[i];
+    const ph = sp.getElementsByTagNameNS(NS_P3, "ph")[0];
+    if (!ph) continue;
+    const phIdx = ph.getAttribute("idx") ?? "0";
+    const phType = ph.getAttribute("type") ?? "obj";
+    const spPr = sp.getElementsByTagNameNS(NS_P3, "spPr")[0];
+    const { bounds } = parseBounds(spPr);
+    const lstStyle = sp.getElementsByTagNameNS(NS_P3, "txBody")[0]?.getElementsByTagNameNS(NS_A4, "lstStyle")[0];
+    const entry = { ...bounds ? { bounds } : {}, ...lstStyle ? { lstStyle } : {} };
+    map2.set(`type:${phType}:idx:${phIdx}`, entry);
+    if (!map2.has(`idx:${phIdx}`)) map2.set(`idx:${phIdx}`, entry);
+    if (!map2.has(`type:${phType}`)) map2.set(`type:${phType}`, entry);
+  }
+  return map2;
+}
+function lookupPlaceholder(map2, ph) {
+  return map2.get(`type:${ph.type}:idx:${ph.idx}`) ?? map2.get(`idx:${ph.idx}`) ?? map2.get(`type:${ph.type}`);
+}
+function selectMasterTextStyle(masterDoc, placeholderType) {
+  if (!masterDoc) return void 0;
+  const txStyles = masterDoc.getElementsByTagNameNS(NS_P3, "txStyles")[0];
+  if (!txStyles) return void 0;
+  if (placeholderType === "title" || placeholderType === "ctrTitle") {
+    return txStyles.getElementsByTagNameNS(NS_P3, "titleStyle")[0];
+  }
+  if (placeholderType === "body" || placeholderType === "subTitle" || placeholderType === "obj") {
+    return txStyles.getElementsByTagNameNS(NS_P3, "bodyStyle")[0];
+  }
+  return txStyles.getElementsByTagNameNS(NS_P3, "otherStyle")[0];
+}
+async function collectTransitiveDependencies(zip, rootPartPaths, parser) {
+  const visited = /* @__PURE__ */ new Set();
+  const queue = [...rootPartPaths.filter(Boolean)];
+  const entries = [];
+  while (queue.length > 0) {
+    const partPath = queue.shift();
+    if (visited.has(partPath)) continue;
+    visited.add(partPath);
+    const partFile = zip.file(partPath);
+    if (partFile) {
+      entries.push({ path: partPath, data: Buffer.from(await partFile.async("uint8array")) });
+    }
+    const rPath = relsPathFor(partPath);
+    const relsFile = zip.file(rPath);
+    if (relsFile && !visited.has(rPath)) {
+      visited.add(rPath);
+      entries.push({ path: rPath, data: Buffer.from(await relsFile.async("uint8array")) });
+      const rels = await readRels(zip, partPath, parser);
+      for (const rel of rels) {
+        if (rel.targetMode === "External") continue;
+        if (rel.type.includes("/image") || rel.type === REL_TYPE_CHART || rel.type === REL_TYPE_LAYOUT || rel.type === REL_TYPE_MASTER || rel.type === REL_TYPE_THEME || rel.type === REL_TYPE_NOTES || rel.type.includes("/chartColorStyle") || rel.type.includes("/chartStyle") || rel.type.includes("/package")) {
+          if (!visited.has(rel.target)) queue.push(rel.target);
+        }
+      }
+    }
+  }
+  entries.sort((a, b) => a.path.localeCompare(b.path));
+  const out = [];
+  for (const e of entries) {
+    out.push(e.path, e.data);
+  }
+  return out;
+}
+async function extractDeckModelFromZip(zip, options) {
+  const strict = options?.strict ?? true;
+  await validateZipLimits(zip);
+  const parser = new import_xmldom4.DOMParser();
+  const presXml = await zip.file("ppt/presentation.xml")?.async("string") ?? "";
+  if (!presXml) {
+    throw new Error("Invalid PPTX package: missing required part ppt/presentation.xml");
+  }
+  const presDoc = parser.parseFromString(presXml, "text/xml");
+  const presRoot = presDoc.getElementsByTagNameNS(NS_P3, "presentation")[0];
+  if (!presRoot) {
+    throw new Error("Invalid PPTX package: ppt/presentation.xml missing <p:presentation> root element");
+  }
+  let slideWidth = 960;
+  let slideHeight = 540;
+  const sldSz = presDoc.getElementsByTagNameNS(NS_P3, "sldSz")[0];
+  if (sldSz) {
+    const cx = Number.parseInt(sldSz.getAttribute("cx") ?? "0", 10);
+    const cy = Number.parseInt(sldSz.getAttribute("cy") ?? "0", 10);
+    if (cx > 0) slideWidth = emuToPt(cx);
+    if (cy > 0) slideHeight = emuToPt(cy);
+  }
+  const presDefaultTextStyle = presDoc.getElementsByTagNameNS(NS_P3, "defaultTextStyle")[0];
+  const presRels = await readRels(zip, "ppt/presentation.xml", parser);
+  const masterPaths = resolveOrderedMasterPaths(presDoc, presRels, zip, strict);
+  const masterIndexByPath = /* @__PURE__ */ new Map();
+  const masterDocs = /* @__PURE__ */ new Map();
+  const masterThemeBundles = /* @__PURE__ */ new Map();
+  const masterThemePaths = /* @__PURE__ */ new Map();
+  const masterLayoutPartMaps = /* @__PURE__ */ new Map();
+  const themes = [];
+  for (let m = 0; m < masterPaths.length; m++) {
+    const mPath = masterPaths[m];
+    masterIndexByPath.set(mPath, m);
+    const mXml = await zip.file(mPath)?.async("string") ?? "";
+    if (!mXml && strict) {
+      throw new Error(`Invalid PPTX package: missing slideMaster part "${mPath}"`);
+    }
+    const mDoc = mXml ? parser.parseFromString(mXml, "text/xml") : null;
+    if (mDoc) {
+      masterDocs.set(mPath, { doc: mDoc, xml: mXml, phMap: collectPlaceholderMap(mDoc) });
+    }
+    masterLayoutPartMaps.set(m, await resolveLayoutPartPathsForMaster(zip, mDoc, mPath, parser));
+    const colorMap = mDoc ? parseColorMap(mDoc) : { ...DEFAULT_COLOR_MAP };
+    const mRels = await readRels(zip, mPath, parser);
+    const themeRel = mRels.find((r) => r.type === REL_TYPE_THEME);
+    if (strict) {
+      if (!themeRel) {
+        throw new Error(`Invalid PPTX package: slideMaster "${mPath}" is missing required theme relationship`);
+      }
+      if (!zip.file(themeRel.target)) {
+        throw new Error(`Invalid PPTX package: missing theme part "${themeRel.target}" referenced by "${mPath}"`);
+      }
+    }
+    const fallbackThemePath = strict ? void 0 : Object.keys(zip.files).find((p) => /^ppt\/theme\/theme\d+\.xml$/.test(p));
+    const themePath = themeRel?.target ?? fallbackThemePath;
+    if (themePath) masterThemePaths.set(mPath, themePath);
+    const themeXml = themePath ? await zip.file(themePath)?.async("string") ?? "" : "";
+    if (themeXml) {
+      const bundle = parseThemeXml(themeXml, m, colorMap, parser);
+      masterThemeBundles.set(mPath, bundle);
+      themes.push(bundle.theme);
+    } else {
+      const fallbackBundle = {
+        theme: { ...DEFAULT_THEME, masterIndex: m, colorMap },
+        fillStyleElements: [],
+        bgFillStyleElements: []
+      };
+      masterThemeBundles.set(mPath, fallbackBundle);
+      themes.push(fallbackBundle.theme);
+    }
+  }
+  if (themes.length === 0) {
+    const fallbackThemePath = Object.keys(zip.files).find((p) => /^ppt\/theme\/theme\d+\.xml$/.test(p));
+    const themeXml = fallbackThemePath ? await zip.file(fallbackThemePath)?.async("string") ?? "" : "";
+    themes.push(themeXml ? parseThemeXml(themeXml, 0, { ...DEFAULT_COLOR_MAP }, parser).theme : { ...DEFAULT_THEME });
+  }
+  const primaryTheme = themes[0];
+  const rawLayouts = await extractLayoutsFromZip(zip);
+  const layouts = rawLayouts.map((l) => {
+    const partPath = masterLayoutPartMaps.get(l.masterIndex)?.get(l.layoutIndexInMaster);
+    return {
+      index: l.index,
+      masterIndex: l.masterIndex,
+      layoutIndexInMaster: l.layoutIndexInMaster,
+      ...partPath ? { partPath } : {},
+      name: l.name,
+      ...l.type ? { type: l.type } : {},
+      placeholders: l.placeholders.map((ph) => ({
+        type: ph.type,
+        idx: ph.idx ?? 0,
+        ...ph.name ? { name: ph.name } : {},
+        ...ph.description ? { description: ph.description } : {},
+        ...ph.left !== void 0 && ph.top !== void 0 && ph.width !== void 0 && ph.height !== void 0 ? { bounds: { left: ph.left, top: ph.top, width: ph.width, height: ph.height } } : {}
+      }))
+    };
+  });
+  const layoutByPartPath = /* @__PURE__ */ new Map();
+  for (const layout of layouts) {
+    if (layout.partPath) layoutByPartPath.set(layout.partPath, layout);
+  }
+  const orderedSlides = await resolveOrderedSlidesStrict(zip, presDoc, presRels, strict);
+  const slides = [];
+  const slideUsageByLayoutKey = /* @__PURE__ */ new Map();
+  for (let idx = 0; idx < orderedSlides.length; idx++) {
+    const entry = orderedSlides[idx];
+    const slideNumber = idx + 1;
+    const slideXml = await zip.file(entry.slidePath)?.async("string") ?? "";
+    if (!slideXml) {
+      if (strict) throw new Error(`Missing slide XML content at "${entry.slidePath}"`);
+      continue;
+    }
+    const slideDoc = parser.parseFromString(slideXml, "text/xml");
+    const sldEl = slideDoc.getElementsByTagNameNS(NS_P3, "sld")[0];
+    if (!sldEl && strict) {
+      throw new Error(`Invalid slide XML at "${entry.slidePath}": missing <p:sld> root`);
+    }
+    const showAttr = parseOoxmlBool(sldEl?.getAttribute("show"));
+    const hidden = showAttr === false;
+    const slideRels = await readRels(zip, entry.slidePath, parser);
+    const layoutRel = slideRels.find((r) => r.type === REL_TYPE_LAYOUT);
+    const layoutPartPath = layoutRel?.target;
+    if (strict) {
+      if (!layoutPartPath) {
+        throw new Error(`Invalid PPTX package: slide "${entry.slidePath}" is missing required slideLayout relationship`);
+      }
+      if (!zip.file(layoutPartPath)) {
+        throw new Error(
+          `Invalid PPTX package: missing slideLayout part "${layoutPartPath}" referenced by "${entry.slidePath}"`
+        );
+      }
+    }
+    const layoutXml = layoutPartPath ? await zip.file(layoutPartPath)?.async("string") ?? "" : "";
+    const layoutDoc = layoutXml ? parser.parseFromString(layoutXml, "text/xml") : null;
+    const layoutRoot = layoutDoc?.getElementsByTagNameNS(NS_P3, "sldLayout")[0];
+    const layoutType = layoutRoot?.getAttribute("type") ?? void 0;
+    const layoutName = layoutDoc?.getElementsByTagNameNS(NS_P3, "cSld")[0]?.getAttribute("name") ?? "Unknown";
+    let masterPath = strict ? void 0 : masterPaths[0];
+    if (layoutPartPath) {
+      const lRels = await readRels(zip, layoutPartPath, parser);
+      const mRel = lRels.find((r) => r.type === REL_TYPE_MASTER);
+      if (strict) {
+        if (!mRel) {
+          throw new Error(
+            `Invalid PPTX package: slideLayout "${layoutPartPath}" is missing required slideMaster relationship`
+          );
+        }
+        if (!zip.file(mRel.target)) {
+          throw new Error(
+            `Invalid PPTX package: missing slideMaster part "${mRel.target}" referenced by "${layoutPartPath}"`
+          );
+        }
+        if (!masterIndexByPath.has(mRel.target)) {
+          throw new Error(
+            `Invalid PPTX package: slideLayout "${layoutPartPath}" references slideMaster "${mRel.target}" not listed in <p:sldMasterIdLst>`
+          );
+        }
+      }
+      if (mRel) masterPath = mRel.target;
+    }
+    const resolvedMasterIdx = masterPath ? masterIndexByPath.get(masterPath) : void 0;
+    if (strict && resolvedMasterIdx === void 0) {
+      throw new Error(`Invalid PPTX package: slide "${entry.slidePath}" could not resolve a declared slideMaster`);
+    }
+    const masterIndex = resolvedMasterIdx ?? 0;
+    const baseTheme = themes[masterIndex] ?? primaryTheme;
+    const masterThemeBundle = masterPath ? masterThemeBundles.get(masterPath) : void 0;
+    const masterDocEntry = masterPath ? masterDocs.get(masterPath) : void 0;
+    const layoutClrMap = applyColorMapOverride(layoutDoc, baseTheme.colorMap, baseTheme.colorMap);
+    const effectiveClrMap = applyColorMapOverride(slideDoc, layoutClrMap, baseTheme.colorMap);
+    const theme = {
+      ...baseTheme,
+      colorMap: effectiveClrMap
+    };
+    const matchedLayout = layoutPartPath ? layoutByPartPath.get(layoutPartPath) : void 0;
+    const usageKey = layoutPartPath ?? `${masterIndex}:${layoutName}`;
+    const usedList = slideUsageByLayoutKey.get(usageKey) ?? [];
+    usedList.push(slideNumber);
+    slideUsageByLayoutKey.set(usageKey, usedList);
+    let background = parseBackground(slideDoc, theme, masterThemeBundle);
+    if (background.kind === "inherited") background = parseBackground(layoutDoc, theme, masterThemeBundle);
+    if (background.kind === "inherited") {
+      background = parseBackground(masterDocEntry?.doc ?? null, theme, masterThemeBundle);
+    }
+    if (background.kind === "inherited") {
+      const bgHex = theme.colors[theme.colorMap.bg1 ?? "lt1"] ?? "#FFFFFF";
+      background = { kind: "solid", color: { status: "resolved", hex: bgHex } };
+    }
+    const layoutPhMap = collectPlaceholderMap(layoutDoc);
+    const masterPhMap = masterDocEntry?.phMap ?? /* @__PURE__ */ new Map();
+    const spTree = slideDoc.getElementsByTagNameNS(NS_P3, "spTree")[0];
+    const shapes = [];
+    let zOrder = 0;
+    const collectShapes = async (parent, groupId, groupMat = IDENTITY_MAT, groupRotDeg = 0) => {
+      for (let i = 0; i < parent.childNodes.length; i++) {
+        const node2 = parent.childNodes[i];
+        if (node2.nodeType !== 1) continue;
+        const local = node2.localName;
+        if (local === "grpSp") {
+          const grpNv = node2.getElementsByTagNameNS(NS_P3, "cNvPr")[0];
+          const gId = grpNv?.getAttribute("id") ?? `group-${zOrder}`;
+          const grpSpPr = node2.getElementsByTagNameNS(NS_P3, "grpSpPr")[0];
+          const { mat: localMat, rotDeg: localRot } = buildGroupTransform(grpSpPr);
+          const composedMat = matMul(groupMat, localMat);
+          await collectShapes(node2, gId, composedMat, groupRotDeg + localRot);
+          continue;
+        }
+        if (local === "sp" || local === "cxnSp") {
+          const nv = node2.getElementsByTagNameNS(NS_P3, "nvSpPr")[0] ?? node2.getElementsByTagNameNS(NS_P3, "nvCxnSpPr")[0];
+          const cNvPr = nv?.getElementsByTagNameNS(NS_P3, "cNvPr")[0];
+          const id = cNvPr?.getAttribute("id") ?? String(zOrder);
+          const name = cNvPr?.getAttribute("name") ?? `Shape ${id}`;
+          const nvPr = nv?.getElementsByTagNameNS(NS_P3, "nvPr")[0];
+          const ph = nvPr?.getElementsByTagNameNS(NS_P3, "ph")[0];
+          const placeholder = ph ? {
+            type: ph.getAttribute("type") || "obj",
+            idx: ph.getAttribute("idx") ? Number.parseInt(ph.getAttribute("idx"), 10) : 0
+          } : void 0;
+          const spPr = node2.getElementsByTagNameNS(NS_P3, "spPr")[0];
+          const { bounds: ownBounds, rotationDeg: ownRot } = parseBounds(spPr);
+          const layoutPh = placeholder ? lookupPlaceholder(layoutPhMap, placeholder) : void 0;
+          const masterPh = placeholder ? lookupPlaceholder(masterPhMap, placeholder) : void 0;
+          const resolvedRawBounds = ownBounds ?? layoutPh?.bounds ?? masterPh?.bounds;
+          const boundsResolved = resolvedRawBounds !== void 0;
+          const rawBounds = resolvedRawBounds ?? { left: 0, top: 0, width: 0, height: 0 };
+          const { bounds, rotationDeg } = transformChildBounds(rawBounds, ownRot, groupMat, groupRotDeg);
+          const isTxBox = parseOoxmlBool(nv?.getElementsByTagNameNS(NS_P3, "cNvSpPr")[0]?.getAttribute("txBox")) === true;
+          const shapeType = local === "cxnSp" ? "line" : placeholder ? "placeholder" : isTxBox ? "textbox" : "shape";
+          const fill = parseFillElement(spPr, theme);
+          const line = parseLine(spPr, theme);
+          const txBody = node2.getElementsByTagNameNS(NS_P3, "txBody")[0];
+          const masterStyleEl = selectMasterTextStyle(masterDocEntry?.doc, placeholder?.type);
+          const text = parseTextBody(txBody, theme, {
+            presDefaultTextStyle,
+            masterStyleEl,
+            masterPhLstStyle: masterPh?.lstStyle,
+            layoutLstStyle: layoutPh?.lstStyle
+          });
+          shapes.push({
+            id,
+            name,
+            type: shapeType,
+            ...placeholder ? { placeholder } : {},
+            bounds,
+            boundsResolved,
+            rotationDeg,
+            zOrder: zOrder++,
+            ...groupId ? { groupId } : {},
+            fill,
+            ...line ? { line } : {},
+            ...text ? { text } : {}
+          });
+          continue;
+        }
+        if (local === "pic") {
+          const cNvPr = node2.getElementsByTagNameNS(NS_P3, "cNvPr")[0];
+          const id = cNvPr?.getAttribute("id") ?? String(zOrder);
+          const name = cNvPr?.getAttribute("name") ?? `Picture ${id}`;
+          const spPr = node2.getElementsByTagNameNS(NS_P3, "spPr")[0];
+          const { bounds: ownBounds, rotationDeg: ownRot } = parseBounds(spPr);
+          const boundsResolved = ownBounds !== void 0;
+          const rawBounds = ownBounds ?? { left: 0, top: 0, width: 0, height: 0 };
+          const { bounds, rotationDeg } = transformChildBounds(rawBounds, ownRot, groupMat, groupRotDeg);
+          shapes.push({
+            id,
+            name,
+            type: "picture",
+            bounds,
+            boundsResolved,
+            rotationDeg,
+            zOrder: zOrder++,
+            ...groupId ? { groupId } : {},
+            fill: { kind: "picture" }
+          });
+          continue;
+        }
+        if (local === "graphicFrame") {
+          const cNvPr = node2.getElementsByTagNameNS(NS_P3, "cNvPr")[0];
+          const id = cNvPr?.getAttribute("id") ?? String(zOrder);
+          const name = cNvPr?.getAttribute("name") ?? `Graphic ${id}`;
+          const xfrm = node2.getElementsByTagNameNS(NS_P3, "xfrm")[0];
+          const off = xfrm?.getElementsByTagNameNS(NS_A4, "off")[0];
+          const ext = xfrm?.getElementsByTagNameNS(NS_A4, "ext")[0];
+          const boundsResolved = Boolean(off && ext);
+          const rawBounds = {
+            left: off ? emuToPt(Number(off.getAttribute("x") ?? 0)) : 0,
+            top: off ? emuToPt(Number(off.getAttribute("y") ?? 0)) : 0,
+            width: ext ? Math.max(0, emuToPt(Number(ext.getAttribute("cx") ?? 0))) : 0,
+            height: ext ? Math.max(0, emuToPt(Number(ext.getAttribute("cy") ?? 0))) : 0
+          };
+          const rotAttr = xfrm?.getAttribute("rot");
+          const ownRot = rotAttr ? Number.parseInt(rotAttr, 10) / 6e4 : 0;
+          const { bounds, rotationDeg } = transformChildBounds(rawBounds, ownRot, groupMat, groupRotDeg);
+          const tbl = node2.getElementsByTagNameNS(NS_A4, "tbl")[0];
+          const chartRef = node2.getElementsByTagNameNS(NS_C, "chart")[0];
+          if (tbl) {
+            const trNodes = tbl.getElementsByTagNameNS(NS_A4, "tr");
+            const cells = [];
+            let cols = 0;
+            for (let r = 0; r < trNodes.length; r++) {
+              const tcNodes = trNodes[r].getElementsByTagNameNS(NS_A4, "tc");
+              cols = Math.max(cols, tcNodes.length);
+              const row = [];
+              for (let c = 0; c < tcNodes.length; c++) {
+                const tNodes = tcNodes[c].getElementsByTagNameNS(NS_A4, "t");
+                const parts = [];
+                for (let k = 0; k < tNodes.length; k++) parts.push(tNodes[k].textContent ?? "");
+                row.push(parts.join(""));
+              }
+              cells.push(row);
+            }
+            shapes.push({
+              id,
+              name,
+              type: "table",
+              bounds,
+              boundsResolved,
+              rotationDeg,
+              zOrder: zOrder++,
+              ...groupId ? { groupId } : {},
+              fill: { kind: "none" },
+              table: { rows: trNodes.length, cols, cells }
+            });
+          } else if (chartRef) {
+            const rId = chartRef.getAttributeNS(NS_R3, "id");
+            const rel = slideRels.find((r) => r.id === rId && r.type === REL_TYPE_CHART);
+            const chartXml = rel ? await zip.file(rel.target)?.async("string") ?? "" : "";
+            const chart = chartXml ? parseChartXml(chartXml, parser) : { chartType: "unknown", categories: [], series: [], supported: false, parseError: "Missing chart part" };
+            shapes.push({
+              id,
+              name,
+              type: "chart",
+              bounds,
+              boundsResolved,
+              rotationDeg,
+              zOrder: zOrder++,
+              ...groupId ? { groupId } : {},
+              fill: { kind: "none" },
+              chart
+            });
+          }
+        }
+      }
+    };
+    if (spTree) {
+      await collectShapes(spTree);
+    }
+    let notes;
+    const notesRel = slideRels.find((r) => r.type === REL_TYPE_NOTES);
+    const notesXml = notesRel ? await zip.file(notesRel.target)?.async("string") ?? "" : "";
+    if (notesXml) {
+      const notesDoc = parser.parseFromString(notesXml, "text/xml");
+      const spNodes = notesDoc.getElementsByTagNameNS(NS_P3, "sp");
+      const noteLines = [];
+      for (let i = 0; i < spNodes.length; i++) {
+        const ph = spNodes[i].getElementsByTagNameNS(NS_P3, "ph")[0];
+        if (ph?.getAttribute("type") === "body") {
+          const pNodes = spNodes[i].getElementsByTagNameNS(NS_A4, "p");
+          for (let j = 0; j < pNodes.length; j++) {
+            const tNodes = pNodes[j].getElementsByTagNameNS(NS_A4, "t");
+            const lineParts = [];
+            for (let k = 0; k < tNodes.length; k++) lineParts.push(tNodes[k].textContent ?? "");
+            noteLines.push(lineParts.join(""));
+          }
+        }
+      }
+      const joined = noteLines.join("\n").trim();
+      if (joined) notes = joined;
+    }
+    const depRoots = [
+      entry.slidePath,
+      ...layoutPartPath ? [layoutPartPath] : [],
+      ...masterPath ? [masterPath] : [],
+      ...masterPath && masterThemePaths.get(masterPath) ? [masterThemePaths.get(masterPath)] : []
+    ];
+    const transitiveDeps = await collectTransitiveDependencies(zip, depRoots, parser);
+    const contentHash = sha256([`dim:${slideWidth}x${slideHeight}`, presXml, ...transitiveDeps]);
+    slides.push({
+      slide: slideNumber,
+      id: entry.slideId,
+      layout: layoutName,
+      ...layoutType ? { layoutType } : {},
+      ...layoutPartPath ? { layoutPartPath } : {},
+      ...matchedLayout ? { layoutIndexInMaster: matchedLayout.layoutIndexInMaster } : {},
+      masterIndex,
+      hidden,
+      background,
+      shapes,
+      ...notes ? { notes } : {},
+      contentHash
+    });
+  }
+  for (const layout of layouts) {
+    const used = (layout.partPath ? slideUsageByLayoutKey.get(layout.partPath) : void 0) ?? slideUsageByLayoutKey.get(`${layout.masterIndex}:${layout.name}`);
+    if (used && used.length > 0) layout.usedBySlides = used;
+  }
+  const deckRevision = sha256([`dim:${slideWidth}x${slideHeight}`, presXml, ...slides.map((s) => s.contentHash ?? "")]);
+  return DeckModelSchema.parse({
+    source: options?.source ?? "file",
+    ...options?.filePath ? { filePath: options.filePath } : {},
+    revision: deckRevision,
+    slideWidth,
+    slideHeight,
+    themes,
+    theme: primaryTheme,
+    layouts,
+    slides
+  });
+}
+async function extractDeckModelFromBuffer(buf, options) {
+  if (buf.byteLength > MAX_ZIP_UNCOMPRESSED_BYTES) {
+    throw new Error(`PPTX file exceeds maximum allowed size (> ${MAX_ZIP_UNCOMPRESSED_BYTES} bytes)`);
+  }
+  const zip = await import_jszip5.default.loadAsync(buf);
+  return extractDeckModelFromZip(zip, options);
+}
+async function extractDeckModelFromFile(filePath) {
+  const st = (0, import_node_fs9.statSync)(filePath);
+  if (st.size > MAX_ZIP_UNCOMPRESSED_BYTES) {
+    throw new Error(`PPTX file exceeds maximum allowed size (${st.size} > ${MAX_ZIP_UNCOMPRESSED_BYTES} bytes)`);
+  }
+  const buf = (0, import_node_fs9.readFileSync)(filePath);
+  return extractDeckModelFromBuffer(buf, { filePath, source: "file", strict: true });
+}
+
+// server/v2/live-extractor.ts
+function parseSlideSelection(spec, totalSlides) {
+  if (spec === void 0) {
+    return Array.from({ length: totalSlides }, (_, i) => i + 1);
+  }
+  const selected = [];
+  const seen = /* @__PURE__ */ new Set();
+  const addSlide = (n) => {
+    if (!Number.isInteger(n) || n < 1 || n > totalSlides) {
+      throw new Error(
+        `INVALID_SLIDE_SELECTION: Slide ${n} is out of range (deck has ${totalSlides} slide${totalSlides === 1 ? "" : "s"}, 1-based).`
+      );
+    }
+    if (!seen.has(n)) {
+      seen.add(n);
+      selected.push(n);
+    }
+  };
+  if (Array.isArray(spec)) {
+    if (spec.length === 0) {
+      throw new Error("INVALID_SLIDE_SELECTION: slides array must not be empty");
+    }
+    for (const n of spec) addSlide(n);
+    return selected;
+  }
+  const trimmed = spec.trim();
+  if (!trimmed) {
+    throw new Error("INVALID_SLIDE_SELECTION: slides range string must not be empty");
+  }
+  for (const part of trimmed.split(",")) {
+    const token = part.trim();
+    if (!token) throw new Error(`INVALID_SLIDE_SELECTION: Empty segment in "${spec}"`);
+    const rangeMatch = /^(\d+)\s*-\s*(\d+)$/.exec(token);
+    if (rangeMatch) {
+      const start = Number.parseInt(rangeMatch[1], 10);
+      const end = Number.parseInt(rangeMatch[2], 10);
+      if (start > end) {
+        throw new Error(`INVALID_SLIDE_SELECTION: Invalid descending range "${token}"`);
+      }
+      for (let n = start; n <= end; n++) addSlide(n);
+    } else if (/^\d+$/.test(token)) {
+      addSlide(Number.parseInt(token, 10));
+    } else {
+      throw new Error(`INVALID_SLIDE_SELECTION: Unrecognized slide token "${token}"`);
+    }
+  }
+  return selected;
+}
+var LIVE_CANVAS_DIMENSIONS_CODE = `
+const pres = context.presentation;
+let slideWidth = null;
+let slideHeight = null;
+try {
+  pres.pageSetup?.load?.('slideWidth,slideHeight');
+  await context.sync();
+  if (typeof pres.pageSetup?.slideWidth === 'number' && pres.pageSetup.slideWidth > 0) {
+    slideWidth = pres.pageSetup.slideWidth;
+  }
+  if (typeof pres.pageSetup?.slideHeight === 'number' && pres.pageSetup.slideHeight > 0) {
+    slideHeight = pres.pageSetup.slideHeight;
+  }
+} catch (_e) {}
+return { slideWidth, slideHeight };
+`;
+var LIVE_EXPORT_OOXML_CODE = `
+if (typeof Office === 'undefined' || !Office?.context?.document || typeof Office.context.document.getFileAsync !== 'function') {
+  return { supported: false, reason: 'Office.context.document.getFileAsync is not available on this host' };
+}
+return new Promise(function(resolve, reject) {
+  Office.context.document.getFileAsync(Office.FileType.Compressed, { sliceSize: 4194304 }, function(result) {
+    if (result.status !== Office.AsyncResultStatus.Succeeded) {
+      reject(new Error(result.error?.message || 'getFileAsync failed'));
+      return;
+    }
+    var file = result.value;
+    var sliceCount = file.sliceCount;
+    var sliceData = [];
+    var totalSize = 0;
+    function getNextSlice(index) {
+      if (index >= sliceCount) {
+        file.closeAsync();
+        var combined = new Uint8Array(totalSize);
+        var offset = 0;
+        for (var i = 0; i < sliceData.length; i++) {
+          var arr = new Uint8Array(sliceData[i]);
+          combined.set(arr, offset);
+          offset += arr.length;
+        }
+        var binary = '';
+        var chunk = 8192;
+        for (var j = 0; j < combined.length; j += chunk) {
+          binary += String.fromCharCode.apply(null, combined.subarray(j, Math.min(j + chunk, combined.length)));
+        }
+        resolve({ supported: true, base64: btoa(binary) });
+        return;
+      }
+      file.getSliceAsync(index, function(sliceResult) {
+        if (sliceResult.status !== Office.AsyncResultStatus.Succeeded) {
+          file.closeAsync();
+          reject(new Error(sliceResult.error?.message || 'getSliceAsync failed'));
+          return;
+        }
+        sliceData.push(sliceResult.value.data);
+        totalSize += sliceResult.value.data.length;
+        getNextSlice(index + 1);
+      });
+    }
+    getNextSlice(0);
+  });
+});
+`;
+var LIVE_READ_DECK_CODE = `
+const pres = context.presentation;
+const slides = pres.slides;
+slides.load('items');
+await context.sync();
+
+let slideWidth = null;
+let slideHeight = null;
+try {
+  pres.pageSetup?.load?.('slideWidth,slideHeight');
+  await context.sync();
+  if (typeof pres.pageSetup?.slideWidth === 'number' && pres.pageSetup.slideWidth > 0) {
+    slideWidth = pres.pageSetup.slideWidth;
+  }
+  if (typeof pres.pageSetup?.slideHeight === 'number' && pres.pageSetup.slideHeight > 0) {
+    slideHeight = pres.pageSetup.slideHeight;
+  }
+} catch (_e) {}
+
+const layouts = [];
+try {
+  const masters = pres.slideMasters;
+  if (masters && typeof masters.load === 'function') {
+    masters.load('items/id,items/name,items/layouts/items/id,items/layouts/items/name');
+    await context.sync();
+    let globalIdx = 0;
+    for (let m = 0; m < masters.items.length; m++) {
+      const master = masters.items[m];
+      const masterLayouts = master.layouts?.items || [];
+      for (let l = 0; l < masterLayouts.length; l++) {
+        layouts.push({
+          index: globalIdx++,
+          masterIndex: m,
+          layoutIndexInMaster: l,
+          id: masterLayouts[l].id,
+          name: masterLayouts[l].name || ('Layout ' + (l + 1)),
+        });
+      }
+    }
+  }
+} catch (_e) {}
+
+const outSlides = [];
+for (let i = 0; i < slides.items.length; i++) {
+  const s = slides.items[i];
+  s.load('id');
+  if (s.layout && typeof s.layout.load === 'function') s.layout.load('name');
+  if (s.background?.fill && typeof s.background.fill.load === 'function') {
+    try { s.background.fill.load('foregroundColor,type'); } catch (_e) {}
+  }
+  s.shapes.load('items/id,items/name,items/type,items/left,items/top,items/width,items/height,items/rotation');
+  await context.sync();
+
+  const rawShapes = [];
+  for (let j = 0; j < s.shapes.items.length; j++) {
+    const sh = s.shapes.items[j];
+    let fillColor = null;
+    let fillType = 'unknown';
+    try {
+      sh.fill?.load?.('foregroundColor,type');
+    } catch (_e) {}
+    let tf = null;
+    try {
+      tf = typeof sh.getTextFrameOrNullObject === 'function' ? sh.getTextFrameOrNullObject() : sh.textFrame;
+      tf?.load?.('isNullObject');
+    } catch (_e) {}
+    let phType = null;
+    try {
+      if (sh.placeholderFormat && typeof sh.placeholderFormat.load === 'function') {
+        sh.placeholderFormat.load('type');
+      }
+    } catch (_e) {}
+    await context.sync();
+
+    try {
+      if (sh.placeholderFormat && typeof sh.placeholderFormat.type === 'string' && sh.placeholderFormat.type) {
+        phType = sh.placeholderFormat.type;
+      }
+    } catch (_e) {}
+
+    try {
+      if (sh.fill?.foregroundColor) {
+        fillColor = sh.fill.foregroundColor;
+        fillType = 'solid';
+      } else if (sh.fill?.type) {
+        fillType = String(sh.fill.type).toLowerCase();
+      } else {
+        fillType = 'none';
+      }
+    } catch (_e) {}
+
+    let text = null;
+    let font = null;
+    if (tf && !tf.isNullObject && tf.textRange) {
+      try {
+        tf.textRange.load('text');
+        tf.textRange.font?.load?.('size,bold,italic,color,name');
+        await context.sync();
+        text = typeof tf.textRange.text === 'string' ? tf.textRange.text : '';
+        font = {
+          size: tf.textRange.font?.size,
+          bold: tf.textRange.font?.bold,
+          italic: tf.textRange.font?.italic,
+          color: tf.textRange.font?.color,
+          name: tf.textRange.font?.name,
+        };
+      } catch (_e) {}
+    }
+
+    let tableCells = null;
+    if (String(sh.type || '').toLowerCase().includes('table') && sh.table) {
+      try {
+        sh.table.load('rowCount,columnCount,values');
+        await context.sync();
+        if (Array.isArray(sh.table.values)) {
+          tableCells = {
+            rows: Number(sh.table.rowCount || sh.table.values.length),
+            cols: Number(sh.table.columnCount || (sh.table.values[0]?.length || 0)),
+            cells: sh.table.values,
+          };
+        }
+      } catch (_e) {}
+    }
+
+    rawShapes.push({
+      id: String(sh.id),
+      name: String(sh.name || ('Shape ' + (j + 1))),
+      type: String(sh.type || 'GeometricShape'),
+      left: typeof sh.left === 'number' && Number.isFinite(sh.left) ? sh.left : null,
+      top: typeof sh.top === 'number' && Number.isFinite(sh.top) ? sh.top : null,
+      width: typeof sh.width === 'number' && Number.isFinite(sh.width) ? sh.width : null,
+      height: typeof sh.height === 'number' && Number.isFinite(sh.height) ? sh.height : null,
+      rotation: typeof sh.rotation === 'number' && Number.isFinite(sh.rotation) ? sh.rotation : null,
+      placeholderType: phType,
+      zOrder: j,
+      fillColor,
+      fillType,
+      text,
+      font,
+      table: tableCells,
+    });
+  }
+
+  let bgColor = null;
+  let bgFillType = null;
+  try {
+    if (s.background?.fill?.foregroundColor) {
+      bgColor = s.background.fill.foregroundColor;
+      bgFillType = 'solid';
+    } else if (s.background?.fill?.type) {
+      bgFillType = String(s.background.fill.type).toLowerCase();
+    }
+  } catch (_e) {}
+
+  outSlides.push({
+    slide: i + 1,
+    id: String(s.id || ('slide-' + (i + 1))),
+    layoutName: String(s.layout?.name || 'Blank'),
+    bgColor,
+    bgFillType,
+    shapes: rawShapes,
+  });
+}
+
+let ooxmlBase64 = null;
+let ooxmlConsistent = false;
+if (typeof Office !== 'undefined' && Office?.context?.document && typeof Office.context.document.getFileAsync === 'function') {
+  try {
+    ooxmlBase64 = await new Promise(function(resolveOoxml, rejectOoxml) {
+      Office.context.document.getFileAsync(Office.FileType.Compressed, { sliceSize: 4194304 }, function(result) {
+        if (result.status !== Office.AsyncResultStatus.Succeeded) {
+          rejectOoxml(new Error(result.error?.message || 'getFileAsync failed'));
+          return;
+        }
+        var file = result.value;
+        var sliceCount = file.sliceCount;
+        var sliceData = [];
+        var totalSize = 0;
+        function nextSlice(idx) {
+          if (idx >= sliceCount) {
+            file.closeAsync();
+            var combined = new Uint8Array(totalSize);
+            var offset = 0;
+            for (var k = 0; k < sliceData.length; k++) {
+              var arr = new Uint8Array(sliceData[k]);
+              combined.set(arr, offset);
+              offset += arr.length;
+            }
+            var binary = '';
+            var chunk = 8192;
+            for (var j = 0; j < combined.length; j += chunk) {
+              binary += String.fromCharCode.apply(null, combined.subarray(j, Math.min(j + chunk, combined.length)));
+            }
+            resolveOoxml(btoa(binary));
+            return;
+          }
+          file.getSliceAsync(idx, function(sr) {
+            if (sr.status !== Office.AsyncResultStatus.Succeeded) {
+              file.closeAsync();
+              rejectOoxml(new Error(sr.error?.message || 'getSliceAsync failed'));
+              return;
+            }
+            sliceData.push(sr.value.data);
+            totalSize += sr.value.data.length;
+            nextSlice(idx + 1);
+          });
+        }
+        nextSlice(0);
+      });
+    });
+    // Verify slide list & ordering did not mutate while getFileAsync streamed slices
+    const verifySlides = pres.slides;
+    verifySlides.load('items');
+    await context.sync();
+    ooxmlConsistent =
+      verifySlides.items.length === outSlides.length &&
+      verifySlides.items.every((sl, idx) => String(sl.id || ('slide-' + (idx + 1))) === outSlides[idx].id);
+  } catch (_e) {
+    ooxmlBase64 = null;
+    ooxmlConsistent = false;
+  }
+}
+
+return { slideWidth, slideHeight, layouts, slides: outSlides, ooxmlBase64, ooxmlConsistent };
+`;
+function tryNormalizeHex(raw) {
+  if (!raw || typeof raw !== "string") return null;
+  const cleaned = raw.trim();
+  if (/^#?[0-9a-fA-F]{6}$/.test(cleaned)) {
+    return normalizeHex(cleaned);
+  }
+  return null;
+}
+function mapLiveFill(fillType, fillColor) {
+  const hex3 = tryNormalizeHex(fillColor);
+  if (hex3) {
+    return { kind: "solid", color: { status: "resolved", hex: hex3, alpha: 1 } };
+  }
+  const t = (fillType ?? "").toLowerCase();
+  if (t === "none" || t === "nofill") return { kind: "none" };
+  if (t.includes("gradient")) return { kind: "gradient" };
+  if (t.includes("picture") || t.includes("image")) return { kind: "picture" };
+  if (t.includes("pattern")) return { kind: "pattern" };
+  if (!t || t === "unknown") {
+    return { kind: "unknown", reason: "Live Office.js host did not report fill" };
+  }
+  return { kind: "inherited" };
+}
+function mapLiveShapeType(raw) {
+  const lower = raw.toLowerCase();
+  if (lower.includes("table")) return "table";
+  if (lower.includes("chart")) return "chart";
+  if (lower.includes("image") || lower.includes("picture")) return "picture";
+  if (lower.includes("line")) return "line";
+  if (lower.includes("group")) return "group";
+  if (lower.includes("placeholder")) return "placeholder";
+  if (lower.includes("text")) return "textbox";
+  if (lower.includes("geometric") || lower.includes("rect") || lower.includes("auto")) return "shape";
+  return "other";
+}
+async function exportLiveOoxmlBuffer(bridge, presentationId) {
+  try {
+    const res = await bridge.sendCommand("executeCode", { code: LIVE_EXPORT_OOXML_CODE }, presentationId, 6e4);
+    const data = res.data;
+    if (data?.supported && typeof data.base64 === "string" && data.base64.length > 0) {
+      return {
+        buffer: Buffer.from(data.base64, "base64"),
+        presentationId: res.presentationId,
+        revision: res.revision
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+async function queryLiveCanvasDimensions(bridge, presentationId) {
+  const res = await bridge.sendCommand("executeCode", { code: LIVE_CANVAS_DIMENSIONS_CODE }, presentationId);
+  const payload = res.data ?? {};
+  if (typeof payload.slideWidth === "number" && payload.slideWidth > 0 && typeof payload.slideHeight === "number" && payload.slideHeight > 0) {
+    return {
+      presentationId: res.presentationId,
+      slideWidth: payload.slideWidth,
+      slideHeight: payload.slideHeight,
+      revision: res.revision
+    };
+  }
+  const exported = await exportLiveOoxmlBuffer(bridge, res.presentationId);
+  if (exported) {
+    const ooxmlDeck = await extractDeckModelFromBuffer(exported.buffer, { source: "live", strict: true });
+    return {
+      presentationId: res.presentationId,
+      slideWidth: ooxmlDeck.slideWidth,
+      slideHeight: ooxmlDeck.slideHeight,
+      revision: res.revision
+    };
+  }
+  throw new Error(
+    `CANVAS_DIMENSIONS_UNAVAILABLE: Target presentation "${res.presentationId}" did not report slideWidth/slideHeight via pageSetup or OOXML export.`
+  );
+}
+async function readLiveDeckModel(bridge, presentationId) {
+  const res = await bridge.sendCommand("executeCode", { code: LIVE_READ_DECK_CODE }, presentationId);
+  const payload = res.data ?? {};
+  const revisionStr = `live-r${res.revision}`;
+  const presentations = await bridge.listPresentations().catch(() => []);
+  const match = presentations.find((p) => p.presentationId === res.presentationId);
+  if (typeof payload.ooxmlBase64 === "string" && payload.ooxmlBase64.length > 0 && payload.ooxmlConsistent !== false) {
+    try {
+      const ooxmlDeck = await extractDeckModelFromBuffer(Buffer.from(payload.ooxmlBase64, "base64"), {
+        ...match?.filePath ? { filePath: match.filePath } : {},
+        source: "live",
+        strict: true
+      });
+      const officeSlides = payload.slides ?? [];
+      if (ooxmlDeck.slides.length === officeSlides.length) {
+        const mergedSlides = ooxmlDeck.slides.map((s, idx) => ({
+          ...s,
+          // Preserve live Office.js slide.id so deck_edit / deck_exec slideId targeting matches host
+          id: officeSlides[idx]?.id ?? s.id,
+          notesResolved: true
+        }));
+        const mergedDeck = DeckModelSchema.parse({
+          ...ooxmlDeck,
+          source: "live",
+          revision: revisionStr,
+          slides: mergedSlides,
+          canvasDimensionsResolved: true,
+          themeResolved: true,
+          placeholdersResolved: true
+        });
+        return {
+          deck: mergedDeck,
+          presentationId: res.presentationId,
+          revision: res.revision,
+          extractionMode: "live-ooxml+officejs"
+        };
+      }
+    } catch {
+    }
+  }
+  const widthKnown = typeof payload.slideWidth === "number" && payload.slideWidth > 0;
+  const heightKnown = typeof payload.slideHeight === "number" && payload.slideHeight > 0;
+  const canvasDimensionsResolved = widthKnown && heightKnown;
+  const slideWidth = widthKnown ? payload.slideWidth : 960;
+  const slideHeight = heightKnown ? payload.slideHeight : 540;
+  const layouts = (payload.layouts ?? []).map((l) => ({
+    index: l.index,
+    masterIndex: l.masterIndex,
+    layoutIndexInMaster: l.layoutIndexInMaster,
+    name: l.name,
+    placeholders: []
+  }));
+  const slides = (payload.slides ?? []).map((s, idx) => {
+    const bgHex = tryNormalizeHex(s.bgColor);
+    const background = bgHex ? { kind: "solid", color: { status: "resolved", hex: bgHex, alpha: 1 } } : s.bgFillType ? mapLiveFill(s.bgFillType, null) : { kind: "unknown", reason: "Live Office.js host did not report slide background fill" };
+    const shapes = (s.shapes ?? []).map((sh, sIdx) => {
+      const fontColorHex = tryNormalizeHex(sh.font?.color);
+      const textModel = typeof sh.text === "string" ? {
+        fullText: sh.text,
+        paragraphs: sh.text.split("\n").map((line) => ({
+          text: line,
+          level: 0,
+          runs: [
+            {
+              text: line,
+              ...typeof sh.font?.size === "number" ? { fontSizePt: sh.font.size } : {},
+              ...typeof sh.font?.name === "string" && sh.font.name ? { fontFamily: sh.font.name } : {},
+              ...typeof sh.font?.bold === "boolean" ? { bold: sh.font.bold } : {},
+              ...typeof sh.font?.italic === "boolean" ? { italic: sh.font.italic } : {},
+              color: fontColorHex ? { status: "resolved", hex: fontColorHex, alpha: 1 } : { status: "unresolved", reason: "Live host did not return hex font color" }
+            }
+          ]
+        }))
+      } : void 0;
+      const boundsKnown = typeof sh.left === "number" && Number.isFinite(sh.left) && typeof sh.top === "number" && Number.isFinite(sh.top) && typeof sh.width === "number" && Number.isFinite(sh.width) && typeof sh.height === "number" && Number.isFinite(sh.height);
+      const rotationKnown = typeof sh.rotation === "number" && Number.isFinite(sh.rotation);
+      return {
+        id: sh.id,
+        name: sh.name,
+        type: mapLiveShapeType(sh.type),
+        ...sh.placeholderType ? { placeholder: { type: sh.placeholderType, idx: 0 } } : {},
+        bounds: boundsKnown ? {
+          left: sh.left,
+          top: sh.top,
+          width: Math.max(0, sh.width),
+          height: Math.max(0, sh.height)
+        } : { left: 0, top: 0, width: 0, height: 0 },
+        boundsResolved: boundsKnown,
+        rotationDeg: rotationKnown ? sh.rotation : 0,
+        rotationResolved: rotationKnown,
+        zOrder: typeof sh.zOrder === "number" ? sh.zOrder : sIdx,
+        fill: mapLiveFill(sh.fillType, sh.fillColor),
+        ...textModel ? { text: textModel } : {},
+        ...sh.table ? { table: sh.table } : {}
+      };
+    });
+    const contentHash = (0, import_node_crypto5.createHash)("sha256").update(JSON.stringify({ revision: revisionStr, slideWidth, slideHeight, background, shapes })).digest("hex");
+    return {
+      slide: idx + 1,
+      id: s.id,
+      layout: s.layoutName ?? "Blank",
+      masterIndex: 0,
+      masterIndexResolved: false,
+      hidden: false,
+      hiddenResolved: false,
+      background,
+      shapes,
+      notesResolved: false,
+      contentHash
+    };
+  });
+  const deck = DeckModelSchema.parse({
+    source: "live",
+    ...match?.filePath ? { filePath: match.filePath } : {},
+    revision: revisionStr,
+    slideWidth,
+    slideHeight,
+    canvasDimensionsResolved,
+    themes: [{ ...DEFAULT_THEME }],
+    theme: { ...DEFAULT_THEME },
+    themeResolved: false,
+    placeholdersResolved: false,
+    layouts,
+    slides
+  });
+  return {
+    deck,
+    presentationId: res.presentationId,
+    revision: res.revision,
+    extractionMode: "officejs-only"
+  };
+}
+async function captureLiveSlidePngBase64(bridge, presentationId, slideNumber, width) {
+  if (!Number.isInteger(slideNumber) || slideNumber < 1) {
+    throw new Error(`INVALID_SLIDE_NUMBER: Expected positive integer slideNumber, got ${slideNumber}`);
+  }
+  const safeWidth = Math.min(3840, Math.max(160, Math.round(width)));
+  const code = `
+const slides = context.presentation.slides;
+slides.load('items');
+await context.sync();
+const target = slides.items[${slideNumber - 1}];
+if (!target) throw new Error('Slide ${slideNumber} not found');
+if (typeof target.getImageAsBase64 !== 'function') {
+  throw new Error('PowerPointApi 1.8 slide.getImageAsBase64 is not supported on this host');
+}
+const img = target.getImageAsBase64({ width: ${safeWidth} });
+await context.sync();
+return img.value;
+`;
+  const res = await bridge.sendCommand("executeCode", { code }, presentationId);
+  if (typeof res.data !== "string" || res.data.length === 0) {
+    throw new Error(`EMPTY_LIVE_CAPTURE: Live PowerPoint returned empty image for slide ${slideNumber}`);
+  }
+  return res.data;
+}
+async function loadDeckFromTarget(bridge, target) {
+  if (target?.filePath) {
+    const resolved = (0, import_node_path4.resolve)(target.filePath);
+    const canonPath = (0, import_node_fs10.existsSync)(resolved) ? (0, import_node_fs10.realpathSync)(resolved) : resolved;
+    const deck = await extractDeckModelFromFile(canonPath);
+    return {
+      source: "file",
+      deckKey: `file:${canonPath}`,
+      deck,
+      filePath: canonPath,
+      extractionMode: "file-ooxml"
+    };
+  }
+  const live = await readLiveDeckModel(bridge, target?.presentationId);
+  return {
+    source: "live",
+    deckKey: `live:${live.presentationId}`,
+    deck: live.deck,
+    presentationId: live.presentationId,
+    liveRevisionNumber: live.revision,
+    extractionMode: live.extractionMode
+  };
+}
+
+// server/v2/patcher.ts
+var import_node_crypto6 = require("node:crypto");
+var import_node_fs11 = require("node:fs");
+var import_node_path5 = require("node:path");
+var import_xmldom5 = __toESM(require_lib(), 1);
+var import_jszip6 = __toESM(require_lib4(), 1);
+var NS_P4 = "http://schemas.openxmlformats.org/presentationml/2006/main";
+var NS_A5 = "http://schemas.openxmlformats.org/drawingml/2006/main";
+var NS_R4 = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+var NS_RELS4 = "http://schemas.openxmlformats.org/package/2006/relationships";
+var REL_TYPE_MASTER2 = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster";
+var REL_TYPE_THEME2 = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme";
+var VALID_THEME_COLOR_SLOTS = [
+  "dk1",
+  "lt1",
+  "dk2",
+  "lt2",
+  "accent1",
+  "accent2",
+  "accent3",
+  "accent4",
+  "accent5",
+  "accent6",
+  "hlink",
+  "folHlink"
+];
+var ThemeColorSlotSchema = external_exports.enum(VALID_THEME_COLOR_SLOTS);
+var DeckPatchOpSchema = external_exports.discriminatedUnion("op", [
+  external_exports.object({ op: external_exports.literal("hideSlide"), slide: external_exports.number().int().min(1) }),
+  external_exports.object({ op: external_exports.literal("unhideSlide"), slide: external_exports.number().int().min(1) }),
+  external_exports.object({
+    op: external_exports.literal("setThemeColors"),
+    masterIndex: external_exports.number().int().min(0).default(0),
+    colors: external_exports.record(external_exports.string(), HexColorSchema).refine((rec) => Object.keys(rec).length > 0, "setThemeColors requires at least one color slot").refine(
+      (rec) => Object.keys(rec).every((k) => VALID_THEME_COLOR_SLOTS.includes(k)),
+      `setThemeColors keys must be valid OOXML color slots (${VALID_THEME_COLOR_SLOTS.join(", ")})`
+    )
+  }),
+  external_exports.object({
+    op: external_exports.literal("setThemeFonts"),
+    masterIndex: external_exports.number().int().min(0).default(0),
+    major: external_exports.string().min(1).optional(),
+    minor: external_exports.string().min(1).optional()
+  })
+]);
+function canonicalExistingPath(p) {
+  return (0, import_node_fs11.realpathSync)((0, import_node_path5.resolve)(p));
+}
+function canonicalTargetPath(p) {
+  const abs = (0, import_node_path5.resolve)(p);
+  if ((0, import_node_fs11.existsSync)(abs)) {
+    return (0, import_node_fs11.realpathSync)(abs);
+  }
+  const parent = (0, import_node_path5.dirname)(abs);
+  if (!(0, import_node_fs11.existsSync)(parent)) {
+    throw new Error(`OUTPUT_DIR_NOT_FOUND: Destination directory "${parent}" does not exist`);
+  }
+  return (0, import_node_path5.join)((0, import_node_fs11.realpathSync)(parent), (0, import_node_path5.basename)(abs));
+}
+function defaultPatchedPath(sourcePath) {
+  const ext = (0, import_node_path5.extname)(sourcePath);
+  if (!ext) {
+    return `${sourcePath}.patched.pptx`;
+  }
+  const stem = sourcePath.slice(0, sourcePath.length - ext.length);
+  return `${stem}.patched${ext}`;
+}
+function normalizeRelTarget(basePartPath, target) {
+  if (target.startsWith("/")) return target.slice(1);
+  const dir = basePartPath.split("/").slice(0, -1);
+  for (const seg of target.split("/")) {
+    if (seg === "" || seg === ".") continue;
+    if (seg === "..") dir.pop();
+    else dir.push(seg);
+  }
+  return dir.join("/");
+}
+function relsPathFor2(partPath) {
+  const idx = partPath.lastIndexOf("/");
+  if (idx === -1) return `_rels/${partPath}.rels`;
+  return `${partPath.slice(0, idx)}/_rels/${partPath.slice(idx + 1)}.rels`;
+}
+async function resolveThemePathForMaster(zip, masterIndex, parser) {
+  const presXml = await zip.file("ppt/presentation.xml")?.async("string");
+  if (!presXml) throw new Error("THEME_NOT_FOUND: Missing ppt/presentation.xml");
+  const presDoc = parser.parseFromString(presXml, "text/xml");
+  const presRelsXml = await zip.file(relsPathFor2("ppt/presentation.xml"))?.async("string");
+  const presRelMap = /* @__PURE__ */ new Map();
+  if (presRelsXml) {
+    const rDoc = parser.parseFromString(presRelsXml, "text/xml");
+    const rels = rDoc.getElementsByTagNameNS(NS_RELS4, "Relationship");
+    for (let i = 0; i < rels.length; i++) {
+      const id = rels[i].getAttribute("Id") ?? "";
+      const type = rels[i].getAttribute("Type") ?? "";
+      const target = rels[i].getAttribute("Target") ?? "";
+      if (id && target) presRelMap.set(id, { type, target: normalizeRelTarget("ppt/presentation.xml", target) });
+    }
+  }
+  const orderedMasters = [];
+  const masterIdLst = presDoc.getElementsByTagNameNS(NS_P4, "sldMasterIdLst")[0];
+  if (masterIdLst) {
+    const ids = masterIdLst.getElementsByTagNameNS(NS_P4, "sldMasterId");
+    for (let i = 0; i < ids.length; i++) {
+      const rId = ids[i].getAttributeNS(NS_R4, "id") ?? ids[i].getAttribute("r:id") ?? "";
+      const rel = presRelMap.get(rId);
+      if (rel && rel.type === REL_TYPE_MASTER2) orderedMasters.push(rel.target);
+    }
+  }
+  const masterPath = orderedMasters[masterIndex];
+  if (!masterPath) {
+    throw new Error(
+      `MASTER_OUT_OF_RANGE: Slide master index ${masterIndex} not found (deck has ${orderedMasters.length} master(s))`
+    );
+  }
+  const mRelsXml = await zip.file(relsPathFor2(masterPath))?.async("string");
+  if (!mRelsXml) throw new Error(`THEME_NOT_FOUND: Missing relationships for master "${masterPath}"`);
+  const mRelsDoc = parser.parseFromString(mRelsXml, "text/xml");
+  const mRels = mRelsDoc.getElementsByTagNameNS(NS_RELS4, "Relationship");
+  for (let i = 0; i < mRels.length; i++) {
+    if (mRels[i].getAttribute("Type") === REL_TYPE_THEME2) {
+      const target = mRels[i].getAttribute("Target") ?? "";
+      const themePath = normalizeRelTarget(masterPath, target);
+      if (zip.file(themePath)) return themePath;
+    }
+  }
+  throw new Error(`THEME_NOT_FOUND: Master "${masterPath}" has no valid theme relationship`);
+}
+function writeTempFileExclusive(tmpPath, data, mode) {
+  const fd = (0, import_node_fs11.openSync)(tmpPath, import_node_fs11.constants.O_CREAT | import_node_fs11.constants.O_EXCL | import_node_fs11.constants.O_WRONLY, mode);
+  try {
+    let offset = 0;
+    while (offset < data.byteLength) {
+      const written = (0, import_node_fs11.writeSync)(fd, data, offset, data.byteLength - offset);
+      if (written <= 0) throw new Error("Short write while creating temp patch file");
+      offset += written;
+    }
+  } finally {
+    (0, import_node_fs11.closeSync)(fd);
+  }
+}
+async function patchPptxDeck(options) {
+  const { filePath, ops, inPlace = false, overwriteExisting = false, activeLiveFilePaths = [] } = options;
+  if (!(0, import_node_fs11.existsSync)(filePath)) {
+    throw new Error(`FILE_NOT_FOUND: "${filePath}" does not exist`);
+  }
+  if (ops.length === 0) {
+    throw new Error("INVALID_PATCH: ops array must not be empty");
+  }
+  const parsedOps = ops.map((o) => DeckPatchOpSchema.parse(o));
+  for (const op of parsedOps) {
+    if (op.op === "setThemeFonts" && !op.major && !op.minor) {
+      throw new Error("INVALID_PATCH: setThemeFonts requires major and/or minor font family");
+    }
+  }
+  const sourceCanon = canonicalExistingPath(filePath);
+  const rawTarget = inPlace ? sourceCanon : options.outputPath ?? defaultPatchedPath(filePath);
+  const targetCanon = canonicalTargetPath(rawTarget);
+  const replacesSource = targetCanon === sourceCanon;
+  if (replacesSource && !inPlace) {
+    throw new Error(
+      `OVERWRITE_REQUIRES_IN_PLACE: Effective destination "${targetCanon}" resolves to the source file "${sourceCanon}". Set inPlace: true explicitly to overwrite the source.`
+    );
+  }
+  const liveCanonSet = /* @__PURE__ */ new Set();
+  for (const p of activeLiveFilePaths) {
+    try {
+      liveCanonSet.add(canonicalExistingPath(p));
+    } catch {
+      liveCanonSet.add((0, import_node_path5.resolve)(p));
+    }
+  }
+  if (liveCanonSet.has(targetCanon)) {
+    throw new Error(
+      `LIVE_FILE_CONFLICT: Destination "${targetCanon}" is currently open in live PowerPoint. Close it first or write to a different outputPath.`
+    );
+  }
+  if (!replacesSource && (0, import_node_fs11.existsSync)(targetCanon) && !overwriteExisting) {
+    throw new Error(
+      `DESTINATION_EXISTS: Output file "${targetCanon}" already exists. Pass overwriteExisting: true or choose a different outputPath.`
+    );
+  }
+  const beforeStat = (0, import_node_fs11.statSync)(sourceCanon);
+  if (beforeStat.size > 100 * 1024 * 1024) {
+    throw new Error(`PPTX_TOO_LARGE: "${filePath}" exceeds 100 MiB size limit`);
+  }
+  const rawBytes = (0, import_node_fs11.readFileSync)(sourceCanon);
+  const zip = await import_jszip6.default.loadAsync(rawBytes);
+  await validateZipLimits(zip);
+  const parser = new import_xmldom5.DOMParser();
+  const serializer = new import_xmldom5.XMLSerializer();
+  const orderedSlides = await resolveOrderedSlidePaths(zip, parser);
+  for (const op of parsedOps) {
+    if (op.op === "hideSlide" || op.op === "unhideSlide") {
+      const entry = orderedSlides[op.slide - 1];
+      if (!entry) {
+        throw new Error(
+          `SLIDE_OUT_OF_RANGE: Slide ${op.slide} does not exist (deck has ${orderedSlides.length} slides)`
+        );
+      }
+      const f = zip.file(entry.slidePath);
+      if (!f) throw new Error(`Missing slide part "${entry.slidePath}"`);
+      const doc = parser.parseFromString(await f.async("string"), "text/xml");
+      const sld = doc.getElementsByTagNameNS(NS_P4, "sld")[0];
+      if (!sld) throw new Error(`Malformed slide XML in "${entry.slidePath}"`);
+      if (op.op === "hideSlide") {
+        sld.setAttribute("show", "0");
+      } else {
+        sld.removeAttribute("show");
+      }
+      zip.file(entry.slidePath, serializer.serializeToString(doc));
+    } else if (op.op === "setThemeColors" || op.op === "setThemeFonts") {
+      const themePath = await resolveThemePathForMaster(zip, op.masterIndex, parser);
+      const doc = parser.parseFromString(await zip.file(themePath).async("string"), "text/xml");
+      if (op.op === "setThemeColors") {
+        const clrScheme = doc.getElementsByTagNameNS(NS_A5, "clrScheme")[0];
+        if (!clrScheme) throw new Error("THEME_MALFORMED: Missing <a:clrScheme>");
+        for (const [slot, rawHex] of Object.entries(op.colors)) {
+          const hex3 = normalizeHex(rawHex);
+          if (!hex3) throw new Error(`Invalid hex color "${rawHex}" for slot "${slot}"`);
+          const slotEl = clrScheme.getElementsByTagNameNS(NS_A5, slot)[0];
+          if (!slotEl) {
+            throw new Error(`THEME_SLOT_NOT_FOUND: Color slot "${slot}" not found in ${themePath}`);
+          }
+          while (slotEl.firstChild) slotEl.removeChild(slotEl.firstChild);
+          const srgb = doc.createElementNS(NS_A5, "a:srgbClr");
+          srgb.setAttribute("val", hex3.slice(1));
+          slotEl.appendChild(srgb);
+        }
+      } else {
+        const fontScheme = doc.getElementsByTagNameNS(NS_A5, "fontScheme")[0];
+        if (!fontScheme) throw new Error("THEME_MALFORMED: Missing <a:fontScheme>");
+        if (op.major) {
+          const latin = fontScheme.getElementsByTagNameNS(NS_A5, "majorFont")[0]?.getElementsByTagNameNS(NS_A5, "latin")[0];
+          if (!latin) throw new Error(`THEME_MALFORMED: Missing <a:majorFont><a:latin> in ${themePath}`);
+          latin.setAttribute("typeface", op.major);
+        }
+        if (op.minor) {
+          const latin = fontScheme.getElementsByTagNameNS(NS_A5, "minorFont")[0]?.getElementsByTagNameNS(NS_A5, "latin")[0];
+          if (!latin) throw new Error(`THEME_MALFORMED: Missing <a:minorFont><a:latin> in ${themePath}`);
+          latin.setAttribute("typeface", op.minor);
+        }
+      }
+      zip.file(themePath, serializer.serializeToString(doc));
+    }
+  }
+  const outBuf = await zip.generateAsync({ type: "nodebuffer" });
+  const verifyZip = await import_jszip6.default.loadAsync(outBuf);
+  const verifiedDeck = await extractDeckModelFromZip(verifyZip, {
+    filePath: targetCanon,
+    source: "file",
+    strict: true
+  });
+  if (verifiedDeck.slides.length !== orderedSlides.length) {
+    throw new Error(
+      `PATCH_POSTCONDITION_FAILED: Slide count changed (${orderedSlides.length} -> ${verifiedDeck.slides.length})`
+    );
+  }
+  for (const op of parsedOps) {
+    if (op.op === "hideSlide" || op.op === "unhideSlide") {
+      const s = verifiedDeck.slides[op.slide - 1];
+      const expectedHidden = op.op === "hideSlide";
+      if (!s || s.hidden !== expectedHidden) {
+        throw new Error(`PATCH_POSTCONDITION_FAILED: Slide ${op.slide} hidden state did not update`);
+      }
+    } else if (op.op === "setThemeColors") {
+      const th = verifiedDeck.themes[op.masterIndex];
+      if (!th) throw new Error(`PATCH_POSTCONDITION_FAILED: Theme for master ${op.masterIndex} missing`);
+      for (const [slot, rawHex] of Object.entries(op.colors)) {
+        const expected = normalizeHex(rawHex);
+        if (th.colors[slot]?.toUpperCase() !== expected) {
+          throw new Error(`PATCH_POSTCONDITION_FAILED: Theme slot "${slot}" did not update to ${expected}`);
+        }
+      }
+    } else if (op.op === "setThemeFonts") {
+      const th = verifiedDeck.themes[op.masterIndex];
+      if (!th) throw new Error(`PATCH_POSTCONDITION_FAILED: Theme for master ${op.masterIndex} missing`);
+      if (op.major && th.fonts.major !== op.major) {
+        throw new Error(`PATCH_POSTCONDITION_FAILED: Major font did not update to "${op.major}"`);
+      }
+      if (op.minor && th.fonts.minor !== op.minor) {
+        throw new Error(`PATCH_POSTCONDITION_FAILED: Minor font did not update to "${op.minor}"`);
+      }
+    }
+  }
+  if (replacesSource) {
+    const afterStat = (0, import_node_fs11.statSync)(sourceCanon);
+    if (afterStat.dev !== beforeStat.dev || afterStat.ino !== beforeStat.ino || afterStat.mtimeMs !== beforeStat.mtimeMs || afterStat.size !== beforeStat.size) {
+      throw new Error(
+        `SOURCE_MODIFIED_CONCURRENTLY: "${filePath}" changed on disk while patching. Aborted without overwriting.`
+      );
+    }
+  } else if ((0, import_node_fs11.existsSync)(targetCanon) && !overwriteExisting) {
+    throw new Error(`DESTINATION_EXISTS: Output file "${targetCanon}" appeared concurrently. Aborted.`);
+  }
+  const targetMode = replacesSource ? beforeStat.mode & 511 : 384;
+  const tmpPath = (0, import_node_path5.join)((0, import_node_path5.dirname)(targetCanon), `.ppt-patch-${process.pid}-${(0, import_node_crypto6.randomUUID)()}.tmp`);
+  let createdTmp = false;
+  try {
+    writeTempFileExclusive(tmpPath, outBuf, targetMode);
+    createdTmp = true;
+    if (replacesSource) {
+      const finalStat = (0, import_node_fs11.lstatSync)(sourceCanon);
+      if (finalStat.dev !== beforeStat.dev || finalStat.ino !== beforeStat.ino || finalStat.mtimeMs !== beforeStat.mtimeMs || finalStat.size !== beforeStat.size) {
+        throw new Error(
+          `SOURCE_MODIFIED_CONCURRENTLY: "${filePath}" changed immediately before rename. Aborted without overwriting.`
+        );
+      }
+      (0, import_node_fs11.renameSync)(tmpPath, targetCanon);
+      createdTmp = false;
+    } else if (!overwriteExisting) {
+      try {
+        (0, import_node_fs11.linkSync)(tmpPath, targetCanon);
+      } catch (err) {
+        if (err.code === "EEXIST") {
+          throw new Error(`DESTINATION_EXISTS: Output file "${targetCanon}" already exists (atomic publish aborted).`);
+        }
+        throw err;
+      }
+      (0, import_node_fs11.rmSync)(tmpPath, { force: true });
+      createdTmp = false;
+    } else {
+      (0, import_node_fs11.renameSync)(tmpPath, targetCanon);
+      createdTmp = false;
+    }
+  } finally {
+    if (createdTmp) {
+      (0, import_node_fs11.rmSync)(tmpPath, { force: true });
+    }
+  }
+  return {
+    sourcePath: sourceCanon,
+    outputPath: targetCanon,
+    inPlace: replacesSource,
+    appliedOps: parsedOps.length,
+    newRevision: verifiedDeck.revision,
+    slideCount: verifiedDeck.slides.length
+  };
+}
+function parseWebpDimensions(buf) {
+  if (buf.length < 25) return void 0;
+  if (buf.subarray(0, 4).toString("ascii") !== "RIFF" || buf.subarray(8, 12).toString("ascii") !== "WEBP") {
+    return void 0;
+  }
+  const chunkType = buf.subarray(12, 16).toString("ascii");
+  if (chunkType === "VP8X" && buf.length >= 30) {
+    const width = 1 + (buf[24] | buf[25] << 8 | buf[26] << 16);
+    const height = 1 + (buf[27] | buf[28] << 8 | buf[29] << 16);
+    return width > 0 && height > 0 ? { width, height } : void 0;
+  }
+  if (chunkType === "VP8 " && buf.length >= 30 && buf[23] === 157 && buf[24] === 1 && buf[25] === 42) {
+    const width = buf.readUInt16LE(26) & 16383;
+    const height = buf.readUInt16LE(28) & 16383;
+    return width > 0 && height > 0 ? { width, height } : void 0;
+  }
+  if (chunkType === "VP8L" && buf.length >= 25 && buf[20] === 47) {
+    const bits = buf.readUInt32LE(21);
+    const width = (bits & 16383) + 1;
+    const height = (bits >> 14 & 16383) + 1;
+    return width > 0 && height > 0 ? { width, height } : void 0;
+  }
+  return void 0;
+}
+function parseSvgNumericAttr(raw) {
+  if (!raw) return void 0;
+  const m = raw.trim().match(/^(\d+(?:\.\d+)?)(?:px)?$/);
+  if (!m) return void 0;
+  const n = Number(m[1]);
+  return Number.isFinite(n) && n > 0 ? n : void 0;
+}
+function inspectLocalImage(filePath) {
+  if (!(0, import_node_fs11.existsSync)(filePath)) {
+    throw new Error(`IMAGE_NOT_FOUND: "${filePath}"`);
+  }
+  const buf = (0, import_node_fs11.readFileSync)(filePath);
+  const bytes = buf.byteLength;
+  if (buf.length >= 24 && buf[0] === 137 && buf[1] === 80 && buf[2] === 78 && buf[3] === 71 && buf[4] === 13 && buf[5] === 10 && buf[6] === 26 && buf[7] === 10 && buf.subarray(12, 16).toString("ascii") === "IHDR") {
+    const width = buf.readUInt32BE(16);
+    const height = buf.readUInt32BE(20);
+    if (width > 0 && height > 0) {
+      return {
+        path: filePath,
+        format: "png",
+        bytes,
+        width,
+        height,
+        aspectRatio: Math.round(width / height * 1e3) / 1e3
+      };
+    }
+    return { path: filePath, format: "unknown", bytes };
+  }
+  if (buf.length >= 16 && buf.subarray(0, 4).toString("ascii") === "RIFF" && buf.subarray(8, 12).toString("ascii") === "WEBP") {
+    const dims = parseWebpDimensions(buf);
+    return {
+      path: filePath,
+      format: "webp",
+      bytes,
+      ...dims ? { width: dims.width, height: dims.height, aspectRatio: Math.round(dims.width / dims.height * 1e3) / 1e3 } : {}
+    };
+  }
+  if (buf.length >= 4 && buf[0] === 255 && buf[1] === 216) {
+    let offset = 2;
+    while (offset + 9 < buf.length) {
+      if (buf[offset] !== 255) break;
+      const marker = buf[offset + 1];
+      if (marker === 192 || marker === 194) {
+        const height = buf.readUInt16BE(offset + 5);
+        const width = buf.readUInt16BE(offset + 7);
+        if (width > 0 && height > 0) {
+          return {
+            path: filePath,
+            format: "jpeg",
+            bytes,
+            width,
+            height,
+            aspectRatio: Math.round(width / height * 1e3) / 1e3
+          };
+        }
+        break;
+      }
+      const segLen = buf.readUInt16BE(offset + 2);
+      if (segLen < 2) break;
+      offset += 2 + segLen;
+    }
+    return { path: filePath, format: "jpeg", bytes };
+  }
+  const head = buf.subarray(0, Math.min(buf.length, 64 * 1024)).toString("utf8").trimStart();
+  if (head.startsWith("<svg") || head.startsWith("<?xml") && head.includes("<svg")) {
+    try {
+      const parser = new import_xmldom5.DOMParser();
+      const doc = parser.parseFromString(buf.toString("utf8"), "text/xml");
+      const root = doc.documentElement;
+      if (root && root.localName === "svg") {
+        let width = parseSvgNumericAttr(root.getAttribute("width"));
+        let height = parseSvgNumericAttr(root.getAttribute("height"));
+        if (width === void 0 || height === void 0) {
+          const vb = root.getAttribute("viewBox")?.trim().split(/[\s,]+/);
+          if (vb && vb.length === 4) {
+            const vbW = Number(vb[2]);
+            const vbH = Number(vb[3]);
+            if (Number.isFinite(vbW) && vbW > 0 && Number.isFinite(vbH) && vbH > 0) {
+              width ??= vbW;
+              height ??= vbH;
+            }
+          }
+        }
+        return {
+          path: filePath,
+          format: "svg",
+          bytes,
+          ...width && height ? { width, height, aspectRatio: Math.round(width / height * 1e3) / 1e3 } : {}
+        };
+      }
+    } catch {
+      return { path: filePath, format: "unknown", bytes };
+    }
+  }
+  return { path: filePath, format: "unknown", bytes };
+}
+var BrandPackSchema = external_exports.object({
+  name: external_exports.string().min(1),
+  version: external_exports.string().default("1.0"),
+  tokens: external_exports.object({
+    palette: external_exports.array(HexColorSchema).min(1),
+    fonts: external_exports.object({
+      heading: external_exports.string().min(1),
+      body: external_exports.string().min(1)
+    }),
+    minMarginPt: external_exports.number().min(0).default(36),
+    minFontSizePt: external_exports.number().positive().default(14)
+  }),
+  layoutRoles: external_exports.record(external_exports.string(), external_exports.string()).default({}),
+  protectedAssets: external_exports.array(external_exports.string()).default([])
+});
+function extractBrandPackFromDeck(deck, name) {
+  const palette = [...new Set(Object.values(deck.theme.colors))];
+  const layoutRoles = {};
+  for (const layout of deck.layouts) {
+    if (layout.type) layoutRoles[layout.type] = layout.name;
+  }
+  return BrandPackSchema.parse({
+    name: name ?? deck.theme.name,
+    tokens: {
+      palette,
+      fonts: {
+        heading: deck.theme.fonts.major,
+        body: deck.theme.fonts.minor
+      }
+    },
+    layoutRoles
+  });
+}
+
+// server/v2/renderer.ts
+var import_node_child_process2 = require("node:child_process");
+var import_node_crypto7 = require("node:crypto");
+var import_node_fs12 = require("node:fs");
+var import_node_os3 = require("node:os");
+var import_node_path6 = require("node:path");
+var import_node_util = require("node:util");
+var import_node_zlib = require("node:zlib");
+var import_xmldom6 = __toESM(require_lib(), 1);
+var import_jszip7 = __toESM(require_lib4(), 1);
+var execFileAsync = (0, import_node_util.promisify)(import_node_child_process2.execFile);
+var PNG_MAGIC = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+var CACHE_MARKER_NAME = ".powerpoint-mcp-render-cache";
+var RENDER_ARTIFACT_RE = /^(?:slide|live-slide)-\d+-[a-f0-9]{20}(?:\.png|\.annotated\.svg)$/;
+var NS_P5 = "http://schemas.openxmlformats.org/presentationml/2006/main";
+function defaultRenderCacheDir() {
+  return process.env.POWERPOINT_MCP_RENDER_CACHE_DIR || (0, import_node_path6.join)((0, import_node_os3.homedir)(), ".cache", "powerpoint-mcp", "renders");
+}
+function validatePrivateDir(dirPath) {
+  const st = (0, import_node_fs12.lstatSync)(dirPath);
+  if (st.isSymbolicLink() || !st.isDirectory()) {
+    throw new Error(`UNSAFE_CACHE_DIR: "${dirPath}" is not a real directory (symlinks are forbidden)`);
+  }
+  if (typeof process.getuid === "function" && st.uid !== process.getuid()) {
+    throw new Error(`UNSAFE_CACHE_DIR: "${dirPath}" is owned by uid ${st.uid}, expected ${process.getuid()}`);
+  }
+  if (process.platform !== "win32" && (st.mode & 63) !== 0) {
+    throw new Error(
+      `UNSAFE_CACHE_DIR: "${dirPath}" permissions ${(st.mode & 511).toString(8)} are not owner-only (0700)`
+    );
+  }
+}
+function ensureSecureDir(dirPath) {
+  const abs = (0, import_node_path6.resolve)(dirPath);
+  if ((0, import_node_fs12.existsSync)(abs)) {
+    const preStat = (0, import_node_fs12.lstatSync)(abs);
+    if (preStat.isSymbolicLink() || !preStat.isDirectory()) {
+      throw new Error(`UNSAFE_CACHE_DIR: "${abs}" is not a regular directory`);
+    }
+    if (typeof process.getuid === "function" && preStat.uid !== process.getuid()) {
+      throw new Error(`UNSAFE_CACHE_DIR: "${abs}" is owned by another user`);
+    }
+    const markerPath = (0, import_node_path6.join)(abs, CACHE_MARKER_NAME);
+    if (!(0, import_node_fs12.existsSync)(markerPath)) {
+      const existing = (0, import_node_fs12.readdirSync)(abs);
+      if (existing.length > 0) {
+        throw new Error(
+          `UNSAFE_CACHE_DIR: Refusing to use non-empty directory "${abs}" as managed render cache (missing ${CACHE_MARKER_NAME} marker). Use exportDir for user export folders.`
+        );
+      }
+    }
+    if (process.platform !== "win32") {
+      (0, import_node_fs12.chmodSync)(abs, 448);
+    }
+    validatePrivateDir(abs);
+    if (!(0, import_node_fs12.existsSync)(markerPath)) {
+      (0, import_node_fs12.writeFileSync)(markerPath, "powerpoint-mcp-render-cache-v1\n", { mode: 384, flag: "wx" });
+    }
+    return abs;
+  }
+  (0, import_node_fs12.mkdirSync)(abs, { recursive: true, mode: 448 });
+  if (process.platform !== "win32") {
+    (0, import_node_fs12.chmodSync)(abs, 448);
+  }
+  validatePrivateDir(abs);
+  (0, import_node_fs12.writeFileSync)((0, import_node_path6.join)(abs, CACHE_MARKER_NAME), "powerpoint-mcp-render-cache-v1\n", { mode: 384, flag: "wx" });
+  return abs;
+}
+function assertRendererOwnedCacheDir(dirPath) {
+  const abs = (0, import_node_path6.resolve)(dirPath);
+  validatePrivateDir(abs);
+  const markerPath = (0, import_node_path6.join)(abs, CACHE_MARKER_NAME);
+  if (!(0, import_node_fs12.existsSync)(markerPath)) {
+    throw new Error(
+      `UNSAFE_CACHE_DIR: Refusing cache maintenance on "${abs}" because it is not a renderer-owned cache directory (missing ${CACHE_MARKER_NAME}).`
+    );
+  }
+  const mStat = (0, import_node_fs12.lstatSync)(markerPath);
+  if (mStat.isSymbolicLink() || !mStat.isFile()) {
+    throw new Error(`UNSAFE_CACHE_DIR: Invalid cache marker at "${markerPath}"`);
+  }
+  return abs;
+}
+function writeAtomicPrivateFile(destPath, data) {
+  const buf = typeof data === "string" ? Buffer.from(data, "utf8") : data;
+  const tmpPath = `${destPath}.${process.pid}.${(0, import_node_crypto7.randomUUID)()}.tmp`;
+  const fd = (0, import_node_fs12.openSync)(tmpPath, import_node_fs12.constants.O_CREAT | import_node_fs12.constants.O_EXCL | import_node_fs12.constants.O_WRONLY, 384);
+  let created = true;
+  try {
+    let offset = 0;
+    while (offset < buf.byteLength) {
+      const written = (0, import_node_fs12.writeSync)(fd, buf, offset, buf.byteLength - offset);
+      if (written <= 0) throw new Error("Short write while publishing cache artifact");
+      offset += written;
+    }
+    (0, import_node_fs12.closeSync)(fd);
+    (0, import_node_fs12.renameSync)(tmpPath, destPath);
+    created = false;
+  } catch (err) {
+    try {
+      (0, import_node_fs12.closeSync)(fd);
+    } catch {
+    }
+    if (created) (0, import_node_fs12.rmSync)(tmpPath, { force: true });
+    throw err;
+  }
+}
+function readRegularFileIfSafe(filePath) {
+  if (!(0, import_node_fs12.existsSync)(filePath)) return null;
+  const st = (0, import_node_fs12.lstatSync)(filePath);
+  if (st.isSymbolicLink() || !st.isFile()) return null;
+  return (0, import_node_fs12.readFileSync)(filePath);
+}
+function touchLru(filePath) {
+  try {
+    const now = /* @__PURE__ */ new Date();
+    (0, import_node_fs12.utimesSync)(filePath, now, now);
+  } catch {
+  }
+}
+var PNG_CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) {
+      c = c & 1 ? 3988292384 ^ c >>> 1 : c >>> 1;
+    }
+    table[n] = c >>> 0;
+  }
+  return table;
+})();
+function crc32(buf) {
+  let c = 4294967295;
+  for (let i = 0; i < buf.length; i++) {
+    c = PNG_CRC_TABLE[(c ^ buf[i]) & 255] ^ c >>> 8;
+  }
+  return (c ^ 4294967295) >>> 0;
+}
+var MAX_PNG_RAW_BYTES = 128 * 1024 * 1024;
+function computeExpectedPngRawLayout(width, height, bitDepth, colorType, interlace) {
+  let channels = 0;
+  if (colorType === 0) {
+    if (![1, 2, 4, 8, 16].includes(bitDepth)) return null;
+    channels = 1;
+  } else if (colorType === 2) {
+    if (![8, 16].includes(bitDepth)) return null;
+    channels = 3;
+  } else if (colorType === 3) {
+    if (![1, 2, 4, 8].includes(bitDepth)) return null;
+    channels = 1;
+  } else if (colorType === 4) {
+    if (![8, 16].includes(bitDepth)) return null;
+    channels = 2;
+  } else if (colorType === 6) {
+    if (![8, 16].includes(bitDepth)) return null;
+    channels = 4;
+  } else {
+    return null;
+  }
+  const bitsPerPixel = channels * bitDepth;
+  const rowStarts = [];
+  let total = 0;
+  if (interlace === 0) {
+    const rowBytes = 1 + Math.ceil(width * bitsPerPixel / 8);
+    total = height * rowBytes;
+    if (!Number.isSafeInteger(total) || total > MAX_PNG_RAW_BYTES) return null;
+    for (let y = 0; y < height; y++) rowStarts.push(y * rowBytes);
+    return { totalBytes: total, scanlineRowStarts: rowStarts };
+  }
+  if (interlace === 1) {
+    const passes = [
+      [0, 0, 8, 8],
+      [4, 0, 8, 8],
+      [0, 4, 4, 8],
+      [2, 0, 4, 4],
+      [0, 2, 2, 4],
+      [1, 0, 2, 2],
+      [0, 1, 1, 2]
+    ];
+    for (const [x0, y0, dx, dy] of passes) {
+      if (width <= x0 || height <= y0) continue;
+      const passW = Math.ceil((width - x0) / dx);
+      const passH = Math.ceil((height - y0) / dy);
+      const rowBytes = 1 + Math.ceil(passW * bitsPerPixel / 8);
+      for (let y = 0; y < passH; y++) {
+        rowStarts.push(total);
+        total += rowBytes;
+        if (total > MAX_PNG_RAW_BYTES) return null;
+      }
+    }
+    return { totalBytes: total, scanlineRowStarts: rowStarts };
+  }
+  return null;
+}
+function isValidPngBuffer(buf) {
+  if (buf.length < 45 || !buf.subarray(0, 8).equals(PNG_MAGIC)) return false;
+  const ihdrLen = buf.readUInt32BE(8);
+  if (ihdrLen !== 13 || buf.subarray(12, 16).toString("ascii") !== "IHDR") return false;
+  const width = buf.readUInt32BE(16);
+  const height = buf.readUInt32BE(20);
+  const bitDepth = buf[24];
+  const colorType = buf[25];
+  const compressionMethod = buf[26];
+  const filterMethod = buf[27];
+  const interlaceMethod = buf[28];
+  if (width === 0 || height === 0 || width > 65535 || height > 65535) return false;
+  if (compressionMethod !== 0 || filterMethod !== 0) return false;
+  const expectedLayout = computeExpectedPngRawLayout(width, height, bitDepth, colorType, interlaceMethod);
+  if (!expectedLayout) return false;
+  let offset = 8;
+  let sawIend = false;
+  const idatChunks = [];
+  while (offset + 12 <= buf.length) {
+    const chunkLen = buf.readUInt32BE(offset);
+    const chunkType = buf.subarray(offset + 4, offset + 8).toString("ascii");
+    const dataStart = offset + 8;
+    const dataEnd = dataStart + chunkLen;
+    const crcEnd = dataEnd + 4;
+    if (crcEnd > buf.length) return false;
+    const expectedCrc = buf.readUInt32BE(dataEnd);
+    const actualCrc = crc32(buf.subarray(offset + 4, dataEnd));
+    if (actualCrc !== expectedCrc) return false;
+    if (chunkType === "IDAT") {
+      idatChunks.push(buf.subarray(dataStart, dataEnd));
+    } else if (chunkType === "IEND") {
+      sawIend = chunkLen === 0;
+      break;
+    }
+    offset = crcEnd;
+  }
+  if (!sawIend || idatChunks.length === 0) return false;
+  try {
+    const rawPixels = (0, import_node_zlib.inflateSync)(Buffer.concat(idatChunks), { maxOutputLength: expectedLayout.totalBytes });
+    if (rawPixels.byteLength !== expectedLayout.totalBytes) return false;
+    for (const rowOffset of expectedLayout.scanlineRowStarts) {
+      const filterByte = rawPixels[rowOffset];
+      if (filterByte === void 0 || filterByte > 4) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+function readPngDimensions(buf) {
+  if (!isValidPngBuffer(buf)) {
+    throw new Error("INVALID_PNG: Buffer is not a valid PNG image");
+  }
+  return {
+    width: buf.readUInt32BE(16),
+    height: buf.readUInt32BE(20)
+  };
+}
+function computeRenderCacheKey(params) {
+  const h = (0, import_node_crypto7.createHash)("sha256");
+  h.update(
+    JSON.stringify([
+      params.slideContentHash,
+      params.rendererId,
+      params.rendererVersion,
+      params.width,
+      params.dpi,
+      params.annotate
+    ])
+  );
+  return h.digest("hex").slice(0, 20);
+}
+function clearRenderCache(dirPath = defaultRenderCacheDir()) {
+  if (!(0, import_node_fs12.existsSync)(dirPath)) return { removed: 0 };
+  const abs = assertRendererOwnedCacheDir(dirPath);
+  let removed = 0;
+  for (const name of (0, import_node_fs12.readdirSync)(abs)) {
+    if (!RENDER_ARTIFACT_RE.test(name)) continue;
+    const full = (0, import_node_path6.join)(abs, name);
+    const st = (0, import_node_fs12.lstatSync)(full);
+    if (st.isSymbolicLink() || !st.isFile()) continue;
+    (0, import_node_fs12.rmSync)(full, { force: true });
+    removed++;
+  }
+  return { removed };
+}
+function pruneRenderCache(dirPath = defaultRenderCacheDir(), maxAgeMs = 24 * 60 * 60 * 1e3, maxBytes = 200 * 1024 * 1024, protectedPaths) {
+  if (!(0, import_node_fs12.existsSync)(dirPath)) return { removed: 0 };
+  const abs = assertRendererOwnedCacheDir(dirPath);
+  const now = Date.now();
+  const entries = (0, import_node_fs12.readdirSync)(abs).filter((name) => RENDER_ARTIFACT_RE.test(name)).map((name) => {
+    const fullPath = (0, import_node_path6.join)(abs, name);
+    try {
+      const st = (0, import_node_fs12.lstatSync)(fullPath);
+      if (st.isSymbolicLink() || !st.isFile()) return null;
+      return { fullPath, lastUsedMs: Math.max(st.atimeMs, st.mtimeMs), size: st.size };
+    } catch {
+      return null;
+    }
+  }).filter((e) => Boolean(e));
+  let removed = 0;
+  const kept = [];
+  for (const e of entries) {
+    if (protectedPaths?.has(e.fullPath)) {
+      kept.push(e);
+      continue;
+    }
+    if (now - e.lastUsedMs > maxAgeMs) {
+      (0, import_node_fs12.rmSync)(e.fullPath, { force: true });
+      removed++;
+    } else {
+      kept.push(e);
+    }
+  }
+  kept.sort((a, b) => a.lastUsedMs - b.lastUsedMs);
+  let totalBytes = kept.reduce((sum, e) => sum + e.size, 0);
+  for (const candidate of kept) {
+    if (totalBytes <= maxBytes) break;
+    if (protectedPaths?.has(candidate.fullPath)) continue;
+    (0, import_node_fs12.rmSync)(candidate.fullPath, { force: true });
+    totalBytes -= candidate.size;
+    removed++;
+  }
+  return { removed };
+}
+function escSvg(s) {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+function writeAnnotatedSvgOverlay(pngPath, slide, slideWidthPt, slideHeightPt, pngWidth, pngHeight) {
+  const annotatedPath = pngPath.replace(/\.png$/i, ".annotated.svg");
+  const sx = pngWidth / slideWidthPt;
+  const sy = pngHeight / slideHeightPt;
+  const boxes = slide.shapes.filter((sh) => sh.boundsResolved !== false && sh.bounds.width > 0 && sh.bounds.height > 0).map((sh) => {
+    const x = Math.round(sh.bounds.left * sx);
+    const y = Math.round(sh.bounds.top * sy);
+    const w = Math.max(1, Math.round(sh.bounds.width * sx));
+    const h = Math.max(1, Math.round(sh.bounds.height * sy));
+    const label = `#${sh.id} ${sh.name}`.slice(0, 28);
+    const labelW = Math.min(w, Math.max(48, label.length * 7 + 10));
+    const labelY = Math.max(0, y - 18);
+    return [
+      `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="none" stroke="#EF4444" stroke-width="2" stroke-dasharray="6,3"/>`,
+      `<rect x="${x}" y="${labelY}" width="${labelW}" height="18" rx="3" fill="#EF4444" fill-opacity="0.9"/>`,
+      `<text x="${x + 5}" y="${labelY + 13}" font-family="monospace" font-size="11" fill="#FFFFFF">${escSvg(label)}</text>`
+    ].join("");
+  }).join("\n  ");
+  const svg = `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="${pngWidth}" height="${pngHeight}" viewBox="0 0 ${pngWidth} ${pngHeight}">
+  <image href="${escSvg((0, import_node_path6.basename)(pngPath))}" x="0" y="0" width="${pngWidth}" height="${pngHeight}"/>
+  ${boxes}
+</svg>
+`;
+  writeAtomicPrivateFile(annotatedPath, svg);
+  return annotatedPath;
+}
+var cachedLibreOfficeVersion = null;
+async function detectLibreOfficeVersion() {
+  if (cachedLibreOfficeVersion !== null) return cachedLibreOfficeVersion;
+  try {
+    const { stdout } = await execFileAsync("soffice", ["--version"], { timeout: 5e3 });
+    cachedLibreOfficeVersion = stdout.trim() || "libreoffice-unknown";
+    return cachedLibreOfficeVersion;
+  } catch {
+    return null;
+  }
+}
+async function buildAllVisibleSnapshotBuffer(snapshotBuf, hasHiddenSlides) {
+  if (!hasHiddenSlides) return snapshotBuf;
+  const zip = await import_jszip7.default.loadAsync(snapshotBuf);
+  const parser = new import_xmldom6.DOMParser();
+  const serializer = new import_xmldom6.XMLSerializer();
+  for (const path of Object.keys(zip.files)) {
+    if (!/^ppt\/slides\/slide\d+\.xml$/.test(path)) continue;
+    const xml = await zip.file(path).async("string");
+    const doc = parser.parseFromString(xml, "text/xml");
+    const sld = doc.getElementsByTagNameNS(NS_P5, "sld")[0];
+    if (sld && parseOoxmlBool(sld.getAttribute("show")) === false) {
+      sld.removeAttribute("show");
+      zip.file(path, serializer.serializeToString(doc));
+    }
+  }
+  return zip.generateAsync({ type: "nodebuffer" });
+}
+function maybeExportCopy(srcPath, exportDir) {
+  if (!exportDir) return srcPath;
+  (0, import_node_fs12.mkdirSync)(exportDir, { recursive: true });
+  const dest = (0, import_node_path6.join)((0, import_node_path6.resolve)(exportDir), (0, import_node_path6.basename)(srcPath));
+  (0, import_node_fs12.copyFileSync)(srcPath, dest);
+  return dest;
+}
+async function renderOfflinePptx(filePath, expectedDeck, options = {}) {
+  const cacheDir = ensureSecureDir(options.outDir ?? defaultRenderCacheDir());
+  if (options.clearCache) clearRenderCache(cacheDir);
+  const srcStat = (0, import_node_fs12.statSync)(filePath);
+  if (srcStat.size > 100 * 1024 * 1024) {
+    throw new Error(`PPTX_TOO_LARGE: "${filePath}" exceeds 100 MiB size limit`);
+  }
+  const snapshotBuf = (0, import_node_fs12.readFileSync)(filePath);
+  const deck = await extractDeckModelFromBuffer(snapshotBuf, { filePath, source: "file", strict: true });
+  if (expectedDeck && expectedDeck.revision !== deck.revision) {
+    throw new Error(
+      `REVISION_CHANGED_DURING_RENDER: File "${filePath}" changed on disk (expected revision ${expectedDeck.revision}, found ${deck.revision}). Re-read before rendering.`
+    );
+  }
+  const dpi = options.dpi ?? 150;
+  const width = options.width ?? 1280;
+  const annotate = options.annotate ?? false;
+  const inline = options.inline ?? false;
+  const loVersion = await detectLibreOfficeVersion();
+  if (!loVersion) {
+    throw new Error(
+      "RENDERER_UNAVAILABLE: LibreOffice (`soffice`) not found in PATH. Install LibreOffice for offline .pptx rendering, or target a live PowerPoint presentation."
+    );
+  }
+  let targetSlides;
+  if (options.slides !== void 0) {
+    if (options.slides.length === 0) {
+      throw new Error("INVALID_SLIDE_SELECTION: slides array must not be empty");
+    }
+    const existing = new Set(deck.slides.map((s) => s.slide));
+    const missing = options.slides.filter((n) => !existing.has(n));
+    if (missing.length > 0) {
+      throw new Error(`INVALID_SLIDE_SELECTION: slide(s) [${missing.join(", ")}] do not exist`);
+    }
+    targetSlides = deck.slides.filter((s) => options.slides.includes(s.slide));
+  } else {
+    targetSlides = deck.slides;
+  }
+  const results = [];
+  const missingSlides = [];
+  const protectedPaths = /* @__PURE__ */ new Set();
+  for (const slide of targetSlides) {
+    const cacheKey2 = computeRenderCacheKey({
+      slideContentHash: slide.contentHash ?? `${deck.revision}-${slide.slide}`,
+      rendererId: "libreoffice",
+      rendererVersion: loVersion,
+      width,
+      dpi,
+      annotate
+    });
+    const pngPath = (0, import_node_path6.join)(cacheDir, `slide-${slide.slide}-${cacheKey2}.png`);
+    const existingBuf = readRegularFileIfSafe(pngPath);
+    if (existingBuf && isValidPngBuffer(existingBuf)) {
+      touchLru(pngPath);
+      protectedPaths.add(pngPath);
+      const dims = readPngDimensions(existingBuf);
+      let annotatedPath;
+      if (annotate) {
+        const candidateSvg = pngPath.replace(/\.png$/i, ".annotated.svg");
+        if (readRegularFileIfSafe(candidateSvg)) {
+          touchLru(candidateSvg);
+          annotatedPath = candidateSvg;
+        } else {
+          annotatedPath = writeAnnotatedSvgOverlay(
+            pngPath,
+            slide,
+            deck.slideWidth,
+            deck.slideHeight,
+            dims.width,
+            dims.height
+          );
+        }
+        protectedPaths.add(annotatedPath);
+      }
+      const exportedPng = maybeExportCopy(pngPath, options.exportDir);
+      const exportedSvg = annotatedPath ? maybeExportCopy(annotatedPath, options.exportDir) : void 0;
+      results.push({
+        slide: slide.slide,
+        path: exportedPng,
+        width: dims.width,
+        height: dims.height,
+        cached: true,
+        renderer: "libreoffice",
+        cacheKey: cacheKey2,
+        deckRevision: deck.revision,
+        ...exportedSvg ? { annotatedPath: exportedSvg } : {},
+        ...inline ? { base64: existingBuf.toString("base64") } : {}
+      });
+      continue;
+    }
+    missingSlides.push({ slide, cacheKey: cacheKey2, pngPath });
+  }
+  if (missingSlides.length > 0) {
+    const workDir = (0, import_node_path6.join)((0, import_node_os3.tmpdir)(), `ppt-render-${process.pid}-${(0, import_node_crypto7.randomUUID)()}`);
+    const profileDir = (0, import_node_path6.join)(workDir, "lo-profile");
+    (0, import_node_fs12.mkdirSync)(profileDir, { recursive: true, mode: 448 });
+    try {
+      const hasHiddenSlides = deck.slides.some((s) => s.hidden);
+      const renderBuf = await buildAllVisibleSnapshotBuffer(snapshotBuf, hasHiddenSlides);
+      const snapshotPath = (0, import_node_path6.join)(workDir, "deck.pptx");
+      writeAtomicPrivateFile(snapshotPath, renderBuf);
+      await execFileAsync(
+        "soffice",
+        [
+          "--headless",
+          "--nologo",
+          "--nofirststartwizard",
+          `-env:UserInstallation=file://${profileDir}`,
+          "--convert-to",
+          "pdf",
+          "--outdir",
+          workDir,
+          snapshotPath
+        ],
+        { timeout: 6e4 }
+      );
+      const pdfName = (0, import_node_fs12.readdirSync)(workDir).find((f) => f.endsWith(".pdf"));
+      if (!pdfName) throw new Error("LibreOffice did not produce a PDF output");
+      const pdfPath = (0, import_node_path6.join)(workDir, pdfName);
+      const pagePrefix = (0, import_node_path6.join)(workDir, "page");
+      const pdftoppmArgs = options.width !== void 0 ? ["-png", "-scale-to-x", String(width), "-scale-to-y", "-1", pdfPath, pagePrefix] : ["-png", "-r", String(dpi), pdfPath, pagePrefix];
+      await execFileAsync("pdftoppm", pdftoppmArgs, { timeout: 6e4 });
+      const pageFiles = (0, import_node_fs12.readdirSync)(workDir).filter((f) => /^page-\d+\.png$/.test(f)).sort((a, b) => {
+        const na = Number.parseInt(a.match(/page-(\d+)\.png/)[1], 10);
+        const nb = Number.parseInt(b.match(/page-(\d+)\.png/)[1], 10);
+        return na - nb;
+      });
+      if (pageFiles.length !== deck.slides.length) {
+        throw new Error(
+          `RENDER_PAGE_COUNT_MISMATCH: LibreOffice emitted ${pageFiles.length} PDF page(s) for a ${deck.slides.length}-slide deck`
+        );
+      }
+      for (const item of missingSlides) {
+        const pageFile = pageFiles[item.slide.slide - 1];
+        if (!pageFile) {
+          throw new Error(`Rendered page for slide ${item.slide.slide} not found (rendered ${pageFiles.length} pages)`);
+        }
+        const buf = (0, import_node_fs12.readFileSync)((0, import_node_path6.join)(workDir, pageFile));
+        const dims = readPngDimensions(buf);
+        writeAtomicPrivateFile(item.pngPath, buf);
+        protectedPaths.add(item.pngPath);
+        const annotatedPath = annotate ? writeAnnotatedSvgOverlay(
+          item.pngPath,
+          item.slide,
+          deck.slideWidth,
+          deck.slideHeight,
+          dims.width,
+          dims.height
+        ) : void 0;
+        if (annotatedPath) protectedPaths.add(annotatedPath);
+        const exportedPng = maybeExportCopy(item.pngPath, options.exportDir);
+        const exportedSvg = annotatedPath ? maybeExportCopy(annotatedPath, options.exportDir) : void 0;
+        results.push({
+          slide: item.slide.slide,
+          path: exportedPng,
+          width: dims.width,
+          height: dims.height,
+          cached: false,
+          renderer: "libreoffice",
+          cacheKey: item.cacheKey,
+          deckRevision: deck.revision,
+          ...exportedSvg ? { annotatedPath: exportedSvg } : {},
+          ...inline ? { base64: buf.toString("base64") } : {}
+        });
+      }
+    } finally {
+      (0, import_node_fs12.rmSync)(workDir, { recursive: true, force: true });
+    }
+  }
+  pruneRenderCache(cacheDir, 24 * 60 * 60 * 1e3, 200 * 1024 * 1024, protectedPaths);
+  return results.sort((a, b) => a.slide - b.slide);
+}
+async function renderLiveSlides(deck, captureBase64, options) {
+  const cacheDir = ensureSecureDir(options.outDir ?? defaultRenderCacheDir());
+  if (options.clearCache) clearRenderCache(cacheDir);
+  const width = options.width ?? 960;
+  const annotate = options.annotate ?? false;
+  const inline = options.inline ?? false;
+  let targetSlides;
+  if (options.slides !== void 0) {
+    if (options.slides.length === 0) {
+      throw new Error("INVALID_SLIDE_SELECTION: slides array must not be empty");
+    }
+    const existing = new Set(deck.slides.map((s) => s.slide));
+    const missing = options.slides.filter((n) => !existing.has(n));
+    if (missing.length > 0) {
+      throw new Error(`INVALID_SLIDE_SELECTION: slide(s) [${missing.join(", ")}] do not exist`);
+    }
+    targetSlides = deck.slides.filter((s) => options.slides.includes(s.slide));
+  } else {
+    targetSlides = deck.slides;
+  }
+  const protectedPaths = /* @__PURE__ */ new Set();
+  const results = [];
+  if (typeof options.getCurrentRevision !== "function") {
+    throw new Error("MISSING_REVISION_CALLBACK: renderLiveSlides requires getCurrentRevision");
+  }
+  for (const slide of targetSlides) {
+    const revBefore = await options.getCurrentRevision();
+    if (revBefore !== deck.revision) {
+      throw new Error(
+        `REVISION_CHANGED_DURING_RENDER: Live deck revision changed before render (${deck.revision} -> ${revBefore})`
+      );
+    }
+    const cacheKey2 = computeRenderCacheKey({
+      slideContentHash: slide.contentHash ?? `${deck.revision}-${slide.slide}`,
+      rendererId: "powerpoint-live",
+      rendererVersion: "officejs-1.8",
+      width,
+      dpi: 96,
+      annotate
+    });
+    const pngPath = (0, import_node_path6.join)(cacheDir, `live-slide-${slide.slide}-${cacheKey2}.png`);
+    let cached2 = false;
+    let buf;
+    const existing = readRegularFileIfSafe(pngPath);
+    if (existing && isValidPngBuffer(existing)) {
+      touchLru(pngPath);
+      buf = existing;
+      cached2 = true;
+    } else {
+      const b64 = await captureBase64(slide.slide, width);
+      const revAfter = await options.getCurrentRevision();
+      if (revAfter !== deck.revision) {
+        throw new Error(
+          `REVISION_CHANGED_DURING_RENDER: Live deck revision changed during capture (${deck.revision} -> ${revAfter})`
+        );
+      }
+      buf = Buffer.from(b64, "base64");
+      if (!isValidPngBuffer(buf)) {
+        throw new Error(`INVALID_PNG_CAPTURE: Live screenshot for slide ${slide.slide} is not a valid PNG image`);
+      }
+      writeAtomicPrivateFile(pngPath, buf);
+    }
+    protectedPaths.add(pngPath);
+    const dims = readPngDimensions(buf);
+    const annotatedPath = annotate ? writeAnnotatedSvgOverlay(pngPath, slide, deck.slideWidth, deck.slideHeight, dims.width, dims.height) : void 0;
+    if (annotatedPath) protectedPaths.add(annotatedPath);
+    const exportedPng = maybeExportCopy(pngPath, options.exportDir);
+    const exportedSvg = annotatedPath ? maybeExportCopy(annotatedPath, options.exportDir) : void 0;
+    results.push({
+      slide: slide.slide,
+      path: exportedPng,
+      width: dims.width,
+      height: dims.height,
+      cached: cached2,
+      renderer: "live",
+      cacheKey: cacheKey2,
+      deckRevision: deck.revision,
+      ...exportedSvg ? { annotatedPath: exportedSvg } : {},
+      ...inline ? { base64: buf.toString("base64") } : {}
+    });
+  }
+  pruneRenderCache(cacheDir, 24 * 60 * 60 * 1e3, 200 * 1024 * 1024, protectedPaths);
+  return results;
+}
+
+// server/v2/tools.ts
+var TargetSchema = external_exports.object({
+  presentationId: external_exports.string().min(1).optional(),
+  filePath: external_exports.string().min(1).optional()
+}).strict().optional().describe("Live presentationId or { filePath }");
+var SlidesSelectSchema = external_exports.union([external_exports.string().min(1), external_exports.array(external_exports.number().int().min(1)).min(1)]).optional().describe('1-based slides ("1-3,5" or [1,2])');
+var ExpectedRevisionSchema = external_exports.union([external_exports.number().int().min(0), external_exports.string().min(1)]).optional().describe("Revision CAS guard");
+var DECK_LEVEL_LIVE_UNSUPPORTED_OPS = /* @__PURE__ */ new Set(["hideSlide", "unhideSlide", "setThemeColors", "setThemeFonts"]);
+var MAX_IMAGE_FETCH_BYTES = 20 * 1024 * 1024;
+var MAX_SEARCH_REGEX_LEN = 256;
+function parseExpectedLiveRevision(rev) {
+  if (rev === void 0) return void 0;
+  if (typeof rev === "number") return rev;
+  const match = /^live-r(\d+)$/.exec(rev.trim());
+  if (match) return Number.parseInt(match[1], 10);
+  if (/^\d+$/.test(rev.trim())) return Number.parseInt(rev.trim(), 10);
+  throw new Error(`INVALID_EXPECTED_REVISION: Expected numeric revision or "live-r<N>", got "${rev}"`);
+}
+function jsonOk(payload) {
+  return {
+    content: [{ type: "text", text: JSON.stringify(payload) }]
+  };
+}
+function jsonError(code, message, details) {
+  return {
+    isError: true,
+    content: [
+      {
+        type: "text",
+        text: JSON.stringify({
+          ok: false,
+          code,
+          message,
+          ...details ? { details } : {}
+        })
+      }
+    ]
+  };
+}
+function classifyError(err) {
+  if (err instanceof CommandOutcomeError) {
+    if (err.outcome === "unknown") {
+      return {
+        code: "COMMAND_OUTCOME_UNKNOWN",
+        message: err.message,
+        details: {
+          outcome: "unknown",
+          safeToRetry: false,
+          requiresFreshRead: true
+        }
+      };
+    }
+    return {
+      code: "COMMAND_NEVER_STARTED",
+      message: err.message,
+      details: {
+        outcome: "never-started",
+        safeToRetry: true,
+        requiresFreshRead: false
+      }
+    };
+  }
+  const msg = err instanceof Error ? err.message : String(err);
+  const prefixMatch = /^([A-Z][A-Z0-9_]{2,}):\s*(.*)$/.exec(msg);
+  if (prefixMatch) {
+    const code = prefixMatch[1];
+    const message = prefixMatch[2] || msg;
+    if (code === "STALE_REVISION") {
+      return { code, message, details: { safeToRetry: false, requiresFreshRead: true } };
+    }
+    return { code, message };
+  }
+  return { code: "TOOL_ERROR", message: msg };
+}
+var MAX_XML_PART_FILE_BYTES = 100 * 1024 * 1024;
+function assertSafePartPath(partPath) {
+  if (!partPath || partPath.startsWith("/") || partPath.includes("..") || partPath.includes("\\")) {
+    throw new Error(`INVALID_PART_PATH: Part path "${partPath}" must be a relative OOXML entry without traversal`);
+  }
+}
+async function readOoxmlPartFromBuffer(buf, partPath, label) {
+  assertSafePartPath(partPath);
+  const zip = await import_jszip8.default.loadAsync(buf);
+  await validateZipLimits(zip);
+  const entry = zip.file(partPath);
+  if (!entry) {
+    throw new Error(`PART_NOT_FOUND: OOXML part "${partPath}" does not exist in ${label}`);
+  }
+  return entry.async("string");
+}
+async function readOoxmlPartFromFile(filePath, partPath) {
+  assertSafePartPath(partPath);
+  const abs = (0, import_node_path7.resolve)(filePath);
+  if (!(0, import_node_fs13.existsSync)(abs)) {
+    throw new Error(`FILE_NOT_FOUND: "${abs}" does not exist`);
+  }
+  const st = (0, import_node_fs13.statSync)(abs);
+  if (st.size > MAX_XML_PART_FILE_BYTES) {
+    throw new Error(`FILE_TOO_LARGE: "${abs}" (${st.size} bytes) exceeds ${MAX_XML_PART_FILE_BYTES}-byte limit`);
+  }
+  return readOoxmlPartFromBuffer((0, import_node_fs13.readFileSync)(abs), partPath, `"${abs}"`);
+}
+async function fetchBufferWithLimit(url2, maxBytes) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15e3);
+  try {
+    const resp = await fetch(url2, { signal: controller.signal });
+    if (!resp.ok) {
+      throw new Error(`MEDIA_FETCH_FAILED: HTTP ${resp.status} ${resp.statusText} for ${url2}`);
+    }
+    const buf = Buffer.from(await resp.arrayBuffer());
+    if (buf.byteLength > maxBytes) {
+      throw new Error(`MEDIA_TOO_LARGE: Downloaded asset (${buf.byteLength} bytes) exceeds ${maxBytes}-byte limit`);
+    }
+    return buf;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+async function prepareAddinBatchOp(op) {
+  if (op.op === "insertImage") {
+    let rawBuf;
+    if (op.sourceType === "file") {
+      inspectLocalImage(op.source);
+      rawBuf = (0, import_node_fs13.readFileSync)((0, import_node_path7.resolve)(op.source));
+    } else if (op.sourceType === "url") {
+      rawBuf = await fetchBufferWithLimit(op.source, MAX_IMAGE_FETCH_BYTES);
+    } else {
+      rawBuf = Buffer.from(op.source, "base64");
+      if (rawBuf.byteLength === 0 || rawBuf.byteLength > MAX_IMAGE_FETCH_BYTES) {
+        throw new Error(`INVALID_IMAGE_DATA: Base64 image payload must be 1..${MAX_IMAGE_FETCH_BYTES} bytes`);
+      }
+    }
+    let base64Data = rawBuf.toString("base64");
+    if (op.color) {
+      const svgText = rawBuf.toString("utf8");
+      if (!svgText.trimStart().startsWith("<svg") && !svgText.trimStart().startsWith("<?xml")) {
+        throw new Error("INVALID_IMAGE_COLOR: color tinting is only supported for SVG images");
+      }
+      base64Data = Buffer.from(recolorSvg(svgText, op.color), "utf8").toString("base64");
+    }
+    return {
+      op: "insertImage",
+      ...op.slide !== void 0 ? { slide: op.slide } : {},
+      ...op.slideId ? { slideId: op.slideId } : {},
+      base64Data,
+      ...op.left !== void 0 ? { left: op.left } : {},
+      ...op.top !== void 0 ? { top: op.top } : {},
+      ...op.width !== void 0 ? { width: op.width } : {},
+      ...op.height !== void 0 ? { height: op.height } : {}
+    };
+  }
+  if (op.op === "insertIcon") {
+    let svgUrl;
+    let resolvedIconId;
+    if (op.iconId) {
+      const parsed = parseIconId(op.iconId);
+      svgUrl = buildSvgUrl(parsed.snakeName, parsed.isMono);
+      resolvedIconId = op.iconId;
+    } else {
+      const matches = await searchIcons(op.query, 1, op.style);
+      if (matches.length === 0) {
+        throw new Error(`ICON_NOT_FOUND: No Fluent UI icon matched query "${op.query}"`);
+      }
+      svgUrl = matches[0].svgUrl;
+      resolvedIconId = matches[0].id;
+    }
+    const svgBuf = await fetchBufferWithLimit(svgUrl, 2 * 1024 * 1024);
+    let svgText = svgBuf.toString("utf8");
+    if (op.color) {
+      svgText = recolorSvg(svgText, op.color);
+    }
+    return {
+      op: "insertImage",
+      ...op.slide !== void 0 ? { slide: op.slide } : {},
+      ...op.slideId ? { slideId: op.slideId } : {},
+      base64Data: Buffer.from(svgText, "utf8").toString("base64"),
+      iconId: resolvedIconId,
+      ...op.left !== void 0 ? { left: op.left } : {},
+      ...op.top !== void 0 ? { top: op.top } : {},
+      ...op.width !== void 0 ? { width: op.width } : {},
+      ...op.height !== void 0 ? { height: op.height } : {}
+    };
+  }
+  return { ...op };
+}
+async function exportSingleLiveSlideForOoxml(bridge, presentationId, targetRef) {
+  const code = `
+const slides = context.presentation.slides;
+slides.load('items');
+await context.sync();
+let slide = null;
+let slideIndex = -1;
+const reqSlideId = ${JSON.stringify(targetRef.slideId ?? null)};
+const reqSlideNum = ${JSON.stringify(targetRef.slide ?? null)};
+if (reqSlideId) {
+  for (let i = 0; i < slides.items.length; i++) {
+    if (slides.items[i].id === reqSlideId) {
+      slide = slides.items[i];
+      slideIndex = i;
+      break;
+    }
+  }
+  if (!slide) throw new Error('Slide id "' + reqSlideId + '" not found');
+} else {
+  const idx = (reqSlideNum || 1) - 1;
+  if (idx < 0 || idx >= slides.items.length) {
+    throw new Error('Slide ' + reqSlideNum + ' out of range (1..' + slides.items.length + ')');
+  }
+  slide = slides.items[idx];
+  slideIndex = idx;
+}
+if (typeof slide.exportAsBase64 !== 'function') {
+  throw new Error('UNSUPPORTED_HOST_CAPABILITY: PowerPointApi 1.8 slide.exportAsBase64 is not supported on this host');
+}
+if (typeof context.presentation.insertSlidesFromBase64 !== 'function') {
+  throw new Error('UNSUPPORTED_HOST_CAPABILITY: PowerPointApi 1.8 insertSlidesFromBase64 is not supported on this host');
+}
+const exported = slide.exportAsBase64();
+await context.sync();
+return { base64: exported.value, slideId: slide.id, slideIndex };
+`;
+  const res = await bridge.sendCommand("executeCode", { code }, presentationId);
+  const data = res.data;
+  if (!data || typeof data.base64 !== "string" || typeof data.slideId !== "string") {
+    throw new Error("SLIDE_EXPORT_FAILED: Live PowerPoint did not return valid single-slide OOXML base64");
+  }
+  return { base64: data.base64, slideId: data.slideId, slideIndex: data.slideIndex ?? 0 };
+}
+async function reimportSingleLiveSlideAtomic(bridge, presentationId, originalSlideId, modifiedBase64, expectedRevision) {
+  const code = `
+const slides = context.presentation.slides;
+slides.load('items');
+await context.sync();
+const countBefore = slides.items.length;
+const beforeIds = new Set(slides.items.map((s) => s.id));
+let originalSlide = null;
+for (let i = 0; i < slides.items.length; i++) {
+  if (slides.items[i].id === ${JSON.stringify(originalSlideId)}) {
+    originalSlide = slides.items[i];
+    break;
+  }
+}
+if (!originalSlide) {
+  throw new Error('Original slide "' + ${JSON.stringify(originalSlideId)} + '" not found for atomic reimport');
+}
+if (typeof context.presentation.insertSlidesFromBase64 !== 'function') {
+  throw new Error('UNSUPPORTED_HOST_CAPABILITY: PowerPointApi 1.8 insertSlidesFromBase64 is not supported on this host');
+}
+// Step 1: Insert modified slide BEFORE deleting original (CH05 atomicity)
+context.presentation.insertSlidesFromBase64(${JSON.stringify(modifiedBase64)}, {
+  formatting: 'KeepSourceFormatting',
+  targetSlideId: originalSlide.id,
+});
+await context.sync();
+slides.load('items');
+await context.sync();
+if (slides.items.length !== countBefore + 1) {
+  throw new Error('Atomic reimport insert failed: expected ' + (countBefore + 1) + ' slides, got ' + slides.items.length);
+}
+const inserted = slides.items.find((s) => !beforeIds.has(s.id));
+const newSlideId = inserted ? inserted.id : slides.items[slides.items.length - 1].id;
+
+// Step 2: Delete original slide now that replacement is safely present
+let delTarget = null;
+for (let j = 0; j < slides.items.length; j++) {
+  if (slides.items[j].id === ${JSON.stringify(originalSlideId)}) {
+    delTarget = slides.items[j];
+    break;
+  }
+}
+if (delTarget) {
+  delTarget.delete();
+  await context.sync();
+}
+slides.load('items');
+await context.sync();
+if (slides.items.length !== countBefore) {
+  throw new Error('Atomic reimport cleanup failed: expected ' + countBefore + ' slides, got ' + slides.items.length);
+}
+return { newSlideId, slideCount: slides.items.length };
+`;
+  try {
+    const tx = await bridge.executeTransaction({
+      action: "executeCode",
+      params: { code },
+      presentationId,
+      ...expectedRevision !== void 0 ? { expectedRevision } : {},
+      mutating: true
+    });
+    const data = tx.data ?? {};
+    return {
+      newSlideId: data.newSlideId ?? originalSlideId,
+      revision: tx.revision
+    };
+  } catch (err) {
+    if (err instanceof CommandOutcomeError) throw err;
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg.startsWith("STALE_REVISION:")) throw err;
+    throw new CommandOutcomeError(
+      "unknown",
+      `OOXML slide reimport failed after dispatch (slide state may have partially mutated): ${msg}`
+    );
+  }
+}
+async function applyOoxmlOpOnLiveSlide(bridge, presentationId, op, resolvedRef, expectedRevision) {
+  const exported = await exportSingleLiveSlideForOoxml(bridge, presentationId, resolvedRef);
+  const { zip } = await extractZipFiles(exported.base64);
+  let files;
+  let extra;
+  if (op.op === "setNotes") {
+    const relsPath = "ppt/slides/_rels/slide1.xml.rels";
+    const slideRelsXml = zip.file(relsPath) ? await zip.file(relsPath).async("string") : '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>';
+    files = buildNotesInjection(slideRelsXml, op.text);
+    extra = { notesLength: op.text.length };
+  } else {
+    const existingPaths = listZipPaths(zip);
+    const chartNums = existingPaths.filter((p) => p.startsWith("ppt/charts/chart") && p.endsWith(".xml")).map((p) => {
+      const m = p.match(/chart(\d+)\.xml$/);
+      return m ? Number(m[1]) : 0;
+    });
+    const nextChartNum = chartNums.length > 0 ? Math.max(...chartNums) + 1 : 1;
+    const chartFileName = `chart${nextChartNum}.xml`;
+    const chartZipPath = `ppt/charts/${chartFileName}`;
+    const relsPath = "ppt/slides/_rels/slide1.xml.rels";
+    const relsContent = zip.file(relsPath) ? await zip.file(relsPath).async("string") : '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>';
+    const rIdNums = [...relsContent.matchAll(/Id="rId(\d+)"/g)].map((m) => Number(m[1]));
+    const rId = `rId${(rIdNums.length > 0 ? Math.max(...rIdNums) : 0) + 1}`;
+    const chartXml = buildChartXml(op.chartType, op.title, op.categories, op.series, op.options);
+    const slideXmlPath = "ppt/slides/slide1.xml";
+    const slideXmlEntry = zip.file(slideXmlPath);
+    if (!slideXmlEntry) {
+      throw new Error("INVALID_SLIDE_ZIP: Exported single slide zip missing ppt/slides/slide1.xml");
+    }
+    const slideXml = await slideXmlEntry.async("string");
+    const emuPos = resolveChartPosition({
+      ...op.left !== void 0 ? { left: op.left } : {},
+      ...op.top !== void 0 ? { top: op.top } : {},
+      ...op.width !== void 0 ? { width: op.width } : {},
+      ...op.height !== void 0 ? { height: op.height } : {}
+    });
+    const shapeIds = [...slideXml.matchAll(/id="(\d+)"/g)].map((m) => Number(m[1]));
+    const nextShapeId = shapeIds.length > 0 ? Math.max(...shapeIds) + 1 : 100;
+    const graphicFrame = buildGraphicFrame(rId, emuPos, `Chart ${nextChartNum}`, nextShapeId);
+    const modifiedSlideXml = slideXml.replace("</p:spTree>", `${graphicFrame}</p:spTree>`);
+    const relEntry = buildChartRelationship(rId, `../charts/${chartFileName}`);
+    const modifiedRels = relsContent.replace("</Relationships>", `${relEntry}</Relationships>`);
+    files = {
+      [slideXmlPath]: modifiedSlideXml,
+      [chartZipPath]: chartXml,
+      [relsPath]: modifiedRels
+    };
+    extra = {
+      chartType: op.chartType,
+      title: op.title,
+      chartFile: chartZipPath,
+      seriesCount: op.series.length
+    };
+  }
+  const { base64: modifiedBase64 } = await buildEditedZipBase64(exported.base64, files);
+  const reimported = await reimportSingleLiveSlideAtomic(
+    bridge,
+    presentationId,
+    exported.slideId,
+    modifiedBase64,
+    expectedRevision
+  );
+  return {
+    slideId: exported.slideId,
+    newSlideId: reimported.newSlideId,
+    revision: reimported.revision,
+    extra
+  };
+}
+function isOoxmlOp(op) {
+  return op.op === "setNotes" || op.op === "insertChart";
+}
+var LIVE_SLIDE_IDS_SNAPSHOT_CODE = `
+const slides = context.presentation.slides;
+slides.load('items');
+await context.sync();
+return slides.items.map((s) => String(s.id));
+`;
+async function executeValidatedPlan(params) {
+  const { bridge, ops, opIndexMap } = params;
+  const refIdToSlideId = /* @__PURE__ */ new Map();
+  const slideIdAliases = /* @__PURE__ */ new Map();
+  let lastCreatedSlideId = null;
+  let activePresentationId = params.presentationId;
+  let currentExpectedRev = params.expectedRevision;
+  let latestRevision = params.expectedRevision ?? 0;
+  let outcomeErrorCode;
+  let outcomeSafeToRetry;
+  let outcomeRequiresFreshRead;
+  const completed = [];
+  let failed = null;
+  const unknownOutcome = [];
+  const unattempted = [];
+  const followAlias = (id) => {
+    let cur = id;
+    const seen = /* @__PURE__ */ new Set();
+    while (slideIdAliases.has(cur) && !seen.has(cur)) {
+      seen.add(cur);
+      cur = slideIdAliases.get(cur);
+    }
+    return cur;
+  };
+  let initialSlideIds = null;
+  const hasNumericSlideRef = ops.some((op) => "slide" in op && typeof op.slide === "number");
+  if (hasNumericSlideRef) {
+    const snapRes = await bridge.sendCommand(
+      "executeCode",
+      { code: LIVE_SLIDE_IDS_SNAPSHOT_CODE },
+      activePresentationId
+    );
+    activePresentationId = snapRes.presentationId;
+    latestRevision = snapRes.revision;
+    initialSlideIds = Array.isArray(snapRes.data) ? snapRes.data.map((id) => String(id)) : [];
+  }
+  const resolveOpSlideRef = (opObj) => {
+    const out = { ...opObj };
+    if (typeof out.slideId === "string") {
+      if (out.slideId === "$lastCreated" && lastCreatedSlideId) {
+        out.slideId = followAlias(lastCreatedSlideId);
+      } else if (refIdToSlideId.has(out.slideId)) {
+        out.slideId = followAlias(refIdToSlideId.get(out.slideId));
+      } else {
+        out.slideId = followAlias(out.slideId);
+      }
+    } else if (typeof out.slide === "number" && initialSlideIds !== null) {
+      const targetId = initialSlideIds[out.slide - 1];
+      if (!targetId) {
+        throw new Error(
+          `SLIDE_NOT_FOUND: Slide ${out.slide} is out of range (presentation had ${initialSlideIds.length} slides at operation start)`
+        );
+      }
+      out.slideId = followAlias(targetId);
+      delete out.slide;
+    }
+    if (typeof out.insertAfterSlideId === "string") {
+      if (out.insertAfterSlideId === "$lastCreated" && lastCreatedSlideId) {
+        out.insertAfterSlideId = followAlias(lastCreatedSlideId);
+      } else if (refIdToSlideId.has(out.insertAfterSlideId)) {
+        out.insertAfterSlideId = followAlias(refIdToSlideId.get(out.insertAfterSlideId));
+      } else {
+        out.insertAfterSlideId = followAlias(out.insertAfterSlideId);
+      }
+    }
+    return out;
+  };
+  const markRangeUnattempted = (fromIdx, toExclusive) => {
+    for (let u = fromIdx; u < toExclusive; u++) {
+      unattempted.push({
+        batchIndex: u,
+        publicOpIndex: opIndexMap[u] ?? u,
+        op: ops[u].op
+      });
+    }
+  };
+  const markRangeUnknownOutcome = (fromIdx, toExclusive) => {
+    for (let u = fromIdx; u < toExclusive; u++) {
+      unknownOutcome.push({
+        batchIndex: u,
+        publicOpIndex: opIndexMap[u] ?? u,
+        op: ops[u].op
+      });
+    }
+  };
+  const markRemainingUnattempted = (fromIdx) => {
+    markRangeUnattempted(fromIdx, ops.length);
+  };
+  const refreshAuthoritativeRevision = async () => {
+    if (!activePresentationId) return;
+    try {
+      latestRevision = await bridge.getRevision(activePresentationId);
+    } catch {
+    }
+  };
+  let cursor = 0;
+  while (cursor < ops.length) {
+    const current = ops[cursor];
+    if (isOoxmlOp(current)) {
+      if (!activePresentationId) {
+        const list = await bridge.listPresentations();
+        if (list.length === 1) {
+          activePresentationId = list[0].presentationId;
+        } else if (list.length === 0) {
+          throw new Error("NO_PRESENTATION: No live PowerPoint presentation connected");
+        } else {
+          throw new Error(
+            `AMBIGUOUS_TARGET: Multiple presentations connected (${list.map((p) => p.presentationId).join(", ")}); pass target.presentationId`
+          );
+        }
+      }
+      const origRefToken = typeof current.slideId === "string" ? current.slideId : null;
+      try {
+        const resolved = resolveOpSlideRef(current);
+        const ooxmlRes = await applyOoxmlOpOnLiveSlide(
+          bridge,
+          activePresentationId,
+          resolved,
+          {
+            ...resolved.slide !== void 0 ? { slide: resolved.slide } : {},
+            ...resolved.slideId ? { slideId: resolved.slideId } : {}
+          },
+          currentExpectedRev
+        );
+        latestRevision = ooxmlRes.revision;
+        currentExpectedRev = ooxmlRes.revision;
+        if (ooxmlRes.newSlideId && ooxmlRes.slideId && ooxmlRes.newSlideId !== ooxmlRes.slideId) {
+          slideIdAliases.set(ooxmlRes.slideId, ooxmlRes.newSlideId);
+        }
+        if (origRefToken && (origRefToken === "$lastCreated" || origRefToken.startsWith("$created:"))) {
+          refIdToSlideId.set(origRefToken, ooxmlRes.newSlideId);
+          if (lastCreatedSlideId === ooxmlRes.slideId) lastCreatedSlideId = ooxmlRes.newSlideId;
+        }
+        for (const [k, v] of refIdToSlideId.entries()) {
+          if (v === ooxmlRes.slideId) refIdToSlideId.set(k, ooxmlRes.newSlideId);
+        }
+        completed.push({
+          batchIndex: cursor,
+          publicOpIndex: opIndexMap[cursor] ?? cursor,
+          op: current.op,
+          slideId: ooxmlRes.newSlideId,
+          ...ooxmlRes.extra
+        });
+        cursor++;
+      } catch (err) {
+        const classified = classifyError(err);
+        await refreshAuthoritativeRevision();
+        const isUnknownOutcome = err instanceof CommandOutcomeError && err.outcome === "unknown";
+        const safeToRetry = typeof classified.details?.safeToRetry === "boolean" ? classified.details.safeToRetry : !isUnknownOutcome;
+        const requiresFreshRead = typeof classified.details?.requiresFreshRead === "boolean" ? classified.details.requiresFreshRead : isUnknownOutcome;
+        outcomeErrorCode = classified.code;
+        outcomeSafeToRetry = safeToRetry;
+        outcomeRequiresFreshRead = requiresFreshRead;
+        if (isUnknownOutcome) {
+          markRangeUnknownOutcome(cursor, cursor + 1);
+        }
+        failed = {
+          batchIndex: cursor,
+          publicOpIndex: opIndexMap[cursor] ?? cursor,
+          op: current.op,
+          code: classified.code,
+          message: classified.message,
+          safeToRetry,
+          requiresFreshRead
+        };
+        markRemainingUnattempted(cursor + 1);
+        break;
+      }
+      continue;
+    }
+    const segStart = cursor;
+    while (cursor < ops.length && !isOoxmlOp(ops[cursor])) {
+      cursor++;
+    }
+    const segOps = ops.slice(segStart, cursor);
+    const preparedSeg = [];
+    let prepFailed = false;
+    for (let s = 0; s < segOps.length; s++) {
+      const globalIdx = segStart + s;
+      try {
+        const prepared = await prepareAddinBatchOp(resolveOpSlideRef(segOps[s]));
+        preparedSeg.push(prepared);
+      } catch (prepErr) {
+        const classified = classifyError(prepErr);
+        outcomeErrorCode = classified.code;
+        outcomeSafeToRetry = true;
+        failed = {
+          batchIndex: globalIdx,
+          publicOpIndex: opIndexMap[globalIdx] ?? globalIdx,
+          op: segOps[s].op,
+          code: classified.code,
+          message: classified.message,
+          safeToRetry: true
+        };
+        markRangeUnattempted(segStart, globalIdx);
+        markRemainingUnattempted(globalIdx + 1);
+        prepFailed = true;
+        break;
+      }
+    }
+    if (prepFailed) break;
+    let tx;
+    try {
+      tx = await bridge.executeTransaction({
+        action: "executeBatch",
+        params: { ops: preparedSeg },
+        ...activePresentationId ? { presentationId: activePresentationId } : {},
+        ...currentExpectedRev !== void 0 ? { expectedRevision: currentExpectedRev } : {},
+        mutating: true
+      });
+    } catch (txErr) {
+      const classified = classifyError(txErr);
+      await refreshAuthoritativeRevision();
+      const isNeverStarted = txErr instanceof CommandOutcomeError && txErr.outcome === "never-started";
+      const isPreDispatch = isNeverStarted || txErr instanceof Error && txErr.message.startsWith("STALE_REVISION:");
+      if (isPreDispatch) {
+        const safeToRetry = isNeverStarted;
+        const requiresFreshRead = !isNeverStarted;
+        outcomeErrorCode = classified.code;
+        outcomeSafeToRetry = safeToRetry;
+        outcomeRequiresFreshRead = requiresFreshRead;
+        failed = {
+          batchIndex: segStart,
+          publicOpIndex: opIndexMap[segStart] ?? segStart,
+          op: segOps[0].op,
+          code: classified.code,
+          message: classified.message,
+          safeToRetry,
+          requiresFreshRead
+        };
+        markRemainingUnattempted(segStart + 1);
+      } else {
+        const errorCode = classified.code === "TOOL_ERROR" ? "COMMAND_OUTCOME_UNKNOWN" : classified.code;
+        outcomeErrorCode = errorCode;
+        outcomeSafeToRetry = false;
+        outcomeRequiresFreshRead = true;
+        markRangeUnknownOutcome(segStart, segStart + segOps.length);
+        failed = {
+          batchIndex: segStart,
+          publicOpIndex: opIndexMap[segStart] ?? segStart,
+          op: segOps[0].op,
+          segmentEndBatchIndex: segStart + segOps.length - 1,
+          code: errorCode,
+          message: classified.message,
+          safeToRetry: false,
+          requiresFreshRead: true
+        };
+        markRemainingUnattempted(segStart + segOps.length);
+      }
+      break;
+    }
+    activePresentationId = tx.presentationId;
+    latestRevision = tx.revision;
+    currentExpectedRev = tx.revision;
+    const batchData = tx.data ?? {};
+    for (const item of batchData.completed ?? []) {
+      const localIdx = typeof item.index === "number" ? item.index : 0;
+      const globalIdx = segStart + localIdx;
+      if (typeof item.slideId === "string") {
+        const origOp = segOps[localIdx];
+        if (origOp && (origOp.op === "addSlide" || origOp.op === "duplicateSlide")) {
+          lastCreatedSlideId = item.slideId;
+          if (origOp.refId) {
+            refIdToSlideId.set(origOp.refId, item.slideId);
+          }
+        }
+      }
+      completed.push({
+        ...item,
+        batchIndex: globalIdx,
+        publicOpIndex: opIndexMap[globalIdx] ?? globalIdx
+      });
+    }
+    if (batchData.failed) {
+      const localFailIdx = typeof batchData.failed.index === "number" ? batchData.failed.index : 0;
+      const globalFailIdx = segStart + localFailIdx;
+      failed = {
+        ...batchData.failed,
+        batchIndex: globalFailIdx,
+        publicOpIndex: opIndexMap[globalFailIdx] ?? globalFailIdx
+      };
+      markRemainingUnattempted(globalFailIdx + 1);
+      break;
+    }
+  }
+  const completedPublicSet = new Set(completed.map((c) => c.publicOpIndex));
+  const unattemptedOrFailedPublicSet = /* @__PURE__ */ new Set([
+    ...unattempted.map((u) => u.publicOpIndex),
+    ...unknownOutcome.map((u) => u.publicOpIndex)
+  ]);
+  if (failed && typeof failed.publicOpIndex === "number") {
+    unattemptedOrFailedPublicSet.add(failed.publicOpIndex);
+  }
+  const partiallyCompletedPublicOpIndices = [...completedPublicSet].filter((idx) => unattemptedOrFailedPublicSet.has(idx)).sort((a, b) => a - b);
+  return {
+    presentationId: activePresentationId ?? "",
+    revision: latestRevision,
+    completed,
+    failed,
+    unknownOutcome,
+    unattempted,
+    partiallyCompletedPublicOpIndices,
+    ...outcomeErrorCode ? { errorCode: outcomeErrorCode } : {},
+    ...outcomeSafeToRetry !== void 0 ? { safeToRetry: outcomeSafeToRetry } : {},
+    ...outcomeRequiresFreshRead !== void 0 ? { requiresFreshRead: outcomeRequiresFreshRead } : {}
+  };
+}
+function registerV2Tools(server, options) {
+  const localVerdictStore = options.verdictStore ?? new VerdictStore();
+  const invalidateLiveVerdictsSafely = async (presentationId) => {
+    localVerdictStore.invalidate(`live:${presentationId}`);
+    try {
+      await options.bridge.invalidateVerdicts(`live:${presentationId}`);
+    } catch {
+    }
+  };
+  server.registerTool(
+    "deck_status",
+    {
+      description: "5-layer health diagnostics (server, daemon, addin, powerpoint, deck) and open presentations.",
+      inputSchema: {
+        probeCapabilities: external_exports.boolean().optional()
+      },
+      annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false }
+    },
+    async ({ probeCapabilities }) => {
+      try {
+        const report = await diagnoseBridgeStatus({
+          bridge: options.bridge,
+          serverVersion: options.serverVersion,
+          transportMode: options.transportMode,
+          probeCapabilities: probeCapabilities ?? true
+        });
+        return jsonOk(report);
+      } catch (err) {
+        const e = classifyError(err);
+        return jsonError(e.code, e.message, e.details);
+      }
+    }
+  );
+  server.registerTool(
+    "deck_read",
+    {
+      description: "Read live or .pptx deck views: summary, slide, layouts, theme, notes, search, sdk, xml.",
+      inputSchema: {
+        view: external_exports.enum(["summary", "slide", "layouts", "theme", "notes", "search", "sdk", "xml"]).default("summary"),
+        target: TargetSchema,
+        slides: SlidesSelectSchema,
+        fields: external_exports.array(external_exports.string().min(1)).optional(),
+        query: external_exports.string().optional(),
+        regex: external_exports.boolean().optional(),
+        partPath: external_exports.string().optional()
+      },
+      annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false }
+    },
+    async ({ view, target, slides, fields, query, regex, partPath }) => {
+      try {
+        if (view === "sdk") {
+          const validSlices = /* @__PURE__ */ new Set([
+            "all",
+            "slide",
+            "layout",
+            "shapes",
+            "tables",
+            "charts",
+            "media",
+            "notes"
+          ]);
+          const slice = query && validSlices.has(query) ? query : "all";
+          return jsonOk(getSdkReference(slice));
+        }
+        if (view === "xml") {
+          if (!partPath) {
+            return jsonError("MISSING_PART_PATH", 'view="xml" requires partPath (e.g. "ppt/slides/slide1.xml")');
+          }
+          if (target?.filePath) {
+            const xml = await readOoxmlPartFromFile(target.filePath, partPath);
+            return jsonOk({ source: "file", filePath: (0, import_node_path7.resolve)(target.filePath), partPath, xml });
+          }
+          const liveExport = await exportLiveOoxmlBuffer(options.bridge, target?.presentationId);
+          if (liveExport) {
+            const xml = await readOoxmlPartFromBuffer(
+              liveExport.buffer,
+              partPath,
+              `live presentation "${liveExport.presentationId}"`
+            );
+            return jsonOk({
+              source: "live-ooxml",
+              presentationId: liveExport.presentationId,
+              revision: `live-r${liveExport.revision}`,
+              partPath,
+              xml
+            });
+          }
+          const presentations = await options.bridge.listPresentations().catch(() => []);
+          const matched = target?.presentationId ? presentations.find((p) => p.presentationId === target.presentationId) : presentations[0];
+          if (matched?.filePath && (0, import_node_fs13.existsSync)(matched.filePath)) {
+            const xml = await readOoxmlPartFromFile(matched.filePath, partPath);
+            return jsonOk({
+              source: "saved-file-on-disk",
+              warning: "Live OOXML export (getFileAsync) is unavailable on this host; XML was read from the saved file on disk and may omit unsaved live edits.",
+              presentationId: matched.presentationId,
+              filePath: matched.filePath,
+              partPath,
+              xml
+            });
+          }
+          return jsonError(
+            "UNSUPPORTED_LIVE_XML",
+            'view="xml" requires live getFileAsync support, target.filePath, or a saved file-backed presentation.'
+          );
+        }
+        const loaded = await loadDeckFromTarget(options.bridge, target);
+        const { deck } = loaded;
+        if (view === "summary") {
+          return jsonOk({
+            source: deck.source,
+            ...loaded.extractionMode ? { extractionMode: loaded.extractionMode } : {},
+            ...loaded.presentationId ? { presentationId: loaded.presentationId } : {},
+            ...deck.filePath ? { filePath: deck.filePath } : {},
+            revision: deck.revision,
+            slideWidth: deck.slideWidth,
+            slideHeight: deck.slideHeight,
+            slideCount: deck.slides.length,
+            themeResolved: deck.themeResolved,
+            theme: {
+              name: deck.theme.name,
+              masterIndex: deck.theme.masterIndex,
+              fonts: deck.theme.fonts,
+              colors: deck.theme.colors
+            },
+            themes: deck.themes.map((t) => ({
+              name: t.name,
+              masterIndex: t.masterIndex,
+              fonts: t.fonts,
+              colors: t.colors
+            })),
+            slides: deck.slides.map((s) => {
+              const titleShape = s.shapes.find((sh) => sh.placeholder?.type === "title" || sh.placeholder?.type === "ctrTitle") ?? s.shapes.find((sh) => sh.text && sh.text.fullText.trim().length > 0);
+              return {
+                slide: s.slide,
+                id: s.id,
+                layout: s.layout,
+                title: titleShape?.text?.fullText.trim().slice(0, 120) ?? "",
+                shapeCount: s.shapes.length,
+                hasNotes: Boolean(s.notes && s.notes.trim().length > 0),
+                hidden: s.hidden,
+                hiddenResolved: s.hiddenResolved
+              };
+            })
+          });
+        }
+        if (view === "layouts") {
+          const placeholdersResolved = deck.placeholdersResolved !== false;
+          return jsonOk({
+            source: deck.source,
+            revision: deck.revision,
+            placeholdersResolved,
+            ...!placeholdersResolved ? {
+              note: "Office.js fallback does not expose layout placeholder catalogs; live OOXML export or offline .pptx read is required for placeholder geometry."
+            } : {},
+            layouts: deck.layouts
+          });
+        }
+        if (view === "theme") {
+          return jsonOk({
+            source: deck.source,
+            revision: deck.revision,
+            themeResolved: deck.themeResolved,
+            theme: deck.theme,
+            themes: deck.themes
+          });
+        }
+        const selectedNumbers = parseSlideSelection(slides, deck.slides.length);
+        const selectedSet = new Set(selectedNumbers);
+        const selectedSlides = deck.slides.filter((s) => selectedSet.has(s.slide));
+        if (view === "notes") {
+          const anyUnresolved = selectedSlides.some((s) => s.notesResolved === false);
+          return jsonOk({
+            source: deck.source,
+            revision: deck.revision,
+            notesResolved: !anyUnresolved,
+            ...anyUnresolved ? {
+              note: "Office.js fallback cannot read speaker notes; live OOXML export or offline .pptx read is required."
+            } : {},
+            notes: selectedSlides.map((s) => ({
+              slide: s.slide,
+              id: s.id,
+              notesResolved: s.notesResolved !== false,
+              notes: s.notesResolved === false ? null : s.notes ?? ""
+            }))
+          });
+        }
+        if (view === "search") {
+          if (!query || query.trim().length === 0) {
+            return jsonError("MISSING_QUERY", 'view="search" requires a non-empty query string');
+          }
+          let matcher;
+          if (regex) {
+            if (query.length > MAX_SEARCH_REGEX_LEN) {
+              return jsonError("INVALID_REGEX", `Regex pattern exceeds maximum length of ${MAX_SEARCH_REGEX_LEN} chars`);
+            }
+            let compiledRe;
+            try {
+              compiledRe = new RegExp(query, "i");
+            } catch (reErr) {
+              return jsonError(
+                "INVALID_REGEX",
+                `Invalid regex pattern: ${reErr instanceof Error ? reErr.message : String(reErr)}`
+              );
+            }
+            matcher = (text) => compiledRe.test(text);
+          } else {
+            const needle = query.toLowerCase();
+            matcher = (text) => text.toLowerCase().includes(needle);
+          }
+          const matches = [];
+          for (const s of selectedSlides) {
+            if (s.notes && matcher(s.notes)) {
+              matches.push({ slide: s.slide, location: "notes", snippet: s.notes.slice(0, 200) });
+            }
+            for (const sh of s.shapes) {
+              if (sh.text && matcher(sh.text.fullText)) {
+                matches.push({
+                  slide: s.slide,
+                  location: "shape",
+                  shapeId: sh.id,
+                  shapeName: sh.name,
+                  snippet: sh.text.fullText.slice(0, 200)
+                });
+              }
+              if (sh.table?.cells) {
+                const flat = sh.table.cells.map((r) => r.join(" | ")).join("\n");
+                if (matcher(flat)) {
+                  matches.push({
+                    slide: s.slide,
+                    location: "table",
+                    shapeId: sh.id,
+                    shapeName: sh.name,
+                    snippet: flat.slice(0, 200)
+                  });
+                }
+              }
+            }
+          }
+          return jsonOk({
+            source: deck.source,
+            revision: deck.revision,
+            query,
+            regex: Boolean(regex),
+            matchCount: matches.length,
+            matches
+          });
+        }
+        const fieldSet = fields && fields.length > 0 ? new Set(fields) : null;
+        const projectedSlides = selectedSlides.map((s) => ({
+          slide: s.slide,
+          id: s.id,
+          layout: s.layout,
+          hidden: s.hidden,
+          hiddenResolved: s.hiddenResolved,
+          masterIndex: s.masterIndex,
+          masterIndexResolved: s.masterIndexResolved,
+          background: s.background,
+          ...s.notes ? { notes: s.notes } : {},
+          shapes: fieldSet ? s.shapes.map((sh) => {
+            const rec = {};
+            for (const [k, v] of Object.entries(sh)) {
+              if (fieldSet.has(k)) rec[k] = v;
+            }
+            return rec;
+          }) : s.shapes
+        }));
+        return jsonOk({
+          source: deck.source,
+          ...loaded.extractionMode ? { extractionMode: loaded.extractionMode } : {},
+          ...loaded.presentationId ? { presentationId: loaded.presentationId } : {},
+          revision: deck.revision,
+          slideWidth: deck.slideWidth,
+          slideHeight: deck.slideHeight,
+          themeResolved: deck.themeResolved,
+          slides: projectedSlides
+        });
+      } catch (err) {
+        const e = classifyError(err);
+        return jsonError(e.code, e.message, e.details);
+      }
+    }
+  );
+  server.registerTool(
+    "deck_edit",
+    {
+      description: "Apply batched live edit ops or declarative compose templates with revision CAS and Tier-1 lint.",
+      inputSchema: {
+        ops: external_exports.array(external_exports.record(external_exports.string(), external_exports.unknown())).min(1).max(MAX_BATCH_COMMANDS),
+        target: TargetSchema,
+        expectedRevision: ExpectedRevisionSchema,
+        skipLint: external_exports.boolean().optional(),
+        profile: external_exports.record(external_exports.string(), external_exports.unknown()).optional()
+      },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false }
+    },
+    async ({ ops, target, expectedRevision, skipLint, profile }) => {
+      try {
+        if (target?.filePath) {
+          return jsonError(
+            "UNSUPPORTED_TARGET_OP",
+            'deck_edit mutates live PowerPoint presentations only. Use deck_assets(action: "patchDeck") for offline .pptx deck-level patches.'
+          );
+        }
+        const expectedRevNum = parseExpectedLiveRevision(expectedRevision);
+        let effectiveExpectedRev = expectedRevNum;
+        const hasComposeOp = ops.some((raw) => raw.op === "compose");
+        const hasComposeOnExistingSlide = ops.some(
+          (raw) => raw.op === "compose" && (typeof raw.slide === "number" || typeof raw.slideId === "string")
+        );
+        let targetPresentationId = target?.presentationId;
+        let liveCanvas = null;
+        let existingDeckForCompose = null;
+        if (hasComposeOnExistingSlide) {
+          const liveRead = await readLiveDeckModel(options.bridge, targetPresentationId);
+          targetPresentationId = liveRead.presentationId;
+          existingDeckForCompose = liveRead.deck;
+          if (effectiveExpectedRev === void 0) {
+            effectiveExpectedRev = parseExpectedLiveRevision(liveRead.deck.revision);
+          }
+          if (liveRead.deck.canvasDimensionsResolved !== false) {
+            liveCanvas = { slideWidth: liveRead.deck.slideWidth, slideHeight: liveRead.deck.slideHeight };
+          } else {
+            const dims = await queryLiveCanvasDimensions(options.bridge, targetPresentationId);
+            liveCanvas = { slideWidth: dims.slideWidth, slideHeight: dims.slideHeight };
+          }
+        } else if (hasComposeOp) {
+          const dims = await queryLiveCanvasDimensions(options.bridge, targetPresentationId);
+          targetPresentationId = dims.presentationId;
+          liveCanvas = { slideWidth: dims.slideWidth, slideHeight: dims.slideHeight };
+        }
+        const projectedSlides = /* @__PURE__ */ new Map();
+        let lastCreatedSlideKey = null;
+        const projectedEffectiveRect = (sh) => {
+          const b = effectiveBounds({
+            bounds: { left: sh.left, top: sh.top, width: sh.width, height: sh.height },
+            rotationDeg: sh.rotationDeg
+          });
+          return { name: sh.name, left: b.left, top: b.top, width: b.width, height: b.height };
+        };
+        if (existingDeckForCompose) {
+          for (const s of existingDeckForCompose.slides) {
+            const shapes = s.shapes.map((sh) => {
+              const unresolvedReason = sh.boundsResolved === false ? `shape "${sh.name}" has unresolved bounds` : sh.rotationResolved === false ? `shape "${sh.name}" has unresolved rotation` : void 0;
+              return {
+                id: sh.id,
+                name: sh.name,
+                left: sh.bounds.left,
+                top: sh.bounds.top,
+                width: sh.bounds.width,
+                height: sh.bounds.height,
+                rotationDeg: sh.rotationDeg ?? 0,
+                ...unresolvedReason ? { unresolvedReason } : {}
+              };
+            });
+            const firstUnresolved = shapes.find((sh) => sh.unresolvedReason)?.unresolvedReason;
+            const state = {
+              shapes,
+              ...firstUnresolved ? { unverifiableReason: firstUnresolved } : {}
+            };
+            projectedSlides.set(`num:${s.slide}`, state);
+            projectedSlides.set(`id:${s.id}`, state);
+          }
+        }
+        const getOrCreateProjectedSlide = (ref) => {
+          if (typeof ref.slide === "number") {
+            const key = `num:${ref.slide}`;
+            let s = projectedSlides.get(key);
+            if (!s) {
+              s = { shapes: [] };
+              projectedSlides.set(key, s);
+            }
+            return s;
+          }
+          if (typeof ref.slideId === "string") {
+            const key = ref.slideId === "$lastCreated" && lastCreatedSlideKey ? lastCreatedSlideKey : `id:${ref.slideId}`;
+            let s = projectedSlides.get(key);
+            if (!s) {
+              s = { shapes: [] };
+              projectedSlides.set(key, s);
+            }
+            return s;
+          }
+          return null;
+        };
+        const expandedOps = [];
+        const opIndexMap = [];
+        const constraintsApplied = [];
+        const touchedSlides = /* @__PURE__ */ new Set();
+        let lintAllSlides = false;
+        for (let i = 0; i < ops.length; i++) {
+          const raw = ops[i];
+          const opName = typeof raw.op === "string" ? raw.op : "";
+          if (DECK_LEVEL_LIVE_UNSUPPORTED_OPS.has(opName)) {
+            return jsonError(
+              "UNSUPPORTED_LIVE_OP",
+              `Operation "${opName}" is not supported via live Office.js. Use deck_assets(action: "patchDeck") on a local .pptx file instead.`,
+              { opIndex: i, op: opName }
+            );
+          }
+          if (opName === "compose") {
+            const { op: _ignored, ...composeArgs } = raw;
+            const targetProj = composeArgs.slide !== void 0 || composeArgs.slideId !== void 0 ? getOrCreateProjectedSlide(composeArgs) : null;
+            if (targetProj?.unverifiableReason) {
+              throw new Error(
+                `COMPOSE_LAYOUT_UNVERIFIABLE: Cannot safely compose onto target slide because existing geometry cannot be verified (${targetProj.unverifiableReason}).`
+              );
+            }
+            const existingShapes = targetProj ? targetProj.shapes.map(projectedEffectiveRect) : void 0;
+            const slideRefId = `$created:compose-${i}`;
+            const composed = composeSlide({
+              ...composeArgs,
+              slideWidth: liveCanvas.slideWidth,
+              slideHeight: liveCanvas.slideHeight,
+              slideRefId,
+              ...existingShapes && existingShapes.length > 0 ? { existingShapes } : {}
+            });
+            const composedShapes = composed.syntheticSlide.shapes.map((sh) => ({
+              name: sh.name,
+              left: sh.left,
+              top: sh.top,
+              width: sh.width,
+              height: sh.height,
+              rotationDeg: 0
+            }));
+            if (composed.syntheticSlide.chart) {
+              composedShapes.push({
+                name: composed.syntheticSlide.chart.name,
+                left: composed.syntheticSlide.chart.left,
+                top: composed.syntheticSlide.chart.top,
+                width: composed.syntheticSlide.chart.width,
+                height: composed.syntheticSlide.chart.height,
+                rotationDeg: 0
+              });
+            }
+            if (targetProj) {
+              targetProj.shapes.push(...composedShapes);
+            } else {
+              const createdKey = `id:${slideRefId}`;
+              projectedSlides.set(createdKey, { shapes: composedShapes });
+              lastCreatedSlideKey = createdKey;
+            }
+            for (const cOp of composed.ops) {
+              expandedOps.push(cOp);
+              opIndexMap.push(i);
+            }
+            constraintsApplied.push(...composed.constraintsApplied);
+            if (typeof composeArgs.slide === "number") touchedSlides.add(composeArgs.slide);
+            else lintAllSlides = true;
+          } else {
+            const validated = BatchOpSchema.parse(raw);
+            if (hasComposeOp) {
+              if (validated.op === "addSlide") {
+                const key = `id:${validated.refId ?? `$created:op-${i}`}`;
+                projectedSlides.set(key, { shapes: [] });
+                lastCreatedSlideKey = key;
+              } else if (validated.op === "duplicateSlide") {
+                const src = getOrCreateProjectedSlide(validated);
+                const key = `id:${validated.refId ?? `$created:op-${i}`}`;
+                projectedSlides.set(key, {
+                  shapes: src ? src.shapes.map((sh) => ({ ...sh })) : [],
+                  ...src?.unverifiableReason ? { unverifiableReason: src.unverifiableReason } : {}
+                });
+                lastCreatedSlideKey = key;
+              } else if (validated.op === "addTextBox" || validated.op === "addShape" || validated.op === "addTable") {
+                const proj = getOrCreateProjectedSlide(validated);
+                if (proj) {
+                  proj.shapes.push({
+                    name: "name" in validated && validated.name || validated.op,
+                    left: validated.left,
+                    top: validated.top,
+                    width: validated.width,
+                    height: validated.height,
+                    rotationDeg: 0
+                  });
+                }
+              } else if (validated.op === "insertChart") {
+                const proj = getOrCreateProjectedSlide(validated);
+                if (proj) {
+                  const emu = resolveChartPosition({
+                    ...validated.left !== void 0 ? { left: validated.left } : {},
+                    ...validated.top !== void 0 ? { top: validated.top } : {},
+                    ...validated.width !== void 0 ? { width: validated.width } : {},
+                    ...validated.height !== void 0 ? { height: validated.height } : {}
+                  });
+                  proj.shapes.push({
+                    name: validated.title || "Chart",
+                    left: emu.x / 12700,
+                    top: emu.y / 12700,
+                    width: emu.cx / 12700,
+                    height: emu.cy / 12700,
+                    rotationDeg: 0
+                  });
+                }
+              } else if (validated.op === "insertImage" || validated.op === "insertIcon") {
+                const proj = getOrCreateProjectedSlide(validated);
+                if (proj) {
+                  if (validated.left !== void 0 && validated.top !== void 0 && validated.width !== void 0 && validated.height !== void 0) {
+                    proj.shapes.push({
+                      name: validated.op,
+                      left: validated.left,
+                      top: validated.top,
+                      width: validated.width,
+                      height: validated.height,
+                      rotationDeg: 0
+                    });
+                  } else {
+                    proj.unverifiableReason = `preceding ${validated.op} operation has unspecified placement bounds`;
+                  }
+                }
+              } else if (validated.op === "setGeometry") {
+                const proj = getOrCreateProjectedSlide(validated);
+                if (proj) {
+                  const existing = proj.shapes.find((sh) => sh.id === validated.shapeId);
+                  if (existing) {
+                    if (validated.left !== void 0) existing.left = validated.left;
+                    if (validated.top !== void 0) existing.top = validated.top;
+                    if (validated.width !== void 0) existing.width = validated.width;
+                    if (validated.height !== void 0) existing.height = validated.height;
+                  } else if (validated.left !== void 0 && validated.top !== void 0 && validated.width !== void 0 && validated.height !== void 0) {
+                    proj.shapes.push({
+                      id: validated.shapeId,
+                      name: validated.shapeId,
+                      left: validated.left,
+                      top: validated.top,
+                      width: validated.width,
+                      height: validated.height,
+                      rotationDeg: 0
+                    });
+                  } else {
+                    proj.unverifiableReason = `preceding setGeometry on unknown shape "${validated.shapeId}" has partial bounds`;
+                  }
+                }
+              } else if (validated.op === "deleteShapes") {
+                const proj = getOrCreateProjectedSlide(validated);
+                if (proj) {
+                  const delSet = new Set(validated.shapeIds);
+                  proj.shapes = proj.shapes.filter((sh) => !sh.id || !delSet.has(sh.id));
+                  const remainingUnresolved = proj.shapes.find((sh) => sh.unresolvedReason)?.unresolvedReason;
+                  if (!remainingUnresolved && proj.unverifiableReason?.startsWith("shape ")) {
+                    delete proj.unverifiableReason;
+                  }
+                }
+              }
+            }
+            expandedOps.push(validated);
+            opIndexMap.push(i);
+            if ("slide" in validated && typeof validated.slide === "number") {
+              touchedSlides.add(validated.slide);
+            } else {
+              lintAllSlides = true;
+            }
+          }
+        }
+        const validatedPlan = BatchPlanSchema.parse(expandedOps);
+        const outcome = await executeValidatedPlan({
+          bridge: options.bridge,
+          ops: validatedPlan,
+          opIndexMap,
+          ...targetPresentationId ? { presentationId: targetPresentationId } : {},
+          ...effectiveExpectedRev !== void 0 ? { expectedRevision: effectiveExpectedRev } : {}
+        });
+        if (outcome.presentationId) {
+          await invalidateLiveVerdictsSafely(outcome.presentationId);
+        }
+        let lintSummary = null;
+        if (!skipLint && !outcome.failed && outcome.presentationId) {
+          try {
+            const fresh = await readLiveDeckModel(options.bridge, outcome.presentationId);
+            const resolvedProfile = resolveQualityProfile(profile);
+            const report = lintDeckModel(fresh.deck, resolvedProfile);
+            const filteredFindings = !lintAllSlides && touchedSlides.size > 0 ? report.findings.filter((f) => touchedSlides.has(f.slide)) : report.findings;
+            lintSummary = {
+              passed: filteredFindings.every((f) => f.severity !== "error"),
+              errorCount: filteredFindings.filter((f) => f.severity === "error").length,
+              warningCount: filteredFindings.filter((f) => f.severity === "warn").length,
+              findings: filteredFindings
+            };
+          } catch (lintErr) {
+            lintSummary = {
+              skippedReason: lintErr instanceof Error ? lintErr.message : String(lintErr)
+            };
+          }
+        }
+        const isHardTransportError = outcome.failed !== null && outcome.completed.length === 0 && (outcome.errorCode === "COMMAND_OUTCOME_UNKNOWN" || outcome.errorCode === "COMMAND_NEVER_STARTED" || outcome.errorCode === "STALE_REVISION");
+        const transportDetails = outcome.errorCode === "COMMAND_OUTCOME_UNKNOWN" ? { outcome: "unknown", safeToRetry: false, requiresFreshRead: true } : outcome.errorCode === "COMMAND_NEVER_STARTED" ? { outcome: "never-started", safeToRetry: true, requiresFreshRead: false } : outcome.errorCode === "STALE_REVISION" ? { safeToRetry: false, requiresFreshRead: true } : void 0;
+        const payload = {
+          ok: !outcome.failed,
+          ...isHardTransportError && outcome.errorCode ? { code: outcome.errorCode } : {},
+          ...isHardTransportError && outcome.failed && typeof outcome.failed.message === "string" ? { message: outcome.failed.message } : {},
+          ...isHardTransportError && transportDetails ? { details: transportDetails } : {},
+          presentationId: outcome.presentationId,
+          revision: `live-r${outcome.revision}`,
+          numericRevision: outcome.revision,
+          completed: outcome.completed,
+          failed: outcome.failed,
+          ...outcome.unknownOutcome.length > 0 ? { unknownOutcome: outcome.unknownOutcome } : {},
+          unattempted: outcome.unattempted,
+          ...outcome.errorCode ? { errorCode: outcome.errorCode } : {},
+          ...outcome.safeToRetry !== void 0 ? { safeToRetry: outcome.safeToRetry } : {},
+          ...outcome.requiresFreshRead !== void 0 ? { requiresFreshRead: outcome.requiresFreshRead } : {},
+          ...outcome.partiallyCompletedPublicOpIndices.length > 0 ? { partiallyCompletedPublicOpIndices: outcome.partiallyCompletedPublicOpIndices } : {},
+          ...constraintsApplied.length > 0 ? { constraintsApplied } : {},
+          ...lintSummary ? { lintSummary } : {}
+        };
+        return {
+          ...isHardTransportError ? { isError: true } : {},
+          content: [{ type: "text", text: JSON.stringify(payload) }]
+        };
+      } catch (err) {
+        const e = classifyError(err);
+        return jsonError(e.code, e.message, e.details);
+      }
+    }
+  );
+  server.registerTool(
+    "deck_exec",
+    {
+      description: "Compile a `deck` SDK JS script in a bounded worker and execute its validated plan.",
+      inputSchema: {
+        script: external_exports.string().min(1),
+        target: TargetSchema,
+        expectedRevision: ExpectedRevisionSchema,
+        timeoutMs: external_exports.number().int().min(100).max(MAX_SCRIPT_TIMEOUT_MS).optional(),
+        maxCommands: external_exports.number().int().min(1).max(MAX_BATCH_COMMANDS).optional(),
+        maxResultBytes: external_exports.number().int().min(1024).max(MAX_SCRIPT_RESULT_BYTES).optional(),
+        rawOfficeJs: external_exports.boolean().optional()
+      },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false }
+    },
+    async ({ script, target, expectedRevision, timeoutMs, maxCommands, maxResultBytes, rawOfficeJs }) => {
+      try {
+        if (target?.filePath) {
+          return jsonError("UNSUPPORTED_TARGET_OP", "deck_exec operates on live PowerPoint presentations only.");
+        }
+        const expectedRevNum = parseExpectedLiveRevision(expectedRevision);
+        if (rawOfficeJs) {
+          const allowed = options.allowRawOfficeJs ?? process.env.POWERPOINT_MCP_ALLOW_RAW_OFFICEJS === "1";
+          if (!allowed) {
+            return jsonError(
+              "RAW_OFFICEJS_DISABLED",
+              "rawOfficeJs escape hatch is disabled by default. Set POWERPOINT_MCP_ALLOW_RAW_OFFICEJS=1 to enable."
+            );
+          }
+          const tx = await options.bridge.executeTransaction({
+            action: "executeCode",
+            params: { code: script },
+            ...target?.presentationId ? { presentationId: target.presentationId } : {},
+            ...expectedRevNum !== void 0 ? { expectedRevision: expectedRevNum } : {},
+            mutating: true,
+            ...timeoutMs ? { timeoutMs } : {}
+          });
+          await invalidateLiveVerdictsSafely(tx.presentationId);
+          return jsonOk({
+            ok: true,
+            mode: "rawOfficeJs",
+            presentationId: tx.presentationId,
+            revision: `live-r${tx.revision}`,
+            numericRevision: tx.revision,
+            data: tx.data
+          });
+        }
+        const dims = await queryLiveCanvasDimensions(options.bridge, target?.presentationId);
+        const compiled = await compileDeckSdkScript(script, {
+          ...timeoutMs !== void 0 ? { timeoutMs } : {},
+          ...maxCommands !== void 0 ? { maxCommands } : {},
+          ...maxResultBytes !== void 0 ? { maxResultBytes } : {},
+          slideWidth: dims.slideWidth,
+          slideHeight: dims.slideHeight
+        });
+        if (compiled.ops.length === 0) {
+          return jsonOk({
+            ok: true,
+            mode: "sdk",
+            presentationId: dims.presentationId,
+            revision: `live-r${dims.revision}`,
+            numericRevision: dims.revision,
+            commandCount: 0,
+            result: compiled.result,
+            completed: [],
+            failed: null,
+            unattempted: []
+          });
+        }
+        const outcome = await executeValidatedPlan({
+          bridge: options.bridge,
+          ops: compiled.ops,
+          opIndexMap: compiled.ops.map((_, idx) => idx),
+          presentationId: dims.presentationId,
+          ...expectedRevNum !== void 0 ? { expectedRevision: expectedRevNum } : {}
+        });
+        if (outcome.presentationId) {
+          await invalidateLiveVerdictsSafely(outcome.presentationId);
+        }
+        const isExecHardTransportError = outcome.failed !== null && outcome.completed.length === 0 && (outcome.errorCode === "COMMAND_OUTCOME_UNKNOWN" || outcome.errorCode === "COMMAND_NEVER_STARTED" || outcome.errorCode === "STALE_REVISION");
+        const execTransportDetails = outcome.errorCode === "COMMAND_OUTCOME_UNKNOWN" ? { outcome: "unknown", safeToRetry: false, requiresFreshRead: true } : outcome.errorCode === "COMMAND_NEVER_STARTED" ? { outcome: "never-started", safeToRetry: true, requiresFreshRead: false } : outcome.errorCode === "STALE_REVISION" ? { safeToRetry: false, requiresFreshRead: true } : void 0;
+        const execPayload = {
+          ok: !outcome.failed,
+          ...isExecHardTransportError && outcome.errorCode ? { code: outcome.errorCode } : {},
+          ...isExecHardTransportError && outcome.failed && typeof outcome.failed.message === "string" ? { message: outcome.failed.message } : {},
+          ...isExecHardTransportError && execTransportDetails ? { details: execTransportDetails } : {},
+          mode: "sdk",
+          presentationId: outcome.presentationId,
+          revision: `live-r${outcome.revision}`,
+          numericRevision: outcome.revision,
+          commandCount: compiled.commandCount,
+          result: compiled.result,
+          completed: outcome.completed,
+          failed: outcome.failed,
+          ...outcome.unknownOutcome.length > 0 ? { unknownOutcome: outcome.unknownOutcome } : {},
+          unattempted: outcome.unattempted,
+          ...outcome.errorCode ? { errorCode: outcome.errorCode } : {},
+          ...outcome.safeToRetry !== void 0 ? { safeToRetry: outcome.safeToRetry } : {},
+          ...outcome.requiresFreshRead !== void 0 ? { requiresFreshRead: outcome.requiresFreshRead } : {}
+        };
+        return {
+          ...isExecHardTransportError ? { isError: true } : {},
+          content: [{ type: "text", text: JSON.stringify(execPayload) }]
+        };
+      } catch (err) {
+        const e = classifyError(err);
+        return jsonError(e.code, e.message, e.details);
+      }
+    }
+  );
+  server.registerTool(
+    "deck_render",
+    {
+      description: "Render slides to cached PNGs (live or LibreOffice) with optional shape-ID overlays and inline opt-in.",
+      inputSchema: {
+        target: TargetSchema,
+        slides: SlidesSelectSchema,
+        width: external_exports.number().int().min(320).max(3840).optional(),
+        dpi: external_exports.number().int().min(72).max(300).optional(),
+        annotate: external_exports.boolean().optional(),
+        inline: external_exports.boolean().optional(),
+        exportDir: external_exports.string().min(1).optional(),
+        clearCache: external_exports.boolean().optional()
+      },
+      annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false }
+    },
+    async ({ target, slides, width, dpi, annotate, inline, exportDir, clearCache }) => {
+      try {
+        if (clearCache) {
+          clearRenderCache(options.renderCacheDir);
+        }
+        let items;
+        let deckRevision;
+        if (target?.filePath) {
+          const abs = (0, import_node_path7.resolve)(target.filePath);
+          const deck = await extractDeckModelFromFile(abs);
+          const selected = slides !== void 0 ? parseSlideSelection(slides, deck.slides.length) : void 0;
+          items = await renderOfflinePptx(abs, deck, {
+            ...selected ? { slides: selected } : {},
+            ...dpi !== void 0 ? { dpi } : {},
+            ...annotate !== void 0 ? { annotate } : {},
+            ...inline !== void 0 ? { inline } : {},
+            ...options.renderCacheDir ? { outDir: options.renderCacheDir } : {},
+            ...exportDir ? { exportDir } : {}
+          });
+          deckRevision = deck.revision;
+        } else {
+          const live = await readLiveDeckModel(options.bridge, target?.presentationId);
+          const selected = slides !== void 0 ? parseSlideSelection(slides, live.deck.slides.length) : void 0;
+          items = await renderLiveSlides(
+            live.deck,
+            (slideNum, w) => captureLiveSlidePngBase64(options.bridge, live.presentationId, slideNum, w),
+            {
+              ...selected ? { slides: selected } : {},
+              ...width !== void 0 ? { width } : {},
+              ...annotate !== void 0 ? { annotate } : {},
+              ...inline !== void 0 ? { inline } : {},
+              ...options.renderCacheDir ? { outDir: options.renderCacheDir } : {},
+              ...exportDir ? { exportDir } : {},
+              getCurrentRevision: async () => `live-r${await options.bridge.getRevision(live.presentationId)}`
+            }
+          );
+          deckRevision = live.deck.revision;
+        }
+        const content = [
+          {
+            type: "text",
+            text: JSON.stringify({
+              ok: true,
+              deckRevision,
+              count: items.length,
+              images: items.map(({ base64: _b64, ...meta3 }) => meta3)
+            })
+          }
+        ];
+        if (inline) {
+          for (const item of items) {
+            if (item.base64) {
+              content.push({ type: "image", data: item.base64, mimeType: "image/png" });
+            }
+          }
+        }
+        return { content };
+      } catch (err) {
+        const e = classifyError(err);
+        return jsonError(e.code, e.message, e.details);
+      }
+    }
+  );
+  server.registerTool(
+    "deck_check",
+    {
+      description: "Run Tier-1 lint, issue a visual review bundle, or record a cross-family Tier-2 verdict.",
+      inputSchema: {
+        mode: external_exports.enum(["check", "submitVerdict"]).default("check"),
+        target: TargetSchema,
+        slides: SlidesSelectSchema,
+        profile: external_exports.record(external_exports.string(), external_exports.unknown()).optional(),
+        includeVisualBundle: external_exports.boolean().optional(),
+        authorModelFamily: ModelFamilySchema.optional(),
+        verdict: external_exports.record(external_exports.string(), external_exports.unknown()).optional()
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
+    },
+    async ({ mode, target, slides, profile, includeVisualBundle, authorModelFamily, verdict }) => {
+      try {
+        const loaded = await loadDeckFromTarget(options.bridge, target);
+        const resolvedProfile = resolveQualityProfile(profile);
+        const tier1 = lintDeckModel(loaded.deck, resolvedProfile);
+        if (mode === "submitVerdict") {
+          if (!verdict) {
+            return jsonError("MISSING_VERDICT", 'mode="submitVerdict" requires the `verdict` payload.');
+          }
+          const parsedVerdict = VisualVerdictInputSchema.parse(verdict);
+          const combined = await options.bridge.submitVisualVerdict({
+            deckKey: loaded.deckKey,
+            currentRevision: loaded.deck.revision,
+            tier1Report: tier1,
+            input: parsedVerdict,
+            passThreshold: resolvedProfile.visualPassThreshold
+          });
+          return jsonOk({
+            ok: combined.gateStatus === "PASS",
+            ...combined
+          });
+        }
+        const selectedNumbers = slides !== void 0 ? parseSlideSelection(slides, loaded.deck.slides.length) : void 0;
+        const selectedSet = selectedNumbers ? new Set(selectedNumbers) : null;
+        const findings = selectedSet ? tier1.findings.filter((f) => selectedSet.has(f.slide)) : tier1.findings;
+        const errorCount = findings.filter((f) => f.severity === "error").length;
+        const warningCount = findings.filter((f) => f.severity === "warn").length;
+        const infoCount = findings.filter((f) => f.severity === "info").length;
+        const wantBundle = includeVisualBundle === true || includeVisualBundle === void 0 && errorCount === 0;
+        const explicitlyRequested = includeVisualBundle === true;
+        let visualReviewBundle = null;
+        let visualReviewBundleUnavailableReason;
+        if (wantBundle) {
+          try {
+            const images = loaded.filePath ? await renderOfflinePptx(loaded.filePath, loaded.deck, {
+              ...selectedNumbers ? { slides: selectedNumbers } : {},
+              annotate: true,
+              ...options.renderCacheDir ? { outDir: options.renderCacheDir } : {}
+            }) : await renderLiveSlides(
+              loaded.deck,
+              (slideNum, w) => captureLiveSlidePngBase64(options.bridge, loaded.presentationId, slideNum, w),
+              {
+                ...selectedNumbers ? { slides: selectedNumbers } : {},
+                annotate: true,
+                ...options.renderCacheDir ? { outDir: options.renderCacheDir } : {},
+                getCurrentRevision: async () => `live-r${await options.bridge.getRevision(loaded.presentationId)}`
+              }
+            );
+            const author = authorModelFamily ?? "other";
+            const reviewedSlides = selectedNumbers ?? Array.from({ length: loaded.deck.slides.length }, (_, idx) => idx + 1);
+            const issued = await options.bridge.issueReviewBundle(loaded.deckKey, loaded.deck.revision, {
+              authorModelFamily: author,
+              reviewedSlides,
+              totalSlides: loaded.deck.slides.length,
+              rubricIds: DEFAULT_VISUAL_RUBRIC.map((r) => r.id),
+              passThreshold: resolvedProfile.visualPassThreshold,
+              profileName: resolvedProfile.name,
+              profileFingerprint: tier1.profileFingerprint
+            });
+            visualReviewBundle = {
+              bundleId: issued.bundleId,
+              deckRevision: loaded.deck.revision,
+              issuedAt: issued.issuedAt,
+              authorModelFamily: issued.authorModelFamily,
+              recommendedReviewerFamilies: recommendedReviewerFamilies(issued.authorModelFamily),
+              coverage: issued.wholeDeck ? "whole-deck" : "partial-slides",
+              reviewedSlides: issued.reviewedSlides,
+              totalSlides: issued.totalSlides,
+              passThreshold: issued.passThreshold,
+              ...issued.profileName ? { profileName: issued.profileName } : {},
+              ...issued.profileFingerprint ? { profileFingerprint: issued.profileFingerprint } : {},
+              rubric: DEFAULT_VISUAL_RUBRIC,
+              verdictSchema: VISUAL_VERDICT_JSON_SCHEMA,
+              images: images.map(({ base64: _b64, ...meta3 }) => meta3)
+            };
+          } catch (renderErr) {
+            if (explicitlyRequested) throw renderErr;
+            visualReviewBundleUnavailableReason = renderErr instanceof Error ? renderErr.message : String(renderErr);
+          }
+        }
+        const currentVerdict = await options.bridge.getValidVerdict(loaded.deckKey, loaded.deck.revision);
+        return jsonOk({
+          ok: errorCount === 0,
+          source: loaded.source,
+          deckRevision: loaded.deck.revision,
+          tier1: {
+            passed: errorCount === 0,
+            errorCount,
+            warningCount,
+            infoCount,
+            findings
+          },
+          currentVerdict,
+          ...visualReviewBundle ? { visualReviewBundle } : {},
+          ...visualReviewBundleUnavailableReason ? { visualReviewBundleUnavailableReason } : {}
+        });
+      } catch (err) {
+        const e = classifyError(err);
+        return jsonError(e.code, e.message, e.details);
+      }
+    }
+  );
+  server.registerTool(
+    "deck_assets",
+    {
+      description: "Search icons, inspect images, load/validate/extract brand packs, or safely patch offline .pptx files.",
+      inputSchema: {
+        action: external_exports.enum(["searchIcons", "inspectImage", "loadBrand", "validateBrand", "extractBrand", "patchDeck"]),
+        query: external_exports.string().optional(),
+        limit: external_exports.number().int().min(1).max(50).optional(),
+        style: external_exports.enum(["regular", "filled"]).optional(),
+        filePath: external_exports.string().optional(),
+        brand: external_exports.record(external_exports.string(), external_exports.unknown()).optional(),
+        ops: external_exports.array(external_exports.record(external_exports.string(), external_exports.unknown())).optional(),
+        outputPath: external_exports.string().optional(),
+        inPlace: external_exports.boolean().optional(),
+        overwriteExisting: external_exports.boolean().optional()
+      },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false }
+    },
+    async ({ action, query, limit, style, filePath, brand, ops, outputPath, inPlace, overwriteExisting }) => {
+      try {
+        if (action === "searchIcons") {
+          if (!query || query.trim().length === 0) {
+            return jsonError("MISSING_QUERY", 'action="searchIcons" requires a non-empty query string');
+          }
+          const icons = await searchIcons(query, limit ?? 10, style);
+          return jsonOk({ ok: true, query, count: icons.length, icons });
+        }
+        if (action === "inspectImage") {
+          if (!filePath) {
+            return jsonError("MISSING_FILE_PATH", 'action="inspectImage" requires filePath');
+          }
+          const info = inspectLocalImage(filePath);
+          return jsonOk({ ok: true, image: info });
+        }
+        if (action === "loadBrand") {
+          if (!filePath) {
+            return jsonError("MISSING_FILE_PATH", 'action="loadBrand" requires filePath');
+          }
+          const abs = (0, import_node_path7.resolve)(filePath);
+          if (!(0, import_node_fs13.existsSync)(abs)) {
+            return jsonError("FILE_NOT_FOUND", `Brand pack file "${abs}" does not exist`);
+          }
+          const st = (0, import_node_fs13.statSync)(abs);
+          if (st.size > 1024 * 1024) {
+            return jsonError("FILE_TOO_LARGE", `Brand pack file "${abs}" exceeds 1 MiB limit`);
+          }
+          const loaded = BrandPackSchema.parse(JSON.parse((0, import_node_fs13.readFileSync)(abs, "utf8")));
+          return jsonOk({ ok: true, brand: loaded });
+        }
+        if (action === "validateBrand") {
+          if (!brand) {
+            return jsonError("MISSING_BRAND", 'action="validateBrand" requires a brand object');
+          }
+          const validated = BrandPackSchema.parse(brand);
+          return jsonOk({ ok: true, valid: true, brand: validated });
+        }
+        if (action === "extractBrand") {
+          if (!filePath) {
+            return jsonError("MISSING_FILE_PATH", 'action="extractBrand" requires filePath to a .pptx file');
+          }
+          const deck = await extractDeckModelFromFile((0, import_node_path7.resolve)(filePath));
+          const extracted = extractBrandPackFromDeck(deck);
+          return jsonOk({ ok: true, brand: extracted });
+        }
+        if (!filePath) {
+          return jsonError(
+            "UNSUPPORTED_LIVE_OP",
+            "patchDeck requires a local .pptx `filePath` (deck-level patching is offline-only to avoid live Office.js split-brain)."
+          );
+        }
+        if (!ops || ops.length === 0) {
+          return jsonError("MISSING_OPS", 'action="patchDeck" requires a non-empty ops array');
+        }
+        const parsedOps = external_exports.array(DeckPatchOpSchema).min(1).parse(ops);
+        let activeLiveFilePaths;
+        try {
+          const livePresentations = await options.bridge.listPresentations();
+          activeLiveFilePaths = livePresentations.map((p) => p.filePath).filter((p) => typeof p === "string" && p.length > 0);
+        } catch (discoveryErr) {
+          const msg = discoveryErr instanceof Error ? discoveryErr.message : String(discoveryErr);
+          const daemonAbsent = msg.includes("SOCKET_NOT_FOUND") || msg.includes("RUNTIME_DIR_MISSING");
+          const mayConflictWithOpenFile = inPlace === true || overwriteExisting === true;
+          if (!daemonAbsent || mayConflictWithOpenFile) {
+            return jsonError(
+              "LIVE_DISCOVERY_FAILED",
+              `Refusing to patch "${filePath}" because live presentation discovery failed (${msg}). Verify the bridge daemon or write to a new non-conflicting outputPath.`,
+              { daemonAbsent, inPlace: Boolean(inPlace), overwriteExisting: Boolean(overwriteExisting) }
+            );
+          }
+          activeLiveFilePaths = [];
+        }
+        const result = await patchPptxDeck({
+          filePath,
+          ops: parsedOps,
+          ...outputPath ? { outputPath } : {},
+          ...inPlace !== void 0 ? { inPlace } : {},
+          ...overwriteExisting !== void 0 ? { overwriteExisting } : {},
+          activeLiveFilePaths
+        });
+        await options.bridge.invalidateVerdicts(`file:${result.outputPath}`);
+        localVerdictStore.invalidate(`file:${result.outputPath}`);
+        return jsonOk({ ok: true, ...result });
+      } catch (err) {
+        const e = classifyError(err);
+        return jsonError(e.code, e.message, e.details);
+      }
+    }
+  );
+  return { verdictStore: localVerdictStore };
+}
+
 // server/version-check.ts
 async function checkForUpdate(options) {
   const {
@@ -62139,14 +70968,14 @@ var BRIDGE_DEFAULT_HTTP_PORT = 8080;
 var BRIDGE_DEFAULT_HTTPS_PORT = 8443;
 var MCP_HTTP_PORT = Number(process.env.MCP_PORT) || 3001;
 var MAX_HTTP_BODY_BYTES = 16 * 1024 * 1024;
-var SCRIPT_DIR = typeof __dirname !== "undefined" ? __dirname : (0, import_node_path3.dirname)((0, import_node_url3.fileURLToPath)(import_meta2.url));
-var PROJECT_ROOT = (0, import_node_path3.resolve)(SCRIPT_DIR, "..");
-var BRIDGE_CERT_PATH = (0, import_node_path3.resolve)(PROJECT_ROOT, "certs", "localhost.pem");
-var BRIDGE_KEY_PATH = (0, import_node_path3.resolve)(PROJECT_ROOT, "certs", "localhost-key.pem");
-var ADDIN_STATIC_DIR = (0, import_node_path3.resolve)(PROJECT_ROOT, "addin");
+var SCRIPT_DIR = typeof __dirname !== "undefined" ? __dirname : (0, import_node_path8.dirname)((0, import_node_url3.fileURLToPath)(import_meta2.url));
+var PROJECT_ROOT = (0, import_node_path8.resolve)(SCRIPT_DIR, "..");
+var BRIDGE_CERT_PATH = (0, import_node_path8.resolve)(PROJECT_ROOT, "certs", "localhost.pem");
+var BRIDGE_KEY_PATH = (0, import_node_path8.resolve)(PROJECT_ROOT, "certs", "localhost-key.pem");
+var ADDIN_STATIC_DIR = (0, import_node_path8.resolve)(PROJECT_ROOT, "addin");
 var PKG_VERSION = (() => {
   try {
-    return JSON.parse((0, import_node_fs8.readFileSync)((0, import_node_path3.resolve)(PROJECT_ROOT, "package.json"), "utf8")).version;
+    return JSON.parse((0, import_node_fs14.readFileSync)((0, import_node_path8.resolve)(PROJECT_ROOT, "package.json"), "utf8")).version;
   } catch {
     return "0.0.0";
   }
@@ -62155,10 +70984,41 @@ var cliArgs = process.argv.slice(2);
 var enableStdio = cliArgs.includes("--stdio");
 var enableHttp = cliArgs.includes("--http");
 var enableBridge = cliArgs.includes("--bridge");
-var noFlagsGiven = !enableStdio && !enableHttp && !enableBridge;
-var stdioActive = enableStdio || noFlagsGiven;
-var httpActive = enableHttp;
-var bridgeActive = enableBridge;
+var enableDaemon = cliArgs.includes("--daemon");
+var enableDaemonStatus = cliArgs.includes("--daemon-status");
+var enableDaemonStop = cliArgs.includes("--daemon-stop");
+var enableInProcess = cliArgs.includes("--in-process");
+var useLegacyTools = cliArgs.includes("--legacy-tools") || process.env.POWERPOINT_MCP_LEGACY_TOOLS === "1";
+var daemonControlMode = enableDaemonStatus || enableDaemonStop;
+var noFlagsGiven = !enableStdio && !enableHttp && !enableBridge && !enableDaemon && !daemonControlMode;
+var stdioActive = !daemonControlMode && !enableDaemon && (enableStdio || noFlagsGiven);
+var httpActive = !daemonControlMode && !enableDaemon && enableHttp;
+var useSharedDaemonClient = stdioActive && !httpActive && !enableInProcess && !useLegacyTools;
+var bridgeActive = !daemonControlMode && (enableDaemon || enableBridge && !useSharedDaemonClient);
+if (daemonControlMode) {
+  const socketPath = defaultDaemonSocketPath();
+  if (enableDaemonStatus) {
+    probeDaemon(socketPath, 1500).then((info) => {
+      process.stdout.write(`${JSON.stringify({ running: Boolean(info), socketPath, daemon: info })}
+`);
+      process.exit(info ? 0 : 1);
+    }).catch((err) => {
+      process.stderr.write(`${err instanceof Error ? err.message : String(err)}
+`);
+      process.exit(1);
+    });
+  } else {
+    stopDaemon(socketPath).then((stopped) => {
+      process.stdout.write(`${JSON.stringify({ stopped, socketPath })}
+`);
+      process.exit(0);
+    }).catch((err) => {
+      process.stderr.write(`${err instanceof Error ? err.message : String(err)}
+`);
+      process.exit(1);
+    });
+  }
+}
 if (stdioActive) {
   const stderrWrite = (...stderrArgs) => {
     process.stderr.write(`${stderrArgs.map(String).join(" ")}
@@ -62185,7 +71045,7 @@ Flags (composable):
   process.exit(1);
 }
 var bridgeTls = process.env.BRIDGE_TLS === "1";
-if (bridgeActive && bridgeTls && (!(0, import_node_fs8.existsSync)(BRIDGE_CERT_PATH) || !(0, import_node_fs8.existsSync)(BRIDGE_KEY_PATH))) {
+if (bridgeActive && bridgeTls && (!(0, import_node_fs14.existsSync)(BRIDGE_CERT_PATH) || !(0, import_node_fs14.existsSync)(BRIDGE_KEY_PATH))) {
   console.error(
     `Error: BRIDGE_TLS=1 but TLS certificate files not found.
   Expected: ${BRIDGE_CERT_PATH} and ${BRIDGE_KEY_PATH}
@@ -62195,17 +71055,17 @@ if (bridgeActive && bridgeTls && (!(0, import_node_fs8.existsSync)(BRIDGE_CERT_P
 }
 var BRIDGE_PORT = Number(process.env.BRIDGE_PORT) || (bridgeTls ? BRIDGE_DEFAULT_HTTPS_PORT : BRIDGE_DEFAULT_HTTP_PORT);
 function autoSideloadManifest(tls, port) {
-  const markerFile = (0, import_node_path3.resolve)(PROJECT_ROOT, ".sideloaded");
-  const pkgPath = (0, import_node_path3.resolve)(PROJECT_ROOT, "package.json");
+  const markerFile = (0, import_node_path8.resolve)(PROJECT_ROOT, ".sideloaded");
+  const pkgPath = (0, import_node_path8.resolve)(PROJECT_ROOT, "package.json");
   let currentVersion = "unknown";
   try {
-    const pkg = JSON.parse((0, import_node_fs8.readFileSync)(pkgPath, "utf8"));
+    const pkg = JSON.parse((0, import_node_fs14.readFileSync)(pkgPath, "utf8"));
     currentVersion = pkg.version;
   } catch {
   }
   const markerValue = `${currentVersion}:${port}`;
   try {
-    const existing = (0, import_node_fs8.readFileSync)(markerFile, "utf8").trim();
+    const existing = (0, import_node_fs14.readFileSync)(markerFile, "utf8").trim();
     if (existing === markerValue) {
       console.error("[sideload] Add-in already installed (use `npm run sideload` to update)");
       return;
@@ -62214,17 +71074,17 @@ function autoSideloadManifest(tls, port) {
   } catch {
   }
   const defaultPort = tls ? BRIDGE_DEFAULT_HTTPS_PORT : BRIDGE_DEFAULT_HTTP_PORT;
-  const wefDir = (0, import_node_path3.join)((0, import_node_os2.homedir)(), "Library/Containers/com.microsoft.Powerpoint/Data/Documents/wef");
+  const wefDir = (0, import_node_path8.join)((0, import_node_os4.homedir)(), "Library/Containers/com.microsoft.Powerpoint/Data/Documents/wef");
   const manifestName = tls ? "manifest-https.xml" : "manifest.xml";
-  const src = (0, import_node_path3.resolve)(ADDIN_STATIC_DIR, manifestName);
-  const dest = (0, import_node_path3.join)(wefDir, "manifest.xml");
+  const src = (0, import_node_path8.resolve)(ADDIN_STATIC_DIR, manifestName);
+  const dest = (0, import_node_path8.join)(wefDir, "manifest.xml");
   try {
-    if (!(0, import_node_fs8.existsSync)(src)) return;
-    const template = (0, import_node_fs8.readFileSync)(src, "utf8");
+    if (!(0, import_node_fs14.existsSync)(src)) return;
+    const template = (0, import_node_fs14.readFileSync)(src, "utf8");
     const content = substituteManifestPort(template, defaultPort, port);
-    (0, import_node_fs8.mkdirSync)(wefDir, { recursive: true });
-    (0, import_node_fs8.writeFileSync)(dest, content);
-    (0, import_node_fs8.writeFileSync)(markerFile, markerValue);
+    (0, import_node_fs14.mkdirSync)(wefDir, { recursive: true });
+    (0, import_node_fs14.writeFileSync)(dest, content);
+    (0, import_node_fs14.writeFileSync)(markerFile, markerValue);
     console.error("[sideload] Add-in manifest installed for PowerPoint");
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -62232,13 +71092,39 @@ function autoSideloadManifest(tls, port) {
   }
 }
 var pool = new ConnectionPool();
+var coordinator = new PresentationCoordinator();
+var sharedVerdictStore = new VerdictStore();
 var mcpHttpTransports = /* @__PURE__ */ new Map();
+var daemonSocketPath = defaultDaemonSocketPath();
+var activeBridgeClient = useSharedDaemonClient ? new DaemonBridgeClient(daemonSocketPath, PKG_VERSION) : new InProcessBridgeClient(
+  pool,
+  {
+    pid: process.pid,
+    serverVersion: PKG_VERSION,
+    protocolVersion: 1,
+    bridgePort: BRIDGE_PORT,
+    bridgeTls,
+    socketPath: "in-process",
+    connections: 0
+  },
+  coordinator,
+  sharedVerdictStore
+);
 function createMcpServer(getSessionId, getActiveSessionCount) {
   const mcpServer = new McpServer({
     name: "powerpoint-mcp",
     version: PKG_VERSION
   });
-  registerTools(mcpServer, pool, getSessionId, getActiveSessionCount);
+  if (useLegacyTools) {
+    registerTools(mcpServer, pool, getSessionId, getActiveSessionCount);
+  } else {
+    registerV2Tools(mcpServer, {
+      bridge: activeBridgeClient,
+      serverVersion: PKG_VERSION,
+      transportMode: stdioActive && httpActive ? "stdio+http" : stdioActive ? "stdio" : "http",
+      verdictStore: sharedVerdictStore
+    });
+  }
   return mcpServer;
 }
 var MIME_TYPES = {
@@ -62251,7 +71137,7 @@ var MIME_TYPES = {
   ".xml": "application/xml; charset=UTF-8"
 };
 function getMimeType(filePath) {
-  const ext = (0, import_node_path3.extname)(filePath);
+  const ext = (0, import_node_path8.extname)(filePath);
   return MIME_TYPES[ext] ?? "application/octet-stream";
 }
 var RequestBodyTooLargeError = class extends Error {
@@ -62266,7 +71152,7 @@ function respondJson(res, statusCode, payload) {
   res.end(JSON.stringify(payload));
 }
 function parseJsonBody(req) {
-  const { promise: promise2, resolve: resolve2, reject } = Promise.withResolvers();
+  const { promise: promise2, resolve: resolve7, reject } = Promise.withResolvers();
   const chunks = [];
   let receivedBytes = 0;
   let tooLarge = false;
@@ -62285,7 +71171,7 @@ function parseJsonBody(req) {
       return;
     }
     try {
-      resolve2(JSON.parse(Buffer.concat(chunks).toString()));
+      resolve7(JSON.parse(Buffer.concat(chunks).toString()));
     } catch {
       reject(new Error("Invalid JSON body"));
     }
@@ -62308,7 +71194,7 @@ async function handleMcpPost(req, res) {
       await mcpHttpTransports.get(sessionId).handleRequest(req, res, body);
     } else if (!sessionId && isInitializeRequest(body)) {
       const transport = new StreamableHTTPServerTransport({
-        sessionIdGenerator: () => (0, import_node_crypto2.randomUUID)(),
+        sessionIdGenerator: () => (0, import_node_crypto8.randomUUID)(),
         enableDnsRebindingProtection: true,
         allowedHosts: [`127.0.0.1:${MCP_HTTP_PORT}`, `localhost:${MCP_HTTP_PORT}`],
         onsessioninitialized: (sid) => {
@@ -62387,21 +71273,21 @@ function serveStatic(req, res) {
   }
   const urlPath = rawUrl === "/" ? "/index.html" : rawUrl;
   console.error(`[bridge] GET ${rawUrl}`);
-  const filePath = (0, import_node_path3.resolve)((0, import_node_path3.join)(ADDIN_STATIC_DIR, urlPath));
-  const relToStaticDir = (0, import_node_path3.relative)(ADDIN_STATIC_DIR, filePath);
-  if (relToStaticDir.startsWith("..") || (0, import_node_path3.resolve)(ADDIN_STATIC_DIR, relToStaticDir) !== filePath) {
+  const filePath = (0, import_node_path8.resolve)((0, import_node_path8.join)(ADDIN_STATIC_DIR, urlPath));
+  const relToStaticDir = (0, import_node_path8.relative)(ADDIN_STATIC_DIR, filePath);
+  if (relToStaticDir.startsWith("..") || (0, import_node_path8.resolve)(ADDIN_STATIC_DIR, relToStaticDir) !== filePath) {
     res.writeHead(403, { "Content-Type": "text/plain" });
     res.end("403 Forbidden");
     return;
   }
-  if (!(0, import_node_fs8.existsSync)(filePath)) {
+  if (!(0, import_node_fs14.existsSync)(filePath)) {
     res.writeHead(404, { "Content-Type": "text/plain" });
     res.end("404 Not Found");
     return;
   }
-  const raw = (0, import_node_fs8.readFileSync)(filePath);
+  const raw = (0, import_node_fs14.readFileSync)(filePath);
   const mimeType = getMimeType(filePath);
-  const content = (0, import_node_path3.extname)(filePath) === ".xml" ? substituteManifestPort(
+  const content = (0, import_node_path8.extname)(filePath) === ".xml" ? substituteManifestPort(
     raw.toString(),
     bridgeTls ? BRIDGE_DEFAULT_HTTPS_PORT : BRIDGE_DEFAULT_HTTP_PORT,
     BRIDGE_PORT
@@ -62415,7 +71301,7 @@ function serveStatic(req, res) {
 }
 if (bridgeActive) {
   autoSideloadManifest(bridgeTls, BRIDGE_PORT);
-  const bridgeServer = bridgeTls ? (0, import_node_https.createServer)({ cert: (0, import_node_fs8.readFileSync)(BRIDGE_CERT_PATH), key: (0, import_node_fs8.readFileSync)(BRIDGE_KEY_PATH) }, serveStatic) : (0, import_node_http3.createServer)(serveStatic);
+  const bridgeServer = bridgeTls ? (0, import_node_https.createServer)({ cert: (0, import_node_fs14.readFileSync)(BRIDGE_CERT_PATH), key: (0, import_node_fs14.readFileSync)(BRIDGE_KEY_PATH) }, serveStatic) : (0, import_node_http3.createServer)(serveStatic);
   const allowedBridgeOrigin = `${bridgeTls ? "https" : "http"}://localhost:${BRIDGE_PORT}`;
   const wss = new import_websocket_server.default({
     server: bridgeServer,
@@ -62477,6 +71363,56 @@ if (bridgeActive) {
     console.error("Bridge server running");
     console.error(`  ${bridgeScheme.toUpperCase()}: ${bridgeScheme}://localhost:${BRIDGE_PORT}`);
     console.error(`  ${bridgeWsScheme.toUpperCase()}:  ${bridgeWsScheme}://localhost:${BRIDGE_PORT}`);
+    if (enableDaemon) {
+      let shuttingDown = false;
+      let ipcHandle = null;
+      const shutdownDaemon = async () => {
+        if (shuttingDown) return;
+        shuttingDown = true;
+        const forceTimer = setTimeout(() => process.exit(0), 1500);
+        forceTimer.unref();
+        console.error("Shutting down shared bridge daemon...");
+        try {
+          await ipcHandle?.close();
+        } catch {
+        }
+        for (const client of wss.clients) {
+          try {
+            client.terminate();
+          } catch {
+          }
+        }
+        wss.close();
+        if (typeof bridgeServer.closeAllConnections === "function") {
+          bridgeServer.closeAllConnections();
+        }
+        bridgeServer.close(() => process.exit(0));
+      };
+      startDaemonIpcServer({
+        pool,
+        coordinator,
+        verdictStore: sharedVerdictStore,
+        serverVersion: PKG_VERSION,
+        bridgePort: BRIDGE_PORT,
+        bridgeTls,
+        socketPath: daemonSocketPath,
+        onShutdownRequested: () => {
+          void shutdownDaemon();
+        }
+      }).then((handle) => {
+        ipcHandle = handle;
+        console.error(`  Daemon IPC: ${handle.socketPath}`);
+      }).catch((err) => {
+        console.error(`Error starting daemon IPC server: ${err instanceof Error ? err.message : String(err)}`);
+        process.exit(1);
+      });
+      process.once("SIGTERM", () => {
+        void shutdownDaemon();
+      });
+      process.once("SIGINT", () => {
+        void shutdownDaemon();
+      });
+    }
   });
 }
 if (httpActive) {
@@ -62525,24 +71461,54 @@ if (httpActive) {
 }
 var handleMcpHttpRequest2;
 if (stdioActive) {
-  const stdioTransport = new StdioServerTransport();
-  const stdioMcpServer = createMcpServer(
-    () => "stdio",
-    () => 1
-  );
-  stdioMcpServer.connect(stdioTransport).then(() => {
+  const startStdio = async () => {
+    if (useSharedDaemonClient && enableBridge) {
+      const entryScript = process.argv[1];
+      if (entryScript) {
+        try {
+          const info = await ensureDaemonRunning({
+            spawnCommand: process.execPath,
+            spawnArgs: [...process.execArgv, entryScript, "--daemon"],
+            env: {
+              ...process.env,
+              BRIDGE_PORT: String(BRIDGE_PORT),
+              BRIDGE_TLS: bridgeTls ? "1" : "0"
+            },
+            waitTimeoutMs: 8e3
+          });
+          activeBridgeClient = new DaemonBridgeClient(info.socketPath, PKG_VERSION);
+          console.error(`Attached to shared bridge daemon (pid=${info.pid}, socket=${info.socketPath})`);
+        } catch (err) {
+          console.error(
+            `Warning: Could not auto-start shared bridge daemon: ${err instanceof Error ? err.message : String(err)}`
+          );
+        }
+      }
+    }
+    const stdioTransport = new StdioServerTransport();
+    const stdioMcpServer = createMcpServer(
+      () => "stdio",
+      () => 1
+    );
+    await stdioMcpServer.connect(stdioTransport);
     console.error("MCP STDIO transport running");
-  });
+  };
+  void startStdio();
 }
-runVersionCheck(PKG_VERSION);
-var activeInterfaces = [
-  stdioActive && "STDIO",
-  httpActive && `HTTP(:${MCP_HTTP_PORT})`,
-  bridgeActive && `Bridge(:${BRIDGE_PORT})`
-].filter(Boolean).join(" + ");
-console.error(`powerpoint-mcp started [${activeInterfaces}]`);
-if (!bridgeActive) {
-  console.error("  Note: Bridge not active. Tools requiring the add-in will return errors.");
+if (!daemonControlMode) {
+  runVersionCheck(PKG_VERSION);
+  const activeInterfaces = [
+    enableDaemon && "Daemon",
+    stdioActive && "STDIO",
+    httpActive && `HTTP(:${MCP_HTTP_PORT})`,
+    bridgeActive && `Bridge(:${BRIDGE_PORT})`,
+    useSharedDaemonClient && enableBridge && "SharedDaemonClient",
+    useLegacyTools ? "Tools:legacy-26" : "Tools:v2-7"
+  ].filter(Boolean).join(" + ");
+  console.error(`powerpoint-mcp started [${activeInterfaces}]`);
+  if (!bridgeActive && !useSharedDaemonClient) {
+    console.error("  Note: Bridge not active. Tools requiring the add-in will return errors.");
+  }
 }
 /*! Bundled license information:
 

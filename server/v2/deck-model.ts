@@ -113,6 +113,7 @@ export const ShapeModelSchema = z.object({
   bounds: BoundsSchema,
   boundsResolved: z.boolean().default(true),
   rotationDeg: z.number().default(0),
+  rotationResolved: z.boolean().optional(),
   zOrder: z.number().int().min(0),
   groupId: z.string().optional(),
   fill: ResolvedFillSchema,
@@ -168,10 +169,13 @@ export const SlideModelSchema = z.object({
   layoutPartPath: z.string().optional(),
   layoutIndexInMaster: z.number().int().min(0).optional(),
   masterIndex: z.number().int().min(0).default(0),
+  masterIndexResolved: z.boolean().optional(),
   hidden: z.boolean().default(false),
+  hiddenResolved: z.boolean().optional(),
   background: ResolvedFillSchema,
   shapes: z.array(ShapeModelSchema),
   notes: z.string().optional(),
+  notesResolved: z.boolean().optional(),
   contentHash: z.string().optional(),
 })
 export type SlideModel = z.infer<typeof SlideModelSchema>
@@ -182,8 +186,11 @@ export const DeckModelSchema = z.object({
   revision: z.string(),
   slideWidth: z.number().positive(),
   slideHeight: z.number().positive(),
+  canvasDimensionsResolved: z.boolean().optional(),
   themes: z.array(ResolvedThemeSchema),
   theme: ResolvedThemeSchema,
+  themeResolved: z.boolean().optional(),
+  placeholdersResolved: z.boolean().optional(),
   layouts: z.array(LayoutModelSchema),
   slides: z.array(SlideModelSchema),
 })

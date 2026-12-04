@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import {
   alphaCompositeHex,
@@ -38,6 +38,7 @@ export interface QualityFinding {
 export interface QualityReport {
   revision: string
   profile: string
+  profileFingerprint: string
   passed: boolean
   summary: {
     slidesChecked: number
@@ -47,6 +48,33 @@ export interface QualityReport {
     unevaluated: number
   }
   findings: QualityFinding[]
+}
+
+function canonicalizeValue(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(canonicalizeValue)
+  }
+  if (value !== null && typeof value === 'object') {
+    const out: Record<string, unknown> = {}
+    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+      const v = (value as Record<string, unknown>)[key]
+      if (v !== undefined) {
+        out[key] = canonicalizeValue(v)
+      }
+    }
+    return out
+  }
+  return value
+}
+
+/**
+ * Deterministic SHA-256 fingerprint of a resolved `QualityProfile`, binding every
+ * numeric threshold, palette/font rule, and per-rule severity override so visual
+ * review bundles cannot be satisfied under weaker Tier-1 requirements.
+ */
+export function computeProfileFingerprint(profile: QualityProfile): string {
+  const canonical = JSON.stringify(canonicalizeValue(profile))
+  return createHash('sha256').update(canonical).digest('hex')
 }
 
 const DEFAULT_SEVERITIES: Record<QualityRuleId, Exclude<RuleSeverity, 'off'>> = {
@@ -97,7 +125,7 @@ function area(b: Bounds): number {
   return Math.max(0, b.width) * Math.max(0, b.height)
 }
 
-function effectiveBounds(sh: ShapeModel): Bounds {
+export function effectiveBounds(sh: ShapeModel): Bounds {
   const b = sh.bounds
   const rot = sh.rotationDeg ?? 0
   if (Math.abs(rot % 360) < 0.01) return b
@@ -296,13 +324,38 @@ export function lintDeckModel(
 
   for (const slide of targetSlides) {
     const theme = deck.themes[slide.masterIndex] ?? deck.theme
-    const allowedPalette =
-      profile.brandPalette && profile.brandPalette.length > 0 ? profile.brandPalette : Object.values(theme.colors)
+    const themeKnown = deck.themeResolved !== false
+    const hasExplicitBrandPalette = Boolean(profile.brandPalette && profile.brandPalette.length > 0)
+    const hasExplicitAllowedFonts = Boolean(profile.allowedFonts && profile.allowedFonts.length > 0)
+    const allowedPalette = hasExplicitBrandPalette
+      ? profile.brandPalette!
+      : themeKnown
+        ? Object.values(theme.colors)
+        : []
     const allowedFonts = (
-      profile.allowedFonts && profile.allowedFonts.length > 0
-        ? profile.allowedFonts
-        : [theme.fonts.major, theme.fonts.minor]
+      hasExplicitAllowedFonts ? profile.allowedFonts! : themeKnown ? [theme.fonts.major, theme.fonts.minor] : []
     ).map((f) => f.toLowerCase())
+
+    if (!themeKnown && !hasExplicitBrandPalette && isEnabled('palette')) {
+      findings.push({
+        ruleId: 'palette',
+        severity: 'info',
+        confidence: 'unevaluated',
+        slide: slide.slide,
+        shapeIds: [],
+        message: 'Slide palette conformance unevaluated because live host did not expose presentation theme colors.',
+      })
+    }
+    if (!themeKnown && !hasExplicitAllowedFonts && isEnabled('typography_font')) {
+      findings.push({
+        ruleId: 'typography_font',
+        severity: 'info',
+        confidence: 'unevaluated',
+        slide: slide.slide,
+        shapeIds: [],
+        message: 'Slide font conformance unevaluated because live host did not expose presentation theme fonts.',
+      })
+    }
 
     const checkPaletteColor = (hex: string, shapeId: string | null, label: string): void => {
       const paletteSev = isEnabled('palette')
@@ -327,9 +380,22 @@ export function lintDeckModel(
       checkPaletteColor(slide.background.color.hex, null, `Slide ${slide.slide} background`)
     }
 
+    const canvasKnown = deck.canvasDimensionsResolved !== false
+    if (!canvasKnown) {
+      findings.push({
+        ruleId: 'bounds',
+        severity: 'info',
+        confidence: 'unevaluated',
+        slide: slide.slide,
+        shapeIds: [],
+        message: `Slide canvas dimensions (${deck.slideWidth}x${deck.slideHeight}pt) could not be resolved from the live host; bounds and margin findings are downgraded to suspected.`,
+      })
+    }
+
     // 1. Per-shape checks
     for (const sh of slide.shapes) {
       const geomKnown = sh.boundsResolved !== false
+      const rotKnown = sh.rotationResolved !== false
       const b = effectiveBounds(sh)
       const hasGeom = geomKnown && (b.width > 0 || b.height > 0)
       const coveredCanvasArea = geomKnown ? intersectionArea(b, slideCanvas) : 0
@@ -344,10 +410,12 @@ export function lintDeckModel(
         if (b.left + b.width > deck.slideWidth + 1) edges.push(`right=${Math.round(b.left + b.width)}pt`)
         if (b.top + b.height > deck.slideHeight + 1) edges.push(`bottom=${Math.round(b.top + b.height)}pt`)
         if (edges.length > 0) {
+          const onlyTopLeft = edges.every((e) => e.startsWith('left=') || e.startsWith('top='))
+          const boundsConf: FindingConfidence = rotKnown && (canvasKnown || onlyTopLeft) ? 'confirmed' : 'suspected'
           findings.push({
             ruleId: 'bounds',
             severity: boundsSev,
-            confidence: 'confirmed',
+            confidence: boundsConf,
             slide: slide.slide,
             shapeIds: [sh.id],
             message: `Shape "${sh.name}" extends outside slide bounds (${edges.join(', ')})`,
@@ -367,7 +435,7 @@ export function lintDeckModel(
         coveredRatio >= profile.backgroundCoverRatio &&
         (isOpaqueSolidCover || isSemiOpaqueSolidCover || sh.fill.kind === 'picture' || sh.fill.kind === 'gradient')
       if (bgCoverSev && isPotentialCover && !isBlankLayout(slide)) {
-        const confirmed = isOpaqueSolidCover && Math.abs(sh.rotationDeg % 90) < 0.5
+        const confirmed = canvasKnown && rotKnown && isOpaqueSolidCover && Math.abs(sh.rotationDeg % 90) < 0.5
         findings.push({
           ruleId: 'background_cover',
           severity: bgCoverSev,
@@ -395,7 +463,7 @@ export function lintDeckModel(
           findings.push({
             ruleId: 'margin',
             severity: marginSev,
-            confidence: 'confirmed',
+            confidence: canvasKnown && rotKnown ? 'confirmed' : 'suspected',
             slide: slide.slide,
             shapeIds: [sh.id],
             message: `Content shape "${sh.name}" is ${Math.round(minEdge)}pt from slide edge (min ${profile.minMarginPt}pt)`,
@@ -740,13 +808,14 @@ export function lintDeckModel(
           }
 
           const rotated = Math.abs(a.rotationDeg) > 1 || Math.abs(b.rotationDeg) > 1
+          const rotationUncertain = a.rotationResolved === false || b.rotationResolved === false
           findings.push({
             ruleId: 'overlap',
             severity: overlapSev,
-            confidence: rotated ? 'suspected' : 'confirmed',
+            confidence: rotated || rotationUncertain ? 'suspected' : 'confirmed',
             slide: slide.slide,
             shapeIds: [a.id, b.id],
-            message: `"${a.name}" and "${b.name}" overlap (${Math.round(ov)} sq pt)${rotated ? ' [rotated AABB]' : ''}`,
+            message: `"${a.name}" and "${b.name}" overlap (${Math.round(ov)} sq pt)${rotated ? ' [rotated AABB]' : rotationUncertain ? ' [rotation unresolved]' : ''}`,
             measured: Math.round(ov),
           })
         }
@@ -784,13 +853,14 @@ export function lintDeckModel(
                 : null
           if (drift) {
             reportedPairs.add(pairKey)
+            const rotationUncertain = a.rotationResolved === false || b.rotationResolved === false
             findings.push({
               ruleId: 'alignment',
               severity: alignSev,
-              confidence: 'confirmed',
+              confidence: canvasKnown && !rotationUncertain ? 'confirmed' : 'suspected',
               slide: slide.slide,
               shapeIds: [a.id, b.id],
-              message: `"${a.name}" and "${b.name}" are near-aligned on ${drift.axis} (off by ${Math.round(drift.value * 10) / 10}pt)`,
+              message: `"${a.name}" and "${b.name}" are near-aligned on ${drift.axis} (off by ${Math.round(drift.value * 10) / 10}pt)${!canvasKnown ? ' [canvas unresolved]' : rotationUncertain ? ' [rotation unresolved]' : ''}`,
               measured: Math.round(drift.value * 10) / 10,
               threshold: profile.alignmentMinDriftPt,
             })
@@ -814,6 +884,7 @@ export function lintDeckModel(
   return {
     revision: deck.revision,
     profile: profile.name,
+    profileFingerprint: computeProfileFingerprint(profile),
     passed: errors === 0,
     summary: {
       slidesChecked: targetSlides.length,
@@ -881,7 +952,7 @@ export type ModelFamily = z.infer<typeof ModelFamilySchema>
 
 export const VisualVerdictInputSchema = z.object({
   deckRevision: z.string().min(1),
-  bundleId: z.string().min(1).optional(),
+  bundleId: z.string().min(1),
   authorModelFamily: ModelFamilySchema,
   reviewerModelFamily: ModelFamilySchema,
   allowSameFamilyWaiver: z.boolean().default(false),
@@ -902,7 +973,25 @@ export interface IssuedReviewBundle {
   bundleId: string
   deckKey: string
   deckRevision: string
+  authorModelFamily: ModelFamily
+  reviewedSlides: number[]
+  totalSlides: number
+  wholeDeck: boolean
+  rubricIds: string[]
+  passThreshold: number
+  profileName?: string
+  profileFingerprint?: string
   issuedAt: string
+}
+
+export interface IssueReviewBundleOptions {
+  authorModelFamily?: ModelFamily
+  reviewedSlides?: number[]
+  totalSlides?: number
+  rubricIds?: string[]
+  passThreshold?: number
+  profileName?: string
+  profileFingerprint?: string
 }
 
 export interface CombinedGateResult {
@@ -911,6 +1000,10 @@ export interface CombinedGateResult {
   bundleId?: string
   tier1Passed: boolean
   tier2Passed: boolean
+  coverage: 'whole-deck' | 'partial-slides'
+  reviewedSlides: number[]
+  totalSlides: number
+  wholeDeckPassed: boolean
   score: number
   passThreshold: number
   authorModelFamily: ModelFamily
@@ -918,6 +1011,31 @@ export interface CombinedGateResult {
   failedCriteria: Array<{ id: string; critical: boolean; evidence: string; shapeIds?: string[] }>
   recordedAt: string
 }
+
+export const VISUAL_VERDICT_JSON_SCHEMA = {
+  type: 'object',
+  required: ['deckRevision', 'bundleId', 'authorModelFamily', 'reviewerModelFamily', 'criteria'],
+  properties: {
+    deckRevision: { type: 'string' },
+    bundleId: { type: 'string' },
+    authorModelFamily: { enum: ['claude', 'gemini', 'openai', 'other'] },
+    reviewerModelFamily: { enum: ['claude', 'gemini', 'openai', 'other'] },
+    allowSameFamilyWaiver: { type: 'boolean', default: false },
+    criteria: {
+      type: 'array',
+      items: {
+        type: 'object',
+        required: ['id', 'passed', 'evidence'],
+        properties: {
+          id: { enum: DEFAULT_VISUAL_RUBRIC.map((r) => r.id) },
+          passed: { type: 'boolean' },
+          evidence: { type: 'string' },
+          shapeIds: { type: 'array', items: { type: 'string' } },
+        },
+      },
+    },
+  },
+} as const
 
 export function inferModelFamily(clientName?: string): ModelFamily {
   const s = (clientName ?? '').toLowerCase()
@@ -932,15 +1050,39 @@ export function recommendedReviewerFamilies(author: ModelFamily): ModelFamily[] 
   return all.filter((f) => f !== author)
 }
 
+function isWholeDeckCoverage(reviewedSlides: number[], totalSlides: number): boolean {
+  if (totalSlides <= 0) return reviewedSlides.length === 0
+  if (reviewedSlides.length < totalSlides) return false
+  const unique = new Set(reviewedSlides)
+  for (let i = 1; i <= totalSlides; i++) {
+    if (!unique.has(i)) return false
+  }
+  return true
+}
+
 export class VerdictStore {
   private verdicts = new Map<string, CombinedGateResult>()
   private bundles = new Map<string, IssuedReviewBundle>()
 
-  issueReviewBundle(deckKey: string, deckRevision: string): IssuedReviewBundle {
+  issueReviewBundle(deckKey: string, deckRevision: string, opts: IssueReviewBundleOptions = {}): IssuedReviewBundle {
+    const totalSlides = opts.totalSlides ?? opts.reviewedSlides?.length ?? 0
+    const reviewedSlides = opts.reviewedSlides
+      ? [...new Set(opts.reviewedSlides)].sort((a, b) => a - b)
+      : Array.from({ length: totalSlides }, (_, i) => i + 1)
+    const rubricIds =
+      opts.rubricIds && opts.rubricIds.length > 0 ? [...opts.rubricIds] : DEFAULT_VISUAL_RUBRIC.map((r) => r.id)
     const bundle: IssuedReviewBundle = {
       bundleId: randomUUID(),
       deckKey,
       deckRevision,
+      authorModelFamily: opts.authorModelFamily ?? 'other',
+      reviewedSlides,
+      totalSlides,
+      wholeDeck: isWholeDeckCoverage(reviewedSlides, totalSlides),
+      rubricIds,
+      passThreshold: opts.passThreshold ?? 0.85,
+      ...(opts.profileName ? { profileName: opts.profileName } : {}),
+      ...(opts.profileFingerprint ? { profileFingerprint: opts.profileFingerprint } : {}),
       issuedAt: new Date().toISOString(),
     }
     this.bundles.set(bundle.bundleId, bundle)
@@ -968,14 +1110,23 @@ export class VerdictStore {
       )
     }
 
-    if (parsed.bundleId !== undefined) {
-      const issued = this.bundles.get(parsed.bundleId)
-      if (!issued || issued.deckKey !== deckKey || issued.deckRevision !== currentRevision) {
-        throw new Error(
-          `INVALID_REVIEW_BUNDLE: bundleId "${parsed.bundleId}" does not match an active review bundle for revision "${currentRevision}".`,
-        )
-      }
+    const issuedBundle = this.bundles.get(parsed.bundleId)
+    if (!issuedBundle || issuedBundle.deckKey !== deckKey || issuedBundle.deckRevision !== currentRevision) {
+      throw new Error(
+        `INVALID_REVIEW_BUNDLE: bundleId "${parsed.bundleId}" does not match an active review bundle for revision "${currentRevision}".`,
+      )
     }
+    if (parsed.authorModelFamily !== issuedBundle.authorModelFamily) {
+      throw new Error(
+        `AUTHOR_FAMILY_MISMATCH: Submitted authorModelFamily "${parsed.authorModelFamily}" does not match issued bundle authorModelFamily "${issuedBundle.authorModelFamily}".`,
+      )
+    }
+    if (issuedBundle.profileFingerprint && tier1Report.profileFingerprint !== issuedBundle.profileFingerprint) {
+      throw new Error(
+        `PROFILE_MISMATCH: Submitted Tier-1 quality profile (${tier1Report.profileFingerprint}) does not match the quality profile bound to review bundle "${parsed.bundleId}" (${issuedBundle.profileFingerprint}). Re-run deck_check with the same profile or issue a new bundle.`,
+      )
+    }
+    const effectiveThreshold = issuedBundle.passThreshold ?? passThreshold
 
     const unknownProvenance = parsed.authorModelFamily === 'other' || parsed.reviewerModelFamily === 'other'
     if (
@@ -989,7 +1140,11 @@ export class VerdictStore {
       )
     }
 
-    const rubricById = new Map(DEFAULT_VISUAL_RUBRIC.map((c) => [c.id, c]))
+    const requiredRubricIds = issuedBundle ? new Set(issuedBundle.rubricIds) : null
+    const rubricEntries = requiredRubricIds
+      ? DEFAULT_VISUAL_RUBRIC.filter((r) => requiredRubricIds.has(r.id))
+      : DEFAULT_VISUAL_RUBRIC
+    const rubricById = new Map(rubricEntries.map((c) => [c.id, c]))
     const providedById = new Map<string, (typeof parsed.criteria)[number]>()
     for (const item of parsed.criteria) {
       if (!rubricById.has(item.id)) {
@@ -1000,7 +1155,7 @@ export class VerdictStore {
       }
       providedById.set(item.id, item)
     }
-    for (const req of DEFAULT_VISUAL_RUBRIC) {
+    for (const req of rubricEntries) {
       if (!providedById.has(req.id)) {
         throw new Error(`INCOMPLETE_RUBRIC: Missing required rubric criterion "${req.id}"`)
       }
@@ -1010,7 +1165,7 @@ export class VerdictStore {
     let criticalFail = false
     const failedCriteria: CombinedGateResult['failedCriteria'] = []
 
-    for (const req of DEFAULT_VISUAL_RUBRIC) {
+    for (const req of rubricEntries) {
       const item = providedById.get(req.id)!
       if (item.passed) {
         passedCount++
@@ -1025,34 +1180,51 @@ export class VerdictStore {
       }
     }
 
-    const score = Math.round((passedCount / DEFAULT_VISUAL_RUBRIC.length) * 1000) / 1000
-    const tier2Passed = !criticalFail && score >= passThreshold
+    const score = Math.round((passedCount / rubricEntries.length) * 1000) / 1000
+    const tier2Passed = !criticalFail && score >= effectiveThreshold
     const tier1Passed = tier1Report.passed
+    const totalSlides = issuedBundle.totalSlides
+    const reviewedSlides = issuedBundle.reviewedSlides
+    const wholeDeck = issuedBundle.wholeDeck
+    const gateStatus: 'PASS' | 'FAIL' = tier1Passed && tier2Passed ? 'PASS' : 'FAIL'
     const result: CombinedGateResult = {
-      gateStatus: tier1Passed && tier2Passed ? 'PASS' : 'FAIL',
+      gateStatus,
       deckRevision: currentRevision,
-      ...(parsed.bundleId ? { bundleId: parsed.bundleId } : {}),
+      bundleId: parsed.bundleId,
       tier1Passed,
       tier2Passed,
+      coverage: wholeDeck ? 'whole-deck' : 'partial-slides',
+      reviewedSlides,
+      totalSlides,
+      wholeDeckPassed: gateStatus === 'PASS' && wholeDeck,
       score,
-      passThreshold,
+      passThreshold: effectiveThreshold,
       authorModelFamily: parsed.authorModelFamily,
       reviewerModelFamily: parsed.reviewerModelFamily,
       failedCriteria,
       recordedAt: new Date().toISOString(),
     }
 
-    this.verdicts.set(deckKey, result)
+    // Do not let a partial-slide verdict overwrite a whole-deck PASS verdict on the same revision
+    const existing = this.verdicts.get(deckKey)
+    if (!existing || existing.deckRevision !== currentRevision || wholeDeck || !existing.wholeDeckPassed) {
+      this.verdicts.set(deckKey, result)
+    }
     return result
   }
 
-  getValidVerdict(deckKey: string, currentRevision: string): CombinedGateResult | null {
+  getValidVerdict(
+    deckKey: string,
+    currentRevision: string,
+    options?: { requireWholeDeck?: boolean },
+  ): CombinedGateResult | null {
     const existing = this.verdicts.get(deckKey)
     if (!existing) return null
     if (existing.deckRevision !== currentRevision) {
       this.verdicts.delete(deckKey)
       return null
     }
+    if (options?.requireWholeDeck && !existing.wholeDeckPassed) return null
     return existing
   }
 

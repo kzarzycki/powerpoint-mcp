@@ -19,6 +19,14 @@ import { dirname, join, resolve } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { z } from 'zod'
 import { CommandOutcomeError, type ConnectionPool } from '../bridge.ts'
+import {
+  type CombinedGateResult,
+  type IssuedReviewBundle,
+  type IssueReviewBundleOptions,
+  type QualityReport,
+  VerdictStore,
+  type VisualVerdictInput,
+} from './quality-engine.ts'
 
 // ---------------------------------------------------------------------------
 // Shared Bridge Daemon — Protocol v1
@@ -79,6 +87,21 @@ export interface BridgeClient {
   bumpRevision(presentationId: string): Promise<number>
   withPresentationLock<T>(presentationId: string, fn: () => Promise<T>): Promise<T>
   getDaemonInfo(): Promise<DaemonInfo | null>
+  /** Authoritative shared visual-review bundle & verdict store (daemon-owned in multi-client mode). */
+  issueReviewBundle(deckKey: string, deckRevision: string, opts?: IssueReviewBundleOptions): Promise<IssuedReviewBundle>
+  submitVisualVerdict(params: {
+    deckKey: string
+    currentRevision: string
+    tier1Report: QualityReport
+    input: VisualVerdictInput
+    passThreshold?: number
+  }): Promise<CombinedGateResult>
+  getValidVerdict(
+    deckKey: string,
+    currentRevision: string,
+    options?: { requireWholeDeck?: boolean },
+  ): Promise<CombinedGateResult | null>
+  invalidateVerdicts(deckKey: string): Promise<void>
 }
 
 // ---------------------------------------------------------------------------
@@ -214,6 +237,7 @@ async function runPoolTransaction(
   pool: ConnectionPool,
   coordinator: PresentationCoordinator,
   req: TransactionRequest,
+  verdictStore?: VerdictStore,
 ): Promise<TransactionResult> {
   const initialTarget = pool.resolveTarget(req.presentationId)
   const presId = initialTarget.presentationId
@@ -225,9 +249,24 @@ async function runPoolTransaction(
       )
     }
     const target = pool.resolveTarget(presId)
-    const data = await pool.sendCommand(req.action, req.params, target.ws, req.timeoutMs)
-    const revision = req.mutating ? coordinator.bumpRevision(presId) : coordinator.getRevision(presId)
-    return { data, presentationId: presId, revision }
+    try {
+      const data = await pool.sendCommand(req.action, req.params, target.ws, req.timeoutMs)
+      const revision = req.mutating ? coordinator.bumpRevision(presId) : coordinator.getRevision(presId)
+      if (req.mutating) {
+        verdictStore?.invalidate(`live:${presId}`)
+      }
+      return { data, presentationId: presId, revision }
+    } catch (err) {
+      // P1-11: If a mutating command fails with unknown outcome (or any non-never-started
+      // post-dispatch error), host state may have partially mutated. Conservatively advance
+      // revision and invalidate verdicts so stale expectedRevision cannot be reused.
+      const definitelyNeverStarted = err instanceof CommandOutcomeError && err.outcome === 'never-started'
+      if (req.mutating && !definitelyNeverStarted) {
+        coordinator.bumpRevision(presId)
+        verdictStore?.invalidate(`live:${presId}`)
+      }
+      throw err
+    }
   })
 }
 
@@ -238,13 +277,20 @@ async function runPoolTransaction(
 export class InProcessBridgeClient implements BridgeClient {
   readonly mode = 'in-process' as const
   readonly coordinator: PresentationCoordinator
+  readonly verdictStore: VerdictStore
   private pool: ConnectionPool
   private info?: DaemonInfo
 
-  constructor(pool: ConnectionPool, info?: DaemonInfo, coordinator = new PresentationCoordinator()) {
+  constructor(
+    pool: ConnectionPool,
+    info?: DaemonInfo,
+    coordinator = new PresentationCoordinator(),
+    verdictStore = new VerdictStore(),
+  ) {
     this.pool = pool
     this.info = info
     this.coordinator = coordinator
+    this.verdictStore = verdictStore
   }
 
   async listPresentations(): Promise<PresentationSummary[]> {
@@ -279,7 +325,7 @@ export class InProcessBridgeClient implements BridgeClient {
   }
 
   async executeTransaction(req: TransactionRequest): Promise<TransactionResult> {
-    return runPoolTransaction(this.pool, this.coordinator, req)
+    return runPoolTransaction(this.pool, this.coordinator, req, this.verdictStore)
   }
 
   async getRevision(presentationId: string): Promise<number> {
@@ -287,9 +333,11 @@ export class InProcessBridgeClient implements BridgeClient {
   }
 
   async bumpRevision(presentationId: string): Promise<number> {
-    return this.coordinator.withPresentationLock(presentationId, async () =>
-      this.coordinator.bumpRevision(presentationId),
-    )
+    return this.coordinator.withPresentationLock(presentationId, async () => {
+      const rev = this.coordinator.bumpRevision(presentationId)
+      this.verdictStore.invalidate(`live:${presentationId}`)
+      return rev
+    })
   }
 
   withPresentationLock<T>(presentationId: string, fn: () => Promise<T>): Promise<T> {
@@ -299,6 +347,42 @@ export class InProcessBridgeClient implements BridgeClient {
   async getDaemonInfo(): Promise<DaemonInfo | null> {
     if (!this.info) return null
     return { ...this.info, connections: this.pool.size }
+  }
+
+  async issueReviewBundle(
+    deckKey: string,
+    deckRevision: string,
+    opts?: IssueReviewBundleOptions,
+  ): Promise<IssuedReviewBundle> {
+    return this.verdictStore.issueReviewBundle(deckKey, deckRevision, opts)
+  }
+
+  async submitVisualVerdict(params: {
+    deckKey: string
+    currentRevision: string
+    tier1Report: QualityReport
+    input: VisualVerdictInput
+    passThreshold?: number
+  }): Promise<CombinedGateResult> {
+    return this.verdictStore.evaluateAndRecord(
+      params.deckKey,
+      params.currentRevision,
+      params.tier1Report,
+      params.input,
+      params.passThreshold,
+    )
+  }
+
+  async getValidVerdict(
+    deckKey: string,
+    currentRevision: string,
+    options?: { requireWholeDeck?: boolean },
+  ): Promise<CombinedGateResult | null> {
+    return this.verdictStore.getValidVerdict(deckKey, currentRevision, options)
+  }
+
+  async invalidateVerdicts(deckKey: string): Promise<void> {
+    this.verdictStore.invalidate(deckKey)
   }
 }
 
@@ -325,6 +409,10 @@ const IpcRequestSchema = z.object({
     'executeTransaction',
     'getRevision',
     'bumpRevision',
+    'issueReviewBundle',
+    'submitVisualVerdict',
+    'getValidVerdict',
+    'invalidateVerdicts',
     'shutdown',
   ]),
   params: z.record(z.string(), z.unknown()).optional(),
@@ -385,6 +473,7 @@ function safeWriteSocket(socket: Socket, payload: IpcResponse): void {
 export async function startDaemonIpcServer(options: {
   pool: ConnectionPool
   coordinator?: PresentationCoordinator
+  verdictStore?: VerdictStore
   socketPath?: string
   serverVersion: string
   bridgePort: number
@@ -408,7 +497,13 @@ export async function startDaemonIpcServer(options: {
   }
 
   const coordinator = options.coordinator ?? new PresentationCoordinator()
+  const verdictStore = options.verdictStore ?? new VerdictStore()
+  const activeSockets = new Set<Socket>()
   const server = createServer((socket: Socket) => {
+    activeSockets.add(socket)
+    socket.once('close', () => {
+      activeSockets.delete(socket)
+    })
     socket.on('error', () => {
       // Never let a single client transport reset terminate the shared daemon
     })
@@ -467,7 +562,7 @@ export async function startDaemonIpcServer(options: {
         }
 
         const req = validated.data
-        void handleIpcRequest(req, options, coordinator)
+        void handleIpcRequest(req, options, coordinator, verdictStore)
           .then((result) => {
             safeWriteSocket(socket, { id: req.id, ok: true, result })
           })
@@ -508,7 +603,16 @@ export async function startDaemonIpcServer(options: {
     socketPath,
     server,
     async close() {
-      await new Promise<void>((resolveClose) => server.close(() => resolveClose()))
+      // P2-13: Stop accepting new connections and immediately tear down active IPC sockets
+      // so server.close() completes deterministically without hanging on idle clients.
+      const closePromise = new Promise<void>((resolveClose) => server.close(() => resolveClose()))
+      for (const s of activeSockets) {
+        try {
+          s.destroy()
+        } catch {}
+      }
+      activeSockets.clear()
+      await closePromise
       try {
         const cur = lstatSync(socketPath)
         if (cur.dev === ownStat.dev && cur.ino === ownStat.ino) {
@@ -532,6 +636,7 @@ async function handleIpcRequest(
     onShutdownRequested?: () => void
   },
   coordinator: PresentationCoordinator,
+  verdictStore: VerdictStore,
 ): Promise<unknown> {
   if (req.protocolVersion !== DAEMON_PROTOCOL_VERSION) {
     throw new Error(
@@ -595,7 +700,7 @@ async function handleIpcRequest(
       mutating: params.mutating !== false,
       ...(typeof params.timeoutMs === 'number' ? { timeoutMs: params.timeoutMs } : {}),
     }
-    return runPoolTransaction(options.pool, coordinator, txReq)
+    return runPoolTransaction(options.pool, coordinator, txReq, verdictStore)
   }
 
   if (req.method === 'getRevision') {
@@ -605,10 +710,44 @@ async function handleIpcRequest(
 
   if (req.method === 'bumpRevision') {
     const presentationId = String(params.presentationId ?? '')
-    const revision = await coordinator.withPresentationLock(presentationId, async () =>
-      coordinator.bumpRevision(presentationId),
-    )
+    const revision = await coordinator.withPresentationLock(presentationId, async () => {
+      const next = coordinator.bumpRevision(presentationId)
+      verdictStore.invalidate(`live:${presentationId}`)
+      return next
+    })
     return { revision }
+  }
+
+  if (req.method === 'issueReviewBundle') {
+    const deckKey = String(params.deckKey ?? '')
+    const deckRevision = String(params.deckRevision ?? '')
+    if (!deckKey || !deckRevision) {
+      throw new Error('INVALID_IPC_REQUEST: issueReviewBundle requires deckKey and deckRevision')
+    }
+    const opts = (params.opts ?? {}) as IssueReviewBundleOptions
+    return verdictStore.issueReviewBundle(deckKey, deckRevision, opts)
+  }
+
+  if (req.method === 'submitVisualVerdict') {
+    const deckKey = String(params.deckKey ?? '')
+    const currentRevision = String(params.currentRevision ?? '')
+    const tier1Report = params.tier1Report as QualityReport
+    const input = params.input as VisualVerdictInput
+    const passThreshold = typeof params.passThreshold === 'number' ? params.passThreshold : undefined
+    return verdictStore.evaluateAndRecord(deckKey, currentRevision, tier1Report, input, passThreshold)
+  }
+
+  if (req.method === 'getValidVerdict') {
+    const deckKey = String(params.deckKey ?? '')
+    const currentRevision = String(params.currentRevision ?? '')
+    const opts = (params.options ?? undefined) as { requireWholeDeck?: boolean } | undefined
+    return verdictStore.getValidVerdict(deckKey, currentRevision, opts)
+  }
+
+  if (req.method === 'invalidateVerdicts') {
+    const deckKey = String(params.deckKey ?? '')
+    if (deckKey) verdictStore.invalidate(deckKey)
+    return { ok: true }
   }
 
   if (req.method === 'shutdown') {
@@ -1001,6 +1140,7 @@ export class DaemonBridgeClient implements BridgeClient {
   private socketPath: string
   private clientVersion: string
   private localFallbackCoordinator = new PresentationCoordinator()
+  private offlineFallbackVerdictStore = new VerdictStore()
 
   constructor(socketPath = defaultDaemonSocketPath(), clientVersion = '0.6.0') {
     this.socketPath = resolve(socketPath)
@@ -1079,6 +1219,98 @@ export class DaemonBridgeClient implements BridgeClient {
 
   async getDaemonInfo(): Promise<DaemonInfo | null> {
     return probeDaemon(this.socketPath, 1_000)
+  }
+
+  private canFallbackOfflineVerdict(deckKey: string, err: unknown): boolean {
+    if (!deckKey.startsWith('file:')) return false
+    const msg = err instanceof Error ? err.message : String(err)
+    return msg.includes('SOCKET_NOT_FOUND') || msg.includes('RUNTIME_DIR_MISSING')
+  }
+
+  async issueReviewBundle(
+    deckKey: string,
+    deckRevision: string,
+    opts?: IssueReviewBundleOptions,
+  ): Promise<IssuedReviewBundle> {
+    try {
+      return (await callDaemonIpc(
+        this.socketPath,
+        'issueReviewBundle',
+        { deckKey, deckRevision, ...(opts ? { opts } : {}) },
+        { clientVersion: this.clientVersion },
+      )) as IssuedReviewBundle
+    } catch (err) {
+      if (this.canFallbackOfflineVerdict(deckKey, err)) {
+        return this.offlineFallbackVerdictStore.issueReviewBundle(deckKey, deckRevision, opts)
+      }
+      throw err
+    }
+  }
+
+  async submitVisualVerdict(params: {
+    deckKey: string
+    currentRevision: string
+    tier1Report: QualityReport
+    input: VisualVerdictInput
+    passThreshold?: number
+  }): Promise<CombinedGateResult> {
+    try {
+      return (await callDaemonIpc(
+        this.socketPath,
+        'submitVisualVerdict',
+        {
+          deckKey: params.deckKey,
+          currentRevision: params.currentRevision,
+          tier1Report: params.tier1Report,
+          input: params.input,
+          ...(params.passThreshold !== undefined ? { passThreshold: params.passThreshold } : {}),
+        },
+        { clientVersion: this.clientVersion },
+      )) as CombinedGateResult
+    } catch (err) {
+      if (this.canFallbackOfflineVerdict(params.deckKey, err)) {
+        return this.offlineFallbackVerdictStore.evaluateAndRecord(
+          params.deckKey,
+          params.currentRevision,
+          params.tier1Report,
+          params.input,
+          params.passThreshold,
+        )
+      }
+      throw err
+    }
+  }
+
+  async getValidVerdict(
+    deckKey: string,
+    currentRevision: string,
+    options?: { requireWholeDeck?: boolean },
+  ): Promise<CombinedGateResult | null> {
+    try {
+      return (await callDaemonIpc(
+        this.socketPath,
+        'getValidVerdict',
+        { deckKey, currentRevision, ...(options ? { options } : {}) },
+        { clientVersion: this.clientVersion },
+      )) as CombinedGateResult | null
+    } catch (err) {
+      if (this.canFallbackOfflineVerdict(deckKey, err)) {
+        return this.offlineFallbackVerdictStore.getValidVerdict(deckKey, currentRevision, options)
+      }
+      throw err
+    }
+  }
+
+  async invalidateVerdicts(deckKey: string): Promise<void> {
+    try {
+      await callDaemonIpc(this.socketPath, 'invalidateVerdicts', { deckKey }, { clientVersion: this.clientVersion })
+    } catch (err) {
+      if (this.canFallbackOfflineVerdict(deckKey, err)) {
+        this.offlineFallbackVerdictStore.invalidate(deckKey)
+        return
+      }
+      throw err
+    }
   }
 }
 

@@ -1,8 +1,12 @@
 {
   "mcpServers": {
     "powerpoint-mcp": {
-      "type": "http",
-      "url": "http://localhost:3001/mcp"
+      "command": "node",
+      "args": [
+        "./dist/index.cjs",
+        "--stdio",
+        "--bridge"
+      ]
     }
   }
 }
