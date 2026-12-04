@@ -265,4 +265,94 @@ describe('add-in getCapabilities & executeBatch', () => {
     expect(reply.data.failed.message).toContain('missing-id')
     expect(reply.data.unattempted).toEqual([2])
   })
+
+  it('resolves numeric slide references to stable slideIds across deleteSlide and pre-validates deleteShapes atomically', async () => {
+    const h = harness()
+    h.runTimer()
+    const sock = h.sockets[0]!
+    ;(h.context.WebSocket as unknown as { OPEN: number }).OPEN = 1
+    ;(sock as unknown as { readyState: number }).readyState = 1
+
+    const deletedShapeLog: string[] = []
+    const makeFakeSlide = (id: string, shapeIds: string[]) => {
+      const shapes = shapeIds.map((sid) => ({
+        id: sid,
+        name: `Shape ${sid}`,
+        textFrame: { textRange: { text: '', font: {} } },
+        delete: () => {
+          deletedShapeLog.push(`${id}:${sid}`)
+        },
+        load: () => undefined,
+      }))
+      const slide = {
+        id,
+        deleted: false,
+        delete: () => {
+          slide.deleted = true
+          const idx = slideList.indexOf(slide)
+          if (idx >= 0) slideList.splice(idx, 1)
+        },
+        shapes: {
+          items: shapes,
+          load: () => undefined,
+        },
+      }
+      return slide
+    }
+
+    const s1 = makeFakeSlide('s-1', ['sh-1'])
+    const s2 = makeFakeSlide('s-2', ['sh-2'])
+    const s3 = makeFakeSlide('s-3', ['sh-3'])
+    const slideList = [s1, s2, s3]
+
+    h.context.PowerPoint = {
+      run: async (fn: (ctx: unknown) => Promise<unknown>) =>
+        fn({
+          presentation: {
+            slides: { items: slideList, load: () => undefined },
+          },
+          sync: async () => undefined,
+        }),
+    }
+
+    sock.open()
+
+    // P1-06: Delete slide 1, then edit numeric slide 2 -> must still target original s-2 (NOT s-3!)
+    sock.onmessage?.({
+      data: JSON.stringify({
+        type: 'command',
+        id: 'batch-stable-id',
+        action: 'executeBatch',
+        params: {
+          ops: [
+            { op: 'deleteSlide', slide: 1 },
+            { op: 'setText', slide: 2, shapeId: 'sh-2', text: 'Updated S2' },
+          ],
+        },
+      }),
+    })
+    await new Promise((r) => setTimeout(r, 20))
+    const reply1 = JSON.parse(sock.sent.at(-1)!)
+    expect(reply1.type).toBe('response')
+    expect(reply1.data.failed).toBeNull()
+    expect(reply1.data.completed).toHaveLength(2)
+    expect(s2.shapes.items[0]!.textFrame.textRange.text).toBe('Updated S2')
+
+    // P1-07: deleteShapes with one valid and one missing shapeId must delete ZERO shapes
+    sock.onmessage?.({
+      data: JSON.stringify({
+        type: 'command',
+        id: 'batch-atomic-del',
+        action: 'executeBatch',
+        params: {
+          ops: [{ op: 'deleteShapes', slide: 1, shapeIds: ['sh-2', 'nonexistent'] }],
+        },
+      }),
+    })
+    await new Promise((r) => setTimeout(r, 20))
+    const reply2 = JSON.parse(sock.sent.at(-1)!)
+    expect(reply2.type).toBe('response')
+    expect(reply2.data.failed).not.toBeNull()
+    expect(deletedShapeLog).toEqual([])
+  })
 })

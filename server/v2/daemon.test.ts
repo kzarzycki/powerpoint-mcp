@@ -1,31 +1,25 @@
-import { lstatSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createConnection } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import type { WebSocket } from 'ws'
-import { ConnectionPool } from '../bridge.ts'
+import { CommandOutcomeError, ConnectionPool } from '../bridge.ts'
 import {
+  callDaemonIpc,
   DAEMON_PROTOCOL_VERSION,
   DaemonBridgeClient,
   diagnoseBridgeStatus,
   InProcessBridgeClient,
-  ipcCall,
   PresentationCoordinator,
   startDaemonIpcServer,
 } from './daemon.ts'
 
 const tempDirs: string[] = []
-function makeTempDir(): string {
-  const dir = mkdtempSync(join(tmpdir(), 'ppt-v2-daemon-'))
+function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
   tempDirs.push(dir)
   return dir
-}
-
-function mockWs(): WebSocket {
-  return {
-    readyState: 1,
-    send: vi.fn(),
-  } as unknown as WebSocket
 }
 
 afterEach(() => {
@@ -34,119 +28,275 @@ afterEach(() => {
   }
 })
 
-describe('v2 daemon IPC, trust model, concurrency, and 5-layer diagnostics', () => {
-  it('binds a 0600 Unix socket inside a 0700 directory, rejects protocol mismatch, and proxies commands', async () => {
-    const dir = makeTempDir()
-    const sockDir = join(dir, 'runtime')
-    const socketPath = join(sockDir, 'daemon.sock')
-    const pool = new ConnectionPool()
-    const ws = mockWs()
-    pool.add('deck-1', { ws, ready: true, presentationId: 'deck-1', filePath: '/tmp/deck.pptx' })
+function fakeWs(onSend: (msg: { id: string; action: string; params: Record<string, unknown> }) => void): WebSocket {
+  return {
+    send(raw: string) {
+      onSend(JSON.parse(raw))
+    },
+  } as unknown as WebSocket
+}
 
-    const handle = await startDaemonIpcServer({
-      socketPath,
+describe('v2 daemon IPC, trust model, shared concurrency, and 5-layer diagnostics', () => {
+  it('binds a 0600 Unix socket inside a 0700 directory, rejects protocol mismatch, and proxies commands', async () => {
+    const dir = makeTempDir('ppt-daemon-test-')
+    const runtimeDir = join(dir, 'run')
+    const socketPath = join(runtimeDir, 'bridge.sock')
+    const pool = new ConnectionPool()
+
+    const ws = fakeWs((msg) => {
+      if (msg.action === 'getCapabilities') {
+        pool.handleResponse(msg.id, 'response', { PowerPointApi_1_8: true })
+      } else {
+        pool.handleResponse(msg.id, 'response', { echoed: msg.params })
+      }
+    })
+    pool.add('deck-1', { ws, ready: true, presentationId: 'deck-1', filePath: '/tmp/deck-1.pptx' })
+
+    const daemon = await startDaemonIpcServer({
       pool,
+      socketPath,
       serverVersion: '2.0.0',
       bridgePort: 8080,
       bridgeTls: false,
     })
 
     try {
-      // Verify 0700 dir + 0600 socket permissions
-      expect(lstatSync(sockDir).mode & 0o777).toBe(0o700)
-      expect(lstatSync(socketPath).mode & 0o777).toBe(0o600)
+      if (process.platform !== 'win32') {
+        expect(statSync(runtimeDir).mode & 0o777).toBe(0o700)
+        expect(statSync(socketPath).mode & 0o777).toBe(0o600)
+      }
 
       // Reject incompatible protocol version with actionable message
       await expect(
-        ipcCall(socketPath, 'hello', undefined, { protocolVersion: DAEMON_PROTOCOL_VERSION + 99 }),
-      ).rejects.toThrow(/protocol mismatch/i)
+        callDaemonIpc(socketPath, 'ping', undefined, { protocolVersion: DAEMON_PROTOCOL_VERSION + 99 }),
+      ).rejects.toThrow(/PROTOCOL_MISMATCH/i)
 
-      // Attach via DaemonBridgeClient
+      // Proxy via DaemonBridgeClient
       const client = new DaemonBridgeClient(socketPath)
       const info = await client.getDaemonInfo()
       expect(info?.protocolVersion).toBe(DAEMON_PROTOCOL_VERSION)
       expect(info?.connections).toBe(1)
 
-      const presentations = await client.listPresentations()
-      expect(presentations).toHaveLength(1)
-      expect(presentations[0]!.presentationId).toBe('deck-1')
-      expect(presentations[0]!.revision).toBe(1)
+      const list = await client.listPresentations()
+      expect(list).toHaveLength(1)
+      expect(list[0]!.presentationId).toBe('deck-1')
 
-      expect(await client.bumpRevision('deck-1')).toBe(2)
-      expect(await client.getRevision('deck-1')).toBe(2)
-
-      // Proxy a command through the daemon to the connected add-in
-      const sendPromise = client.sendCommand('getCapabilities', {}, 'deck-1', 5_000)
-      await vi.waitFor(() => expect(ws.send).toHaveBeenCalledTimes(1))
-      const payload = JSON.parse((ws.send as ReturnType<typeof vi.fn>).mock.calls[0]![0] as string)
-      expect(payload.action).toBe('getCapabilities')
-      pool.handleResponse(payload.id, 'response', { 'PowerPointApi_1.10': true })
-
-      const res = await sendPromise
-      expect(res.presentationId).toBe('deck-1')
-      expect(res.data).toEqual({ 'PowerPointApi_1.10': true })
+      const res = await client.sendCommand('pingOp', { hello: 'world' }, 'deck-1')
+      expect(res.data).toEqual({ echoed: { hello: 'world' } })
     } finally {
-      await handle.close()
+      await daemon.close()
+    }
+    expect(existsSync(socketPath)).toBe(false)
+  })
+
+  it('serializes concurrent mutations across TWO independent DaemonBridgeClients in FIFO order with atomic revision CAS', async () => {
+    const dir = makeTempDir('ppt-daemon-concurrency-')
+    const socketPath = join(dir, 'run', 'bridge.sock')
+    const pool = new ConnectionPool()
+    const order: string[] = []
+
+    const ws = fakeWs((msg) => {
+      const label = String(msg.params.label ?? 'unknown')
+      order.push(`start:${label}`)
+      const delay = label === 'clientA' ? 40 : 5
+      setTimeout(() => {
+        order.push(`end:${label}`)
+        pool.handleResponse(msg.id, 'response', { ok: label })
+      }, delay)
+    })
+    pool.add('shared-deck', { ws, ready: true, presentationId: 'shared-deck', filePath: null })
+
+    const daemon = await startDaemonIpcServer({
+      pool,
+      socketPath,
+      serverVersion: '2.0.0',
+      bridgePort: 8080,
+      bridgeTls: false,
+    })
+
+    try {
+      // Two completely separate IPC clients sharing the same daemon
+      const clientA = new DaemonBridgeClient(socketPath)
+      const clientB = new DaemonBridgeClient(socketPath)
+
+      // Both submit concurrent mutations expecting revision 0 -> A wins & bumps to 1, B sees STALE_REVISION!
+      const pA = clientA.executeTransaction({
+        presentationId: 'shared-deck',
+        action: 'mutate',
+        params: { label: 'clientA' },
+        expectedRevision: 0,
+        mutating: true,
+      })
+      const pB = clientB.executeTransaction({
+        presentationId: 'shared-deck',
+        action: 'mutate',
+        params: { label: 'clientB' },
+        expectedRevision: 0,
+        mutating: true,
+      })
+
+      const [resA, resB] = await Promise.allSettled([pA, pB])
+      expect(resA.status).toBe('fulfilled')
+      if (resA.status === 'fulfilled') expect(resA.value.revision).toBe(1)
+      expect(resB.status).toBe('rejected')
+      if (resB.status === 'rejected') expect(String(resB.reason)).toMatch(/STALE_REVISION/)
+
+      // And two concurrent non-CAS mutations serialize strictly FIFO inside the daemon
+      order.length = 0
+      const p1 = clientA.executeTransaction({
+        presentationId: 'shared-deck',
+        action: 'mutate',
+        params: { label: 'clientA' },
+        mutating: true,
+      })
+      const p2 = clientB.executeTransaction({
+        presentationId: 'shared-deck',
+        action: 'mutate',
+        params: { label: 'clientB' },
+        mutating: true,
+      })
+      const [r1, r2] = await Promise.all([p1, p2])
+      expect(order).toEqual(['start:clientA', 'end:clientA', 'start:clientB', 'end:clientB'])
+      expect(r1.revision).toBe(2)
+      expect(r2.revision).toBe(3)
+    } finally {
+      await daemon.close()
     }
   })
 
-  it('serializes concurrent mutations per presentation in FIFO order', async () => {
+  it('preserves CommandOutcomeError across IPC boundary and survives malformed IPC frames without crashing', async () => {
+    const dir = makeTempDir('ppt-daemon-errors-')
+    const socketPath = join(dir, 'run', 'bridge.sock')
+    const pool = new ConnectionPool(80)
+
+    // Simulate an add-in that disconnects mid-command (outcome: 'unknown')
+    const ws = fakeWs(() => {
+      setTimeout(() => {
+        pool.rejectPendingForSocket(ws)
+      }, 15)
+    })
+    pool.add('drop-deck', { ws, ready: true, presentationId: 'drop-deck', filePath: null })
+
+    const daemon = await startDaemonIpcServer({
+      pool,
+      socketPath,
+      serverVersion: '2.0.0',
+      bridgePort: 8080,
+      bridgeTls: false,
+    })
+
+    try {
+      const client = new DaemonBridgeClient(socketPath)
+      try {
+        await client.executeTransaction({
+          presentationId: 'drop-deck',
+          action: 'mutate',
+          params: {},
+          mutating: true,
+        })
+        expect.unreachable('Should have rejected with CommandOutcomeError')
+      } catch (err) {
+        expect(err).toBeInstanceOf(CommandOutcomeError)
+        expect((err as CommandOutcomeError).outcome).toBe('unknown')
+      }
+
+      // Send malformed JSON + invalid request envelope directly over raw Unix socket
+      const rawReply = await new Promise<string>((resolve) => {
+        const sock = createConnection(socketPath)
+        sock.once('connect', () => {
+          sock.write('{not valid json\n')
+          sock.write(`${JSON.stringify({ id: 'bad-1', method: 'nope' })}\n`)
+        })
+        let collected = ''
+        sock.on('data', (chunk) => {
+          collected += chunk.toString('utf8')
+          if (collected.split('\n').filter(Boolean).length >= 2) {
+            sock.destroy()
+            resolve(collected)
+          }
+        })
+      })
+      expect(rawReply).toContain('MALFORMED_JSON')
+      expect(rawReply).toContain('INVALID_IPC_REQUEST')
+
+      // Daemon is still alive and responsive!
+      const info = await client.getDaemonInfo()
+      expect(info?.protocolVersion).toBe(DAEMON_PROTOCOL_VERSION)
+    } finally {
+      await daemon.close()
+    }
+  })
+
+  it('rejects symlinked runtime directories on client attach', async () => {
+    const dir = makeTempDir('ppt-daemon-symlink-')
+    const realDir = join(dir, 'real')
+    mkdirSync(realDir, { mode: 0o700 })
+    const linkDir = join(dir, 'link')
+    symlinkSync(realDir, linkDir)
+    writeFileSync(join(realDir, 'bridge.sock'), '')
+
+    await expect(callDaemonIpc(join(linkDir, 'bridge.sock'), 'ping')).rejects.toThrow(/UNSAFE_RUNTIME_DIR/)
+  })
+
+  it('serializes local coordinator locks in FIFO order', async () => {
     const coordinator = new PresentationCoordinator()
     const order: string[] = []
 
-    const p1 = coordinator.withLock('deck-a', async () => {
+    const p1 = coordinator.withPresentationLock('deck-a', async () => {
       order.push('start-1')
-      await new Promise((r) => setTimeout(r, 30))
+      await new Promise((r) => setTimeout(r, 25))
       order.push('end-1')
     })
-    const p2 = coordinator.withLock('deck-a', async () => {
+    const p2 = coordinator.withPresentationLock('deck-a', async () => {
       order.push('start-2')
       order.push('end-2')
     })
+
     await Promise.all([p1, p2])
     expect(order).toEqual(['start-1', 'end-1', 'start-2', 'end-2'])
   })
 
-  it('reports exact failing layer across all 5 diagnostic layers', async () => {
-    // 1. Offline daemon -> fails at daemon layer
-    const offlineClient = new DaemonBridgeClient(join(makeTempDir(), 'missing.sock'))
-    const r1 = await diagnoseBridgeStatus({
+  it('always returns all 5 diagnostic layers across offline daemon, empty pool, stale connection, and healthy live deck', async () => {
+    // Case 1: Daemon unreachable
+    const offlineClient = new DaemonBridgeClient(join(makeTempDir('ppt-off-'), 'missing.sock'))
+    const rOffline = await diagnoseBridgeStatus({
       bridge: offlineClient,
       serverVersion: '2.0.0',
-      transportMode: 'STDIO',
+      transportMode: 'stdio+daemon',
     })
-    expect(r1.healthy).toBe(false)
-    expect(r1.layers.find((l) => l.layer === 'daemon')?.status).toBe('error')
-    expect(r1.nextAction).toContain('--daemon')
+    expect(rOffline.healthy).toBe(false)
+    expect(rOffline.layers.map((l) => l.layer)).toEqual(['server', 'daemon', 'addin', 'powerpoint', 'deck'])
+    expect(rOffline.layers.find((l) => l.layer === 'daemon')?.status).toBe('error')
 
-    // 2. Running bridge with 0 add-ins -> fails at addin layer
-    const pool = new ConnectionPool()
-    const inProc = new InProcessBridgeClient(pool)
-    const r2 = await diagnoseBridgeStatus({
-      bridge: inProc,
+    // Case 2: In-process bridge running, 0 add-ins connected
+    const emptyPool = new ConnectionPool()
+    const rNoAddin = await diagnoseBridgeStatus({
+      bridge: new InProcessBridgeClient(emptyPool),
       serverVersion: '2.0.0',
-      transportMode: 'STDIO + Bridge',
+      transportMode: 'http+bridge',
     })
-    expect(r2.healthy).toBe(false)
-    expect(r2.layers.find((l) => l.layer === 'daemon')?.status).toBe('ok')
-    expect(r2.layers.find((l) => l.layer === 'addin')?.status).toBe('error')
-    expect(r2.nextAction).toContain('PowerPoint')
+    expect(rNoAddin.healthy).toBe(false)
+    expect(rNoAddin.layers.map((l) => l.layer)).toEqual(['server', 'daemon', 'addin', 'powerpoint', 'deck'])
+    expect(rNoAddin.layers.find((l) => l.layer === 'addin')?.status).toBe('error')
+    expect(rNoAddin.nextAction).toContain('PowerPoint')
 
-    // 3. Connected add-in answering getCapabilities -> all 5 layers healthy!
-    const ws = mockWs()
-    pool.add('live.pptx', { ws, ready: true, presentationId: 'live.pptx', filePath: '/tmp/live.pptx' })
-    const statusPromise = diagnoseBridgeStatus({
-      bridge: inProc,
+    // Case 3: Connected add-in answering getCapabilities
+    const livePool = new ConnectionPool()
+    const ws = fakeWs((msg) => {
+      if (msg.action === 'getCapabilities') {
+        livePool.handleResponse(msg.id, 'response', { PowerPointApi_1_8: true, PowerPointApi_1_10: false })
+      }
+    })
+    livePool.add('live.pptx', { ws, ready: true, presentationId: 'live.pptx', filePath: '/tmp/live.pptx' })
+
+    const rHealthy = await diagnoseBridgeStatus({
+      bridge: new InProcessBridgeClient(livePool),
       serverVersion: '2.0.0',
-      transportMode: 'STDIO + Bridge',
+      transportMode: 'http+bridge',
     })
-    await vi.waitFor(() => expect(ws.send).toHaveBeenCalledTimes(1))
-    const sent = JSON.parse((ws.send as ReturnType<typeof vi.fn>).mock.calls[0]![0] as string)
-    pool.handleResponse(sent.id, 'response', { 'PowerPointApi_1.8': true, 'PowerPointApi_1.10': true })
-
-    const r3 = await statusPromise
-    expect(r3.healthy).toBe(true)
-    expect(r3.layers.every((l) => l.status === 'ok')).toBe(true)
-    expect(r3.capabilities?.['PowerPointApi_1.10']).toBe(true)
+    expect(rHealthy.healthy).toBe(true)
+    expect(rHealthy.layers.map((l) => l.layer)).toEqual(['server', 'daemon', 'addin', 'powerpoint', 'deck'])
+    expect(rHealthy.layers.every((l) => l.status === 'ok')).toBe(true)
+    expect(rHealthy.capabilities?.PowerPointApi_1_8).toBe(true)
   })
 })

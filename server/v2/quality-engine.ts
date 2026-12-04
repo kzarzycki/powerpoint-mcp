@@ -1,5 +1,7 @@
+import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import {
+  alphaCompositeHex,
   type Bounds,
   colorDistanceRgb,
   type DeckModel,
@@ -95,57 +97,106 @@ function area(b: Bounds): number {
   return Math.max(0, b.width) * Math.max(0, b.height)
 }
 
-function extractSolidHex(fill: ResolvedFill): { hex: string; opaque: boolean } | null {
+function effectiveBounds(sh: ShapeModel): Bounds {
+  const b = sh.bounds
+  const rot = sh.rotationDeg ?? 0
+  if (Math.abs(rot % 360) < 0.01) return b
+  const rad = (rot * Math.PI) / 180
+  const cos = Math.abs(Math.cos(rad))
+  const sin = Math.abs(Math.sin(rad))
+  const cx = b.left + b.width / 2
+  const cy = b.top + b.height / 2
+  const w = b.width * cos + b.height * sin
+  const h = b.width * sin + b.height * cos
+  return {
+    left: Math.round((cx - w / 2) * 100) / 100,
+    top: Math.round((cy - h / 2) * 100) / 100,
+    width: Math.round(w * 100) / 100,
+    height: Math.round(h * 100) / 100,
+  }
+}
+
+function extractSolidColor(fill: ResolvedFill): { hex: string; alpha: number } | null {
   if (fill.kind === 'solid' && fill.color.status === 'resolved') {
-    const opaque = fill.color.alpha === undefined || fill.color.alpha >= 0.9
-    return { hex: fill.color.hex, opaque }
+    return { hex: fill.color.hex, alpha: fill.color.alpha ?? 1 }
   }
   return null
 }
 
 /**
- * Determine the effective solid background color behind a shape:
- * 1. Own opaque solid fill
- * 2. Topmost opaque container shape behind it (by zOrder) covering ≥80% of the shape
- * 3. Slide background
+ * Determine the effective solid background color behind a shape by compositing
+ * from slide background upward through covering containers and the shape's own fill.
+ * Returns `unresolved` whenever any contributing layer is non-solid, unresolved,
+ * or only partially overlaps the text shape.
  */
 function resolveEffectiveBackground(
   shape: ShapeModel,
   slide: SlideModel,
 ): { status: 'resolved'; hex: string } | { status: 'unresolved'; reason: string } {
-  const own = extractSolidHex(shape.fill)
-  if (own?.opaque) return { status: 'resolved', hex: own.hex }
-  if (shape.fill.kind === 'gradient' || shape.fill.kind === 'picture' || shape.fill.kind === 'pattern') {
-    return { status: 'unresolved', reason: `Shape fill is ${shape.fill.kind}` }
-  }
-  if (shape.fill.kind === 'solid' && !own?.opaque) {
-    return { status: 'unresolved', reason: 'Shape fill is semi-transparent' }
-  }
+  const sBounds = effectiveBounds(shape)
+  const sArea = area(sBounds)
 
-  // Check container shapes behind this shape
-  const sArea = area(shape.bounds)
+  // Start with slide background
+  const slideSolid = extractSolidColor(slide.background)
+  let baseHex: string | null = slideSolid && slideSolid.alpha >= 0.999 ? slideSolid.hex : null
+  let baseUnresolvedReason =
+    slide.background.kind === 'solid'
+      ? slide.background.color.status === 'unresolved'
+        ? `Slide background unresolved (${slide.background.color.reason})`
+        : 'Slide background is semi-transparent'
+      : `Slide background is ${slide.background.kind}`
+
+  // Composite covering shapes behind `shape` in ascending zOrder
   if (sArea > 0) {
-    const candidates = slide.shapes
-      .filter((other) => other.id !== shape.id && other.zOrder < shape.zOrder)
-      .sort((a, b) => b.zOrder - a.zOrder)
-    for (const bgShape of candidates) {
-      const overlap = intersectionArea(shape.bounds, bgShape.bounds)
-      if (overlap / sArea >= 0.8) {
-        const bgSolid = extractSolidHex(bgShape.fill)
-        if (bgSolid?.opaque) return { status: 'resolved', hex: bgSolid.hex }
-        if (bgShape.fill.kind === 'gradient' || bgShape.fill.kind === 'picture') {
-          return {
-            status: 'unresolved',
-            reason: `Underlying container "${bgShape.name}" has ${bgShape.fill.kind} fill`,
-          }
+    const behind = slide.shapes
+      .filter((other) => other.id !== shape.id && other.zOrder < shape.zOrder && other.boundsResolved !== false)
+      .sort((a, b) => a.zOrder - b.zOrder)
+
+    for (const bgShape of behind) {
+      if (bgShape.fill.kind === 'none' || bgShape.fill.kind === 'inherited') continue
+      const ov = intersectionArea(sBounds, effectiveBounds(bgShape))
+      const ratio = ov / sArea
+      if (ratio < 0.1) continue
+
+      if (ratio < 0.98) {
+        // Shape spans across the edge of a colored shape behind it — background is non-uniform
+        baseHex = null
+        baseUnresolvedReason = `Underlying shape "${bgShape.name}" partially overlaps text (${Math.round(ratio * 100)}%)`
+        continue
+      }
+
+      const bgSolid = extractSolidColor(bgShape.fill)
+      if (bgSolid) {
+        if (bgSolid.alpha >= 0.999) {
+          baseHex = bgSolid.hex
+        } else if (baseHex) {
+          baseHex = alphaCompositeHex(bgSolid.hex, bgSolid.alpha, baseHex)
+        } else {
+          baseHex = null
+          baseUnresolvedReason = `Semi-transparent container "${bgShape.name}" over non-solid background`
         }
+      } else {
+        baseHex = null
+        baseUnresolvedReason = `Underlying container "${bgShape.name}" has ${bgShape.fill.kind} fill`
       }
     }
   }
 
-  const slideSolid = extractSolidHex(slide.background)
-  if (slideSolid?.opaque) return { status: 'resolved', hex: slideSolid.hex }
-  return { status: 'unresolved', reason: `Slide background is ${slide.background.kind}` }
+  // Apply shape's own fill
+  if (shape.fill.kind === 'none' || shape.fill.kind === 'inherited') {
+    if (baseHex) return { status: 'resolved', hex: baseHex }
+    return { status: 'unresolved', reason: baseUnresolvedReason }
+  }
+  const own = extractSolidColor(shape.fill)
+  if (own) {
+    if (own.alpha >= 0.999) return { status: 'resolved', hex: own.hex }
+    if (baseHex) return { status: 'resolved', hex: alphaCompositeHex(own.hex, own.alpha, baseHex) }
+    return { status: 'unresolved', reason: `Shape fill is semi-transparent over ${baseUnresolvedReason}` }
+  }
+  if (shape.fill.kind === 'solid' && shape.fill.color.status === 'unresolved') {
+    return { status: 'unresolved', reason: `Shape fill color unresolved (${shape.fill.color.reason})` }
+  }
+  return { status: 'unresolved', reason: `Shape fill is ${shape.fill.kind}` }
 }
 
 function estimateTextHeightPt(shape: ShapeModel): { estimated: number; available: number } | null {
@@ -155,20 +206,41 @@ function estimateTextHeightPt(shape: ShapeModel): { estimated: number; available
   const m = shape.text.marginsPt ?? { left: 7.2, right: 7.2, top: 3.6, bottom: 3.6 }
   const availW = Math.max(1, shape.bounds.width - m.left - m.right)
   const availH = Math.max(1, shape.bounds.height - m.top - m.bottom)
+  const wrapEnabled = shape.text.wrap !== false
 
   let totalH = 0
   for (const para of shape.text.paragraphs) {
-    const maxFont = para.runs.reduce((acc, r) => Math.max(acc, r.fontSizePt ?? 16), 16)
+    const sizedRuns = para.runs.map((r) => r.fontSizePt).filter((s): s is number => s !== undefined && s > 0)
+    const maxFont = sizedRuns.length > 0 ? Math.max(...sizedRuns) : 14
     const lineHeight = maxFont * 1.25
     const avgCharWidth = maxFont * 0.52
     const charsPerLine = Math.max(1, Math.floor(availW / avgCharWidth))
     const segments = para.text.split('\n')
     for (const seg of segments) {
-      const lines = Math.max(1, Math.ceil(seg.length / charsPerLine))
+      const lines = wrapEnabled ? Math.max(1, Math.ceil(seg.length / charsPerLine)) : 1
       totalH += lines * lineHeight
     }
   }
   return { estimated: Math.round(totalH * 10) / 10, available: Math.round(availH * 10) / 10 }
+}
+
+function isBlankLayout(slide: SlideModel): boolean {
+  if (slide.layoutType) return slide.layoutType.toLowerCase() === 'blank'
+  return slide.layout.trim().toLowerCase() === 'blank'
+}
+
+function isContainedPair(a: ShapeModel, b: ShapeModel, threshold: number): boolean {
+  const ba = effectiveBounds(a)
+  const bb = effectiveBounds(b)
+  const areaA = area(ba)
+  const areaB = area(bb)
+  const smaller = Math.min(areaA, areaB)
+  if (smaller <= 0) return false
+  const ov = intersectionArea(ba, bb)
+  if (ov / smaller < threshold) return false
+  const larger = areaA >= areaB ? a : b
+  const inner = areaA >= areaB ? b : a
+  return larger.zOrder < inner.zOrder && !larger.text?.fullText.trim()
 }
 
 /**
@@ -180,7 +252,6 @@ export function lintDeckModel(
   options?: { slides?: number[]; rules?: QualityRuleId[] },
 ): QualityReport {
   const profile = resolveQualityProfile(profileInput)
-  const slideSet = options?.slides ? new Set(options.slides) : null
   const ruleSet = options?.rules ? new Set(options.rules) : null
   const findings: QualityFinding[] = []
 
@@ -189,7 +260,25 @@ export function lintDeckModel(
     return effectiveSeverity(ruleId, profile)
   }
 
-  const targetSlides = slideSet ? deck.slides.filter((s) => slideSet.has(s.slide)) : deck.slides
+  let targetSlides: SlideModel[]
+  if (options?.slides !== undefined) {
+    if (options.slides.length === 0) {
+      throw new Error('INVALID_SLIDE_SELECTION: slides selection must not be empty')
+    }
+    const existingNums = new Set(deck.slides.map((s) => s.slide))
+    const missing = options.slides.filter((n) => !existingNums.has(n))
+    if (missing.length > 0) {
+      throw new Error(
+        `INVALID_SLIDE_SELECTION: slide(s) [${missing.join(', ')}] do not exist (deck has ${deck.slides.length} slide(s))`,
+      )
+    }
+    const slideSet = new Set(options.slides)
+    targetSlides = deck.slides.filter((s) => slideSet.has(s.slide))
+  } else {
+    targetSlides = deck.slides
+  }
+
+  const slideCanvas: Bounds = { left: 0, top: 0, width: deck.slideWidth, height: deck.slideHeight }
   const slideArea = deck.slideWidth * deck.slideHeight
 
   for (const slide of targetSlides) {
@@ -202,12 +291,38 @@ export function lintDeckModel(
         : [theme.fonts.major, theme.fonts.minor]
     ).map((f) => f.toLowerCase())
 
-    // 1. Bounds & Margin & Tiny shape & Background cover & Empty text & Unused placeholder
-    for (const sh of slide.shapes) {
-      const b = sh.bounds
-      const hasGeom = b.width > 0 || b.height > 0
+    const checkPaletteColor = (hex: string, shapeId: string | null, label: string): void => {
+      const paletteSev = isEnabled('palette')
+      if (!paletteSev || allowedPalette.length === 0) return
+      const minDist = Math.min(...allowedPalette.map((p) => colorDistanceRgb(hex, p)))
+      if (minDist > profile.paletteToleranceRgb) {
+        findings.push({
+          ruleId: 'palette',
+          severity: paletteSev,
+          confidence: 'confirmed',
+          slide: slide.slide,
+          shapeIds: shapeId ? [shapeId] : [],
+          message: `${label} color ${hex} is outside palette (nearest RGB distance ${Math.round(minDist)} > ${profile.paletteToleranceRgb})`,
+          measured: Math.round(minDist),
+          threshold: profile.paletteToleranceRgb,
+        })
+      }
+    }
 
-      // bounds
+    // Slide background palette conformance
+    if (slide.background.kind === 'solid' && slide.background.color.status === 'resolved') {
+      checkPaletteColor(slide.background.color.hex, null, `Slide ${slide.slide} background`)
+    }
+
+    // 1. Per-shape checks
+    for (const sh of slide.shapes) {
+      const geomKnown = sh.boundsResolved !== false
+      const b = effectiveBounds(sh)
+      const hasGeom = geomKnown && (b.width > 0 || b.height > 0)
+      const coveredCanvasArea = geomKnown ? intersectionArea(b, slideCanvas) : 0
+      const coveredRatio = slideArea > 0 ? coveredCanvasArea / slideArea : 0
+
+      // bounds (using rotated AABB)
       const boundsSev = isEnabled('bounds')
       if (boundsSev && hasGeom) {
         const edges: string[] = []
@@ -229,38 +344,33 @@ export function lintDeckModel(
         }
       }
 
-      // background_cover
+      // background_cover (actual intersected canvas coverage + resolved opacity)
       const bgCoverSev = isEnabled('background_cover')
-      const shArea = area(b)
-      const isBackgroundCover =
+      const solidFill = extractSolidColor(sh.fill)
+      const isOpaqueSolidCover = Boolean(solidFill && solidFill.alpha >= 0.9)
+      const isPotentialCover =
         hasGeom &&
-        sh.type !== 'picture' &&
-        sh.fill.kind === 'solid' &&
-        shArea / slideArea >= profile.backgroundCoverRatio &&
-        !sh.text?.fullText.trim()
-      if (bgCoverSev && isBackgroundCover && slide.layout !== 'Blank') {
+        coveredRatio >= profile.backgroundCoverRatio &&
+        (isOpaqueSolidCover || sh.fill.kind === 'picture' || sh.fill.kind === 'gradient')
+      if (bgCoverSev && isPotentialCover && !isBlankLayout(slide)) {
+        const confirmed = isOpaqueSolidCover && Math.abs(sh.rotationDeg % 90) < 0.5
         findings.push({
           ruleId: 'background_cover',
           severity: bgCoverSev,
-          confidence: 'confirmed',
+          confidence: confirmed ? 'confirmed' : 'suspected',
           slide: slide.slide,
           shapeIds: [sh.id],
-          message: `Opaque shape "${sh.name}" covers ${Math.round((shArea / slideArea) * 100)}% of slide over layout "${slide.layout}"`,
-          measured: Math.round((shArea / slideArea) * 100),
+          message: `Shape "${sh.name}" covers ${Math.round(coveredRatio * 100)}% of slide over non-blank layout "${slide.layout}"`,
+          measured: Math.round(coveredRatio * 100),
           threshold: Math.round(profile.backgroundCoverRatio * 100),
         })
       }
 
-      // margin (skip intentional full-bleed backgrounds & decorative lines)
+      // margin (text shapes, charts, tables, and content pictures; skip full-bleed backgrounds & lines)
       const marginSev = isEnabled('margin')
-      if (
-        marginSev &&
-        hasGeom &&
-        sh.type !== 'line' &&
-        !isBackgroundCover &&
-        shArea / slideArea < 0.85 &&
-        sh.text?.fullText.trim()
-      ) {
+      const isContentShape =
+        Boolean(sh.text?.fullText.trim()) || sh.type === 'chart' || sh.type === 'table' || sh.type === 'picture'
+      if (marginSev && hasGeom && sh.type !== 'line' && !isPotentialCover && coveredRatio < 0.85 && isContentShape) {
         const minEdge = Math.min(
           b.left,
           b.top,
@@ -281,14 +391,14 @@ export function lintDeckModel(
         }
       }
 
-      // tiny_shape
+      // tiny_shape (only skip when geometry is unresolved; truly 0x0 resolved shapes are flagged!)
       const tinySev = isEnabled('tiny_shape')
       if (
         tinySev &&
-        hasGeom &&
+        geomKnown &&
         sh.type !== 'line' &&
-        b.width < profile.tinyShapeMaxPt &&
-        b.height < profile.tinyShapeMaxPt
+        sh.bounds.width < profile.tinyShapeMaxPt &&
+        sh.bounds.height < profile.tinyShapeMaxPt
       ) {
         findings.push({
           ruleId: 'tiny_shape',
@@ -296,14 +406,28 @@ export function lintDeckModel(
           confidence: 'confirmed',
           slide: slide.slide,
           shapeIds: [sh.id],
-          message: `Shape "${sh.name}" is tiny (${b.width}x${b.height}pt < ${profile.tinyShapeMaxPt}pt)`,
-          measured: `${b.width}x${b.height}pt`,
+          message: `Shape "${sh.name}" is tiny (${sh.bounds.width}x${sh.bounds.height}pt < ${profile.tinyShapeMaxPt}pt)`,
+          measured: `${sh.bounds.width}x${sh.bounds.height}pt`,
           threshold: profile.tinyShapeMaxPt,
         })
       }
 
       // empty_text & unused_placeholder
-      if (sh.text !== undefined) {
+      if (sh.text === undefined) {
+        if (sh.type === 'textbox') {
+          const etSev = isEnabled('empty_text')
+          if (etSev) {
+            findings.push({
+              ruleId: 'empty_text',
+              severity: etSev,
+              confidence: 'confirmed',
+              slide: slide.slide,
+              shapeIds: [sh.id],
+              message: `TextBox "${sh.name}" has no text body`,
+            })
+          }
+        }
+      } else {
         const trimmed = sh.text.fullText.trim()
         if (trimmed === '') {
           if (sh.placeholder) {
@@ -337,7 +461,7 @@ export function lintDeckModel(
             findings.push({
               ruleId: 'unused_placeholder',
               severity: upSev,
-              confidence: 'confirmed',
+              confidence: sh.placeholder ? 'confirmed' : 'suspected',
               slide: slide.slide,
               shapeIds: [sh.id],
               message: `Shape "${sh.name}" still contains default placeholder text "${trimmed.slice(0, 40)}"`,
@@ -346,11 +470,13 @@ export function lintDeckModel(
         }
       }
 
-      // Typography & Contrast & Palette on text runs
+      // Typography & Contrast & Text Palette
       if (sh.text && sh.text.fullText.trim().length > 0) {
         const bgRes = resolveEffectiveBackground(sh, slide)
         let reportedContrastUneval = false
+        let reportedFloorUneval = false
         const reportedBadFonts = new Set<string>()
+        const reportedBadTextColors = new Set<string>()
         let minFoundPt: number | null = null
         let worstContrast: { ratio: number; threshold: number; fg: string; bg: string } | null = null
 
@@ -358,12 +484,28 @@ export function lintDeckModel(
           for (const run of para.runs) {
             if (!run.text.trim()) continue
 
-            if (run.fontSizePt !== undefined && run.fontSizePt < profile.minFontSizePt) {
+            if (run.fontSizePt === undefined) {
+              if (!reportedFloorUneval && isEnabled('typography_floor')) {
+                reportedFloorUneval = true
+                findings.push({
+                  ruleId: 'typography_floor',
+                  severity: 'info',
+                  confidence: 'unevaluated',
+                  slide: slide.slide,
+                  shapeIds: [sh.id],
+                  message: `Font size unevaluated for "${sh.name}": font size not resolved from run or inheritance chain`,
+                })
+              }
+            } else if (run.fontSizePt < profile.minFontSizePt) {
               if (minFoundPt === null || run.fontSizePt < minFoundPt) minFoundPt = run.fontSizePt
             }
 
             if (run.fontFamily && !allowedFonts.includes(run.fontFamily.toLowerCase())) {
               reportedBadFonts.add(run.fontFamily)
+            }
+
+            if (run.color?.status === 'resolved') {
+              reportedBadTextColors.add(run.color.hex)
             }
 
             const contrastSev = isEnabled('contrast')
@@ -380,13 +522,28 @@ export function lintDeckModel(
                     message: `Contrast unevaluated for "${sh.name}": ${bgRes.reason}`,
                   })
                 }
-              } else if (run.color?.status === 'resolved') {
-                const sz = run.fontSizePt ?? 16
+              } else if (!run.color || run.color.status !== 'resolved') {
+                if (!reportedContrastUneval) {
+                  reportedContrastUneval = true
+                  findings.push({
+                    ruleId: 'contrast',
+                    severity: 'info',
+                    confidence: 'unevaluated',
+                    slide: slide.slide,
+                    shapeIds: [sh.id],
+                    message: `Contrast unevaluated for "${sh.name}": ${run.color?.reason ?? 'text foreground color unresolved'}`,
+                  })
+                }
+              } else {
+                const fgAlpha = run.color.alpha ?? 1
+                const effectiveFg =
+                  fgAlpha < 0.999 ? alphaCompositeHex(run.color.hex, fgAlpha, bgRes.hex) : run.color.hex
+                const sz = run.fontSizePt ?? 14
                 const isLarge = sz >= profile.largeTextPt || (Boolean(run.bold) && sz >= profile.largeBoldTextPt)
                 const threshold = isLarge ? profile.contrastLargeRatio : profile.contrastBodyRatio
-                const ratio = wcagContrastRatio(run.color.hex, bgRes.hex)
+                const ratio = wcagContrastRatio(effectiveFg, bgRes.hex)
                 if (ratio < threshold && (!worstContrast || ratio < worstContrast.ratio)) {
-                  worstContrast = { ratio, threshold, fg: run.color.hex, bg: bgRes.hex }
+                  worstContrast = { ratio, threshold, fg: effectiveFg, bg: bgRes.hex }
                 }
               }
             }
@@ -421,23 +578,28 @@ export function lintDeckModel(
           })
         }
 
+        for (const textHex of reportedBadTextColors) {
+          checkPaletteColor(textHex, sh.id, `Text color on "${sh.name}"`)
+        }
+
         const contrastSev = isEnabled('contrast')
         if (contrastSev && worstContrast) {
+          const roundedRatio = Math.round(worstContrast.ratio * 100) / 100
           findings.push({
             ruleId: 'contrast',
             severity: contrastSev,
             confidence: 'confirmed',
             slide: slide.slide,
             shapeIds: [sh.id],
-            message: `Low contrast in "${sh.name}": ${worstContrast.ratio}:1 (${worstContrast.fg} on ${worstContrast.bg}, min ${worstContrast.threshold}:1)`,
-            measured: worstContrast.ratio,
+            message: `Low contrast in "${sh.name}": ${roundedRatio}:1 (${worstContrast.fg} on ${worstContrast.bg}, min ${worstContrast.threshold}:1)`,
+            measured: roundedRatio,
             threshold: worstContrast.threshold,
           })
         }
 
-        // text_overflow (suspected heuristic)
+        // text_overflow (suspected heuristic; skip when autofit shrinks or resizes box)
         const overflowSev = isEnabled('text_overflow')
-        if (overflowSev && hasGeom && sh.text.autoFit !== 'shape') {
+        if (overflowSev && hasGeom && sh.text.autoFit !== 'shape' && sh.text.autoFit !== 'normal') {
           const est = estimateTextHeightPt(sh)
           if (est && est.estimated / est.available > profile.overflowRatioThreshold) {
             findings.push({
@@ -454,22 +616,13 @@ export function lintDeckModel(
         }
       }
 
-      // palette conformance (solid fill)
-      const paletteSev = isEnabled('palette')
-      if (paletteSev && sh.fill.kind === 'solid' && sh.fill.color.status === 'resolved' && allowedPalette.length > 0) {
-        const hex = sh.fill.color.hex
-        const minDist = Math.min(...allowedPalette.map((p) => colorDistanceRgb(hex, p)))
-        if (minDist > profile.paletteToleranceRgb) {
-          findings.push({
-            ruleId: 'palette',
-            severity: paletteSev,
-            confidence: 'confirmed',
-            slide: slide.slide,
-            shapeIds: [sh.id],
-            message: `Fill color ${hex} on "${sh.name}" is outside palette (nearest RGB distance ${Math.round(minDist)} > ${profile.paletteToleranceRgb})`,
-            measured: Math.round(minDist),
-            threshold: profile.paletteToleranceRgb,
-          })
+      // palette conformance (solid shape fill + line color; pictures/charts exempt)
+      if (sh.type !== 'picture' && sh.type !== 'chart') {
+        if (sh.fill.kind === 'solid' && sh.fill.color.status === 'resolved') {
+          checkPaletteColor(sh.fill.color.hex, sh.id, `Fill on "${sh.name}"`)
+        }
+        if (sh.line?.color?.status === 'resolved') {
+          checkPaletteColor(sh.line.color.hex, sh.id, `Line on "${sh.name}"`)
         }
       }
 
@@ -485,18 +638,57 @@ export function lintDeckModel(
             shapeIds: [sh.id],
             message: `Chart "${sh.name}" XML failed to parse: ${sh.chart.parseError}`,
           })
-        } else {
+        } else if (sh.chart.supported === false) {
+          findings.push({
+            ruleId: 'chart_structure',
+            severity: 'info',
+            confidence: 'unevaluated',
+            slide: slide.slide,
+            shapeIds: [sh.id],
+            message: `Chart "${sh.name}" unevaluated: ${sh.chart.unsupportedReason ?? `unsupported type ${sh.chart.chartType}`}`,
+          })
+        } else if (sh.chart.chartType === 'scatterChart') {
           for (const ser of sh.chart.series) {
-            if (sh.chart.categories.length > 0 && ser.values.length !== sh.chart.categories.length) {
+            const xVals = ser.xValues ?? []
+            if (xVals.length !== ser.values.length) {
               findings.push({
                 ruleId: 'chart_structure',
                 severity: chartSev,
                 confidence: 'confirmed',
                 slide: slide.slide,
                 shapeIds: [sh.id],
-                message: `Chart "${sh.name}" series "${ser.name}" has ${ser.values.length} values vs ${sh.chart.categories.length} categories`,
+                message: `Scatter chart "${sh.name}" series "${ser.name}" has ${xVals.length} X values vs ${ser.values.length} Y values`,
+                measured: xVals.length,
+                threshold: ser.values.length,
+              })
+            }
+            if (
+              xVals.some((v) => v === null || !Number.isFinite(v)) ||
+              ser.values.some((v) => v === null || !Number.isFinite(v))
+            ) {
+              findings.push({
+                ruleId: 'chart_structure',
+                severity: chartSev,
+                confidence: 'confirmed',
+                slide: slide.slide,
+                shapeIds: [sh.id],
+                message: `Scatter chart "${sh.name}" series "${ser.name}" contains missing or non-finite X/Y values`,
+              })
+            }
+          }
+        } else {
+          for (const ser of sh.chart.series) {
+            const serCats = ser.categories ?? sh.chart.categories
+            if (serCats.length > 0 && ser.values.length !== serCats.length) {
+              findings.push({
+                ruleId: 'chart_structure',
+                severity: chartSev,
+                confidence: 'confirmed',
+                slide: slide.slide,
+                shapeIds: [sh.id],
+                message: `Chart "${sh.name}" series "${ser.name}" has ${ser.values.length} values vs ${serCats.length} categories`,
                 measured: ser.values.length,
-                threshold: sh.chart.categories.length,
+                threshold: serCats.length,
               })
             }
             if (ser.values.some((v) => v === null || !Number.isFinite(v))) {
@@ -506,7 +698,7 @@ export function lintDeckModel(
                 confidence: 'confirmed',
                 slide: slide.slide,
                 shapeIds: [sh.id],
-                message: `Chart "${sh.name}" series "${ser.name}" contains non-finite values`,
+                message: `Chart "${sh.name}" series "${ser.name}" contains missing or non-finite values`,
               })
             }
           }
@@ -517,25 +709,19 @@ export function lintDeckModel(
     // 2. Container-aware pairwise overlap
     const overlapSev = isEnabled('overlap')
     if (overlapSev) {
-      const geomShapes = slide.shapes.filter((s) => area(s.bounds) > 0 && s.type !== 'line')
+      const geomShapes = slide.shapes.filter(
+        (s) => s.boundsResolved !== false && area(effectiveBounds(s)) > 0 && s.type !== 'line',
+      )
       for (let i = 0; i < geomShapes.length; i++) {
         for (let j = i + 1; j < geomShapes.length; j++) {
           const a = geomShapes[i]!
           const b = geomShapes[j]!
-          const ov = intersectionArea(a.bounds, b.bounds)
+          const ba = effectiveBounds(a)
+          const bb = effectiveBounds(b)
+          const ov = intersectionArea(ba, bb)
           if (ov <= 1) continue
 
-          const areaA = area(a.bounds)
-          const areaB = area(b.bounds)
-          const smaller = Math.min(areaA, areaB)
-          const containment = ov / smaller
-
-          // Intentional containment: smaller shape sits inside a larger background/card container
-          const larger = areaA >= areaB ? a : b
-          const inner = areaA >= areaB ? b : a
-          const largerIsContainer =
-            larger.zOrder < inner.zOrder && (!larger.text?.fullText.trim() || area(larger.bounds) / slideArea >= 0.85)
-          if (containment >= profile.containmentOverlapThreshold && largerIsContainer) {
+          if (isContainedPair(a, b, profile.containmentOverlapThreshold)) {
             continue
           }
 
@@ -553,22 +739,29 @@ export function lintDeckModel(
       }
     }
 
-    // 3. Peer alignment drift (near-aligned shapes off by alignmentMinDriftPt..alignmentMaxDriftPt)
+    // 3. Peer alignment drift (near-aligned peer shapes; skip container/child pairs to avoid card padding false positives)
     const alignSev = isEnabled('alignment')
     if (alignSev) {
       const peers = slide.shapes.filter(
-        (s) => area(s.bounds) > 0 && s.type !== 'line' && area(s.bounds) / slideArea < 0.8,
+        (s) =>
+          s.boundsResolved !== false &&
+          area(effectiveBounds(s)) > 0 &&
+          s.type !== 'line' &&
+          area(effectiveBounds(s)) / slideArea < 0.8,
       )
       const reportedPairs = new Set<string>()
       for (let i = 0; i < peers.length; i++) {
         for (let j = i + 1; j < peers.length; j++) {
           const a = peers[i]!
           const b = peers[j]!
+          if (isContainedPair(a, b, profile.containmentOverlapThreshold)) continue
           const pairKey = `${a.id}:${b.id}`
           if (reportedPairs.has(pairKey)) continue
 
-          const dLeft = Math.abs(a.bounds.left - b.bounds.left)
-          const dTop = Math.abs(a.bounds.top - b.bounds.top)
+          const ba = effectiveBounds(a)
+          const bb = effectiveBounds(b)
+          const dLeft = Math.abs(ba.left - bb.left)
+          const dTop = Math.abs(ba.top - bb.top)
           const drift =
             dLeft >= profile.alignmentMinDriftPt && dLeft <= profile.alignmentMaxDriftPt
               ? { axis: 'left', value: dLeft }
@@ -674,6 +867,7 @@ export type ModelFamily = z.infer<typeof ModelFamilySchema>
 
 export const VisualVerdictInputSchema = z.object({
   deckRevision: z.string().min(1),
+  bundleId: z.string().min(1).optional(),
   authorModelFamily: ModelFamilySchema,
   reviewerModelFamily: ModelFamilySchema,
   allowSameFamilyWaiver: z.boolean().default(false),
@@ -690,9 +884,17 @@ export const VisualVerdictInputSchema = z.object({
 })
 export type VisualVerdictInput = z.infer<typeof VisualVerdictInputSchema>
 
+export interface IssuedReviewBundle {
+  bundleId: string
+  deckKey: string
+  deckRevision: string
+  issuedAt: string
+}
+
 export interface CombinedGateResult {
   gateStatus: 'PASS' | 'FAIL'
   deckRevision: string
+  bundleId?: string
   tier1Passed: boolean
   tier2Passed: boolean
   score: number
@@ -718,6 +920,18 @@ export function recommendedReviewerFamilies(author: ModelFamily): ModelFamily[] 
 
 export class VerdictStore {
   private verdicts = new Map<string, CombinedGateResult>()
+  private bundles = new Map<string, IssuedReviewBundle>()
+
+  issueReviewBundle(deckKey: string, deckRevision: string): IssuedReviewBundle {
+    const bundle: IssuedReviewBundle = {
+      bundleId: randomUUID(),
+      deckKey,
+      deckRevision,
+      issuedAt: new Date().toISOString(),
+    }
+    this.bundles.set(bundle.bundleId, bundle)
+    return bundle
+  }
 
   evaluateAndRecord(
     deckKey: string,
@@ -734,18 +948,44 @@ export class VerdictStore {
       )
     }
 
+    if (tier1Report.revision !== currentRevision) {
+      throw new Error(
+        `STALE_TIER1_REPORT: Tier-1 report is for revision "${tier1Report.revision}", but current deck revision is "${currentRevision}".`,
+      )
+    }
+
+    if (parsed.bundleId !== undefined) {
+      const issued = this.bundles.get(parsed.bundleId)
+      if (!issued || issued.deckKey !== deckKey || issued.deckRevision !== currentRevision) {
+        throw new Error(
+          `INVALID_REVIEW_BUNDLE: bundleId "${parsed.bundleId}" does not match an active review bundle for revision "${currentRevision}".`,
+        )
+      }
+    }
+
+    const unknownProvenance = parsed.authorModelFamily === 'other' || parsed.reviewerModelFamily === 'other'
     if (
-      parsed.authorModelFamily === parsed.reviewerModelFamily &&
-      parsed.authorModelFamily !== 'other' &&
+      (parsed.authorModelFamily === parsed.reviewerModelFamily || unknownProvenance) &&
       !parsed.allowSameFamilyWaiver
     ) {
       throw new Error(
-        `SAME_FAMILY_REVIEW_REJECTED: Author and reviewer are both "${parsed.authorModelFamily}". Visual review requires a different model family (or explicit allowSameFamilyWaiver: true).`,
+        unknownProvenance
+          ? 'SAME_FAMILY_REVIEW_REJECTED: Unknown ("other") model family provenance requires explicit allowSameFamilyWaiver: true.'
+          : `SAME_FAMILY_REVIEW_REJECTED: Author and reviewer are both "${parsed.authorModelFamily}". Visual review requires a different model family (or explicit allowSameFamilyWaiver: true).`,
       )
     }
 
     const rubricById = new Map(DEFAULT_VISUAL_RUBRIC.map((c) => [c.id, c]))
-    const providedById = new Map(parsed.criteria.map((c) => [c.id, c]))
+    const providedById = new Map<string, (typeof parsed.criteria)[number]>()
+    for (const item of parsed.criteria) {
+      if (!rubricById.has(item.id)) {
+        throw new Error(`UNKNOWN_RUBRIC_CRITERION: Unknown rubric criterion "${item.id}"`)
+      }
+      if (providedById.has(item.id)) {
+        throw new Error(`DUPLICATE_RUBRIC_CRITERION: Duplicate submission for rubric criterion "${item.id}"`)
+      }
+      providedById.set(item.id, item)
+    }
     for (const req of DEFAULT_VISUAL_RUBRIC) {
       if (!providedById.has(req.id)) {
         throw new Error(`INCOMPLETE_RUBRIC: Missing required rubric criterion "${req.id}"`)
@@ -756,28 +996,28 @@ export class VerdictStore {
     let criticalFail = false
     const failedCriteria: CombinedGateResult['failedCriteria'] = []
 
-    for (const item of parsed.criteria) {
-      const def = rubricById.get(item.id)
+    for (const req of DEFAULT_VISUAL_RUBRIC) {
+      const item = providedById.get(req.id)!
       if (item.passed) {
         passedCount++
       } else {
-        const critical = def?.critical ?? false
-        if (critical) criticalFail = true
+        if (req.critical) criticalFail = true
         failedCriteria.push({
-          id: item.id,
-          critical,
+          id: req.id,
+          critical: req.critical,
           evidence: item.evidence,
           ...(item.shapeIds ? { shapeIds: item.shapeIds } : {}),
         })
       }
     }
 
-    const score = Math.round((passedCount / parsed.criteria.length) * 1000) / 1000
+    const score = Math.round((passedCount / DEFAULT_VISUAL_RUBRIC.length) * 1000) / 1000
     const tier2Passed = !criticalFail && score >= passThreshold
     const tier1Passed = tier1Report.passed
     const result: CombinedGateResult = {
       gateStatus: tier1Passed && tier2Passed ? 'PASS' : 'FAIL',
       deckRevision: currentRevision,
+      ...(parsed.bundleId ? { bundleId: parsed.bundleId } : {}),
       tier1Passed,
       tier2Passed,
       score,
@@ -804,5 +1044,8 @@ export class VerdictStore {
 
   invalidate(deckKey: string): void {
     this.verdicts.delete(deckKey)
+    for (const [bundleId, b] of this.bundles) {
+      if (b.deckKey === deckKey) this.bundles.delete(bundleId)
+    }
   }
 }

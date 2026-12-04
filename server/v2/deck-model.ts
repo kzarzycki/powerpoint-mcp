@@ -34,8 +34,8 @@ export type ResolvedFill = z.infer<typeof ResolvedFillSchema>
 export const BoundsSchema = z.object({
   left: z.number(),
   top: z.number(),
-  width: z.number(),
-  height: z.number(),
+  width: z.number().nonnegative(),
+  height: z.number().nonnegative(),
 })
 export type Bounds = z.infer<typeof BoundsSchema>
 
@@ -83,6 +83,10 @@ export type TableSummary = z.infer<typeof TableSummarySchema>
 export const ChartSeriesModelSchema = z.object({
   name: z.string(),
   values: z.array(z.number().nullable()),
+  categories: z.array(z.string().nullable()).optional(),
+  xValues: z.array(z.number().nullable()).optional(),
+  declaredPointCount: z.number().int().min(0).optional(),
+  hasSparseHoles: z.boolean().optional(),
 })
 
 export const ChartSummarySchema = z.object({
@@ -90,6 +94,8 @@ export const ChartSummarySchema = z.object({
   title: z.string().optional(),
   categories: z.array(z.string()),
   series: z.array(ChartSeriesModelSchema),
+  supported: z.boolean().default(true),
+  unsupportedReason: z.string().optional(),
   parseError: z.string().optional(),
 })
 export type ChartSummary = z.infer<typeof ChartSummarySchema>
@@ -105,6 +111,7 @@ export const ShapeModelSchema = z.object({
     })
     .optional(),
   bounds: BoundsSchema,
+  boundsResolved: z.boolean().default(true),
   rotationDeg: z.number().default(0),
   zOrder: z.number().int().min(0),
   groupId: z.string().optional(),
@@ -145,6 +152,7 @@ export const LayoutModelSchema = z.object({
   index: z.number().int().min(0),
   masterIndex: z.number().int().min(0),
   layoutIndexInMaster: z.number().int().min(0),
+  partPath: z.string().optional(),
   name: z.string(),
   type: z.string().optional(),
   placeholders: z.array(LayoutPlaceholderModelSchema),
@@ -156,6 +164,9 @@ export const SlideModelSchema = z.object({
   slide: z.number().int().min(1),
   id: z.string(),
   layout: z.string(),
+  layoutType: z.string().optional(),
+  layoutPartPath: z.string().optional(),
+  layoutIndexInMaster: z.number().int().min(0).optional(),
   masterIndex: z.number().int().min(0).default(0),
   hidden: z.boolean().default(false),
   background: ResolvedFillSchema,
@@ -292,45 +303,65 @@ export interface DrawingMlColorTransforms {
   alpha?: number
 }
 
+export type DrawingMlColorTransformOp = {
+  kind: 'tint' | 'shade' | 'lumMod' | 'lumOff' | 'alpha'
+  /** 0..100000 (DrawingML percentage * 1000) */
+  val: number
+}
+
+function normalizeTransformOps(
+  tx: DrawingMlColorTransforms | DrawingMlColorTransformOp[],
+): DrawingMlColorTransformOp[] {
+  if (Array.isArray(tx)) return tx
+  const ops: DrawingMlColorTransformOp[] = []
+  if (tx.tint !== undefined) ops.push({ kind: 'tint', val: tx.tint })
+  if (tx.shade !== undefined) ops.push({ kind: 'shade', val: tx.shade })
+  if (tx.lumMod !== undefined) ops.push({ kind: 'lumMod', val: tx.lumMod })
+  if (tx.lumOff !== undefined) ops.push({ kind: 'lumOff', val: tx.lumOff })
+  if (tx.alpha !== undefined) ops.push({ kind: 'alpha', val: tx.alpha })
+  return ops
+}
+
 /**
- * Apply ECMA-376 DrawingML color transforms (tint, shade, lumMod, lumOff) to a #RRGGBB hex color.
+ * Apply ECMA-376 DrawingML color transforms in exact document order to a #RRGGBB hex color.
  */
-export function applyDrawingMlTransforms(hex: string, tx: DrawingMlColorTransforms): { hex: string; alpha?: number } {
+export function applyDrawingMlTransforms(
+  hex: string,
+  tx: DrawingMlColorTransforms | DrawingMlColorTransformOp[],
+): { hex: string; alpha?: number } {
   let [r, g, b] = hexToRgb(hex)
+  let alpha: number | undefined
 
-  // tint: blends toward white (ECMA-376 §20.1.2.3.34: c' = c * f + 255 * (1 - f))
-  if (tx.tint !== undefined) {
-    const f = tx.tint / 100_000
-    r = r * f + 255 * (1 - f)
-    g = g * f + 255 * (1 - f)
-    b = b * f + 255 * (1 - f)
+  for (const op of normalizeTransformOps(tx)) {
+    const f = op.val / 100_000
+    if (op.kind === 'tint') {
+      // ECMA-376 §20.1.2.3.34: c' = c * f + 255 * (1 - f)
+      r = r * f + 255 * (1 - f)
+      g = g * f + 255 * (1 - f)
+      b = b * f + 255 * (1 - f)
+    } else if (op.kind === 'shade') {
+      // ECMA-376 §20.1.2.3.31: c' = c * f
+      r *= f
+      g *= f
+      b *= f
+    } else if (op.kind === 'lumMod') {
+      const [h, s, l] = rgbToHsl(r, g, b)
+      ;[r, g, b] = hslToRgb(h, s, Math.max(0, Math.min(1, l * f)))
+    } else if (op.kind === 'lumOff') {
+      const [h, s, l] = rgbToHsl(r, g, b)
+      ;[r, g, b] = hslToRgb(h, s, Math.max(0, Math.min(1, l + f)))
+    } else if (op.kind === 'alpha') {
+      alpha = Math.max(0, Math.min(1, f))
+    }
   }
 
-  // shade: blends toward black (ECMA-376 §20.1.2.3.31: c' = c * f)
-  if (tx.shade !== undefined) {
-    const f = tx.shade / 100_000
-    r *= f
-    g *= f
-    b *= f
-  }
-
-  // lumMod / lumOff operate on HSL luminance
-  if (tx.lumMod !== undefined || tx.lumOff !== undefined) {
-    let [h, s, l] = rgbToHsl(r, g, b)
-    if (tx.lumMod !== undefined) l *= tx.lumMod / 100_000
-    if (tx.lumOff !== undefined) l += tx.lumOff / 100_000
-    l = Math.max(0, Math.min(1, l))
-    ;[r, g, b] = hslToRgb(h, s, l)
-  }
-
-  const alpha = tx.alpha !== undefined ? Math.max(0, Math.min(1, tx.alpha / 100_000)) : undefined
   return { hex: rgbToHex(r, g, b), ...(alpha !== undefined ? { alpha } : {}) }
 }
 
 const NS_A = 'http://schemas.openxmlformats.org/drawingml/2006/main'
 
-function readColorTransforms(colorEl: Element): DrawingMlColorTransforms {
-  const tx: DrawingMlColorTransforms = {}
+function readColorTransforms(colorEl: Element): DrawingMlColorTransformOp[] {
+  const ops: DrawingMlColorTransformOp[] = []
   for (let i = 0; i < colorEl.childNodes.length; i++) {
     const child = colorEl.childNodes[i] as Element
     if (child.nodeType !== 1) continue
@@ -338,20 +369,28 @@ function readColorTransforms(colorEl: Element): DrawingMlColorTransforms {
     if (!valStr) continue
     const val = Number.parseInt(valStr, 10)
     if (Number.isNaN(val)) continue
-    if (child.localName === 'tint') tx.tint = val
-    else if (child.localName === 'shade') tx.shade = val
-    else if (child.localName === 'lumMod') tx.lumMod = val
-    else if (child.localName === 'lumOff') tx.lumOff = val
-    else if (child.localName === 'alpha') tx.alpha = val
+    if (
+      child.localName === 'tint' ||
+      child.localName === 'shade' ||
+      child.localName === 'lumMod' ||
+      child.localName === 'lumOff' ||
+      child.localName === 'alpha'
+    ) {
+      ops.push({ kind: child.localName, val })
+    }
   }
-  return tx
+  return ops
 }
 
 /**
  * Resolve any DrawingML color container (e.g. <a:solidFill>, <a:srgbClr>, <a:schemeClr>, <a:sysClr>)
- * against a master theme + colorMap.
+ * against a master theme + colorMap, with optional placeholder color (`phClr`) substitution.
  */
-export function resolveColorElement(container: Element, theme: ResolvedTheme): ResolvedColor {
+export function resolveColorElement(
+  container: Element,
+  theme: ResolvedTheme,
+  placeholderColorHex?: string,
+): ResolvedColor {
   const srgb = container.localName === 'srgbClr' ? container : container.getElementsByTagNameNS(NS_A, 'srgbClr')[0]
   if (srgb) {
     const hex = normalizeHex(srgb.getAttribute('val') ?? '')
@@ -378,6 +417,13 @@ export function resolveColorElement(container: Element, theme: ResolvedTheme): R
     container.localName === 'schemeClr' ? container : container.getElementsByTagNameNS(NS_A, 'schemeClr')[0]
   if (scheme) {
     const key = scheme.getAttribute('val') ?? ''
+    if (key === 'phClr') {
+      if (!placeholderColorHex) {
+        return { status: 'unresolved', reason: 'Placeholder color phClr has no bound color' }
+      }
+      const out = applyDrawingMlTransforms(placeholderColorHex, readColorTransforms(scheme))
+      return { status: 'resolved', hex: out.hex, ...(out.alpha !== undefined ? { alpha: out.alpha } : {}) }
+    }
     const mapped = theme.colorMap[key] ?? DEFAULT_COLOR_MAP[key] ?? key
     const baseHex = theme.colors[mapped] ?? theme.colors[key]
     if (!baseHex) return { status: 'unresolved', reason: `Theme scheme color "${key}" not found` }
@@ -388,6 +434,14 @@ export function resolveColorElement(container: Element, theme: ResolvedTheme): R
   return { status: 'unresolved', reason: 'Unsupported color element' }
 }
 
+/** Alpha-composite a foreground #RRGGBB with alpha in [0,1] over an opaque #RRGGBB background. */
+export function alphaCompositeHex(fgHex: string, fgAlpha: number, bgHex: string): string {
+  const a = Math.max(0, Math.min(1, fgAlpha))
+  const [fr, fg, fb] = hexToRgb(fgHex)
+  const [br, bg, bb] = hexToRgb(bgHex)
+  return rgbToHex(fr * a + br * (1 - a), fg * a + bg * (1 - a), fb * a + bb * (1 - a))
+}
+
 function relativeLuminance(hex: string): number {
   const [r, g, b] = hexToRgb(hex).map((c) => {
     const s = c / 255
@@ -396,13 +450,13 @@ function relativeLuminance(hex: string): number {
   return 0.2126 * r + 0.7152 * g + 0.0722 * b
 }
 
-/** WCAG 2.1 contrast ratio between two #RRGGBB colors (range 1..21). */
+/** Full-precision WCAG 2.1 contrast ratio between two #RRGGBB colors (range 1..21). */
 export function wcagContrastRatio(hexA: string, hexB: string): number {
   const l1 = relativeLuminance(hexA)
   const l2 = relativeLuminance(hexB)
   const lighter = Math.max(l1, l2)
   const darker = Math.min(l1, l2)
-  return Math.round(((lighter + 0.05) / (darker + 0.05)) * 100) / 100
+  return (lighter + 0.05) / (darker + 0.05)
 }
 
 /** Euclidean RGB distance between two #RRGGBB hex colors (0..441.67). */

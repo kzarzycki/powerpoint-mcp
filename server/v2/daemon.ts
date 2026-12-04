@@ -3,24 +3,28 @@ import { randomUUID } from 'node:crypto'
 import {
   chmodSync,
   closeSync,
+  constants,
   existsSync,
   lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
   rmSync,
-  writeFileSync,
+  writeSync,
 } from 'node:fs'
 import { createConnection, createServer, type Server, type Socket } from 'node:net'
 import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
-import type { ConnectionPool } from '../bridge.ts'
+import { dirname, join, resolve } from 'node:path'
+import { StringDecoder } from 'node:string_decoder'
+import { z } from 'zod'
+import { CommandOutcomeError, type ConnectionPool } from '../bridge.ts'
 
 // ---------------------------------------------------------------------------
 // Shared Bridge Daemon — Protocol v1
 // ---------------------------------------------------------------------------
 
 export const DAEMON_PROTOCOL_VERSION = 1
+const MAX_IPC_LINE_BYTES = 16 * 1024 * 1024 // 16 MiB
 
 export interface PresentationSummary {
   presentationId: string
@@ -41,57 +45,141 @@ export interface DaemonInfo {
   connections: number
 }
 
+export interface TransactionRequest {
+  action: string
+  params: Record<string, unknown>
+  presentationId?: string
+  expectedRevision?: number
+  mutating?: boolean
+  timeoutMs?: number
+}
+
+export interface TransactionResult {
+  data: unknown
+  presentationId: string
+  revision: number
+}
+
 export interface BridgeClient {
   readonly mode: 'in-process' | 'daemon'
-  getDaemonInfo(): Promise<DaemonInfo | null>
   listPresentations(): Promise<PresentationSummary[]>
   sendCommand(
     action: string,
     params: Record<string, unknown>,
     presentationId?: string,
     timeoutMs?: number,
-  ): Promise<{ presentationId: string; data: unknown }>
+  ): Promise<{ data: unknown; presentationId: string; revision: number }>
+  /**
+   * Execute a command atomically under the daemon-owned per-presentation FIFO lock,
+   * checking `expectedRevision` and advancing the revision on mutation inside one lock.
+   */
+  executeTransaction(req: TransactionRequest): Promise<TransactionResult>
   getRevision(presentationId: string): Promise<number>
   bumpRevision(presentationId: string): Promise<number>
   withPresentationLock<T>(presentationId: string, fn: () => Promise<T>): Promise<T>
+  getDaemonInfo(): Promise<DaemonInfo | null>
 }
+
+// ---------------------------------------------------------------------------
+// Runtime directory & strict trust-boundary validation (P1-03)
+// ---------------------------------------------------------------------------
 
 export function defaultRuntimeDir(): string {
-  return process.env.POWERPOINT_MCP_RUNTIME_DIR || join(homedir(), '.cache', 'powerpoint-mcp')
+  if (process.env.POWERPOINT_MCP_RUNTIME_DIR) return resolve(process.env.POWERPOINT_MCP_RUNTIME_DIR)
+  const xdg = process.env.XDG_RUNTIME_DIR
+  if (xdg) return join(resolve(xdg), 'powerpoint-mcp')
+  return join(homedir(), '.powerpoint-mcp', 'run')
 }
 
-export function defaultSocketPath(): string {
-  return process.env.POWERPOINT_MCP_SOCKET || join(defaultRuntimeDir(), 'daemon.sock')
+export function defaultDaemonSocketPath(runtimeDir = defaultRuntimeDir()): string {
+  return join(runtimeDir, 'bridge.sock')
 }
 
-function assertOwnedByCurrentUser(targetPath: string): void {
-  if (typeof process.getuid !== 'function') return
-  const st = lstatSync(targetPath)
-  if (st.uid !== process.getuid()) {
+function assertOwnerOnlyMode(pathLabel: string, mode: number): void {
+  if (process.platform !== 'win32' && (mode & 0o077) !== 0) {
     throw new Error(
-      `SECURITY_ERROR: "${targetPath}" is owned by UID ${st.uid}, expected current UID ${process.getuid()}. Refusing to attach.`,
+      `UNSAFE_RUNTIME_PERMS: "${pathLabel}" has permissions ${(mode & 0o777).toString(8)} (must be owner-only)`,
     )
   }
 }
 
-export function ensureSecureRuntimeDir(dirPath: string): void {
-  mkdirSync(dirPath, { recursive: true, mode: 0o700 })
+export function validateRuntimeDir(dir: string): string {
+  const abs = resolve(dir)
+  if (!existsSync(abs)) {
+    throw new Error(`RUNTIME_DIR_MISSING: "${abs}" does not exist`)
+  }
+  const st = lstatSync(abs)
+  if (st.isSymbolicLink() || !st.isDirectory()) {
+    throw new Error(`UNSAFE_RUNTIME_DIR: "${abs}" must be a real directory (not a symlink or file)`)
+  }
+  if (typeof process.getuid === 'function' && st.uid !== process.getuid()) {
+    throw new Error(`UNSAFE_RUNTIME_DIR: "${abs}" is owned by uid ${st.uid}, expected ${process.getuid()}`)
+  }
+  assertOwnerOnlyMode(abs, st.mode)
+  return abs
+}
+
+export function ensureRuntimeDir(dir = defaultRuntimeDir()): string {
+  const abs = resolve(dir)
+  if (existsSync(abs)) {
+    const pre = lstatSync(abs)
+    if (pre.isSymbolicLink() || !pre.isDirectory()) {
+      throw new Error(`UNSAFE_RUNTIME_DIR: "${abs}" is not a real directory`)
+    }
+    if (typeof process.getuid === 'function' && pre.uid !== process.getuid()) {
+      throw new Error(`UNSAFE_RUNTIME_DIR: "${abs}" is owned by uid ${pre.uid}, expected ${process.getuid()}`)
+    }
+    if (process.platform !== 'win32') {
+      chmodSync(abs, 0o700)
+    }
+    return validateRuntimeDir(abs)
+  }
+
+  mkdirSync(abs, { recursive: true, mode: 0o700 })
+  if (process.platform !== 'win32') {
+    chmodSync(abs, 0o700)
+  }
+  return validateRuntimeDir(abs)
+}
+
+export function validateSocketEndpoint(socketPath: string): void {
+  const abs = resolve(socketPath)
+  validateRuntimeDir(dirname(abs))
+  if (!existsSync(abs)) {
+    throw new Error(`SOCKET_NOT_FOUND: "${abs}" does not exist`)
+  }
+  const st = lstatSync(abs)
+  if (st.isSymbolicLink() || !st.isSocket()) {
+    throw new Error(`UNSAFE_SOCKET: "${abs}" is not a Unix domain socket`)
+  }
+  if (typeof process.getuid === 'function' && st.uid !== process.getuid()) {
+    throw new Error(`UNSAFE_SOCKET: "${abs}" is owned by uid ${st.uid}, expected ${process.getuid()}`)
+  }
+  assertOwnerOnlyMode(abs, st.mode)
+}
+
+function isPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false
   try {
-    chmodSync(dirPath, 0o700)
-  } catch {}
-  assertOwnedByCurrentUser(dirPath)
+    process.kill(pid, 0)
+    return true
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code
+    // EPERM means the process exists but belongs to another user
+    return code === 'EPERM'
+  }
 }
 
 // ---------------------------------------------------------------------------
-// Per-presentation FIFO lock + revision tracker (shared by daemon & in-process)
+// Per-presentation FIFO lock + monotonic revision tracker
 // ---------------------------------------------------------------------------
 
 export class PresentationCoordinator {
-  private locks = new Map<string, Promise<unknown>>()
+  private locks = new Map<string, Promise<void>>()
   private revisions = new Map<string, number>()
 
   getRevision(presentationId: string): number {
-    return this.revisions.get(presentationId) ?? 1
+    return this.revisions.get(presentationId) ?? 0
   }
 
   bumpRevision(presentationId: string): number {
@@ -100,13 +188,10 @@ export class PresentationCoordinator {
     return next
   }
 
-  async withLock<T>(presentationId: string, fn: () => Promise<T>): Promise<T> {
+  async withPresentationLock<T>(presentationId: string, fn: () => Promise<T>): Promise<T> {
     const prev = this.locks.get(presentationId) ?? Promise.resolve()
-    let release!: () => void
-    const current = new Promise<void>((resolve) => {
-      release = resolve
-    })
-    const tail = prev.then(() => current)
+    const { promise: releasePromise, resolve: release } = Promise.withResolvers<void>()
+    const tail = prev.then(() => releasePromise)
     this.locks.set(presentationId, tail)
     await prev
     try {
@@ -121,24 +206,44 @@ export class PresentationCoordinator {
 }
 
 // ---------------------------------------------------------------------------
-// InProcessBridgeClient — wraps a local ConnectionPool directly
+// Shared transaction executor (used by BOTH InProcessBridgeClient & Daemon IPC)
+// ---------------------------------------------------------------------------
+
+async function runPoolTransaction(
+  pool: ConnectionPool,
+  coordinator: PresentationCoordinator,
+  req: TransactionRequest,
+): Promise<TransactionResult> {
+  const initialTarget = pool.resolveTarget(req.presentationId)
+  const presId = initialTarget.presentationId
+  return coordinator.withPresentationLock(presId, async () => {
+    const currentRev = coordinator.getRevision(presId)
+    if (req.expectedRevision !== undefined && currentRev !== req.expectedRevision) {
+      throw new Error(
+        `STALE_REVISION: Expected revision ${req.expectedRevision} for "${presId}", but current revision is ${currentRev}. Re-read before editing.`,
+      )
+    }
+    const target = pool.resolveTarget(presId)
+    const data = await pool.sendCommand(req.action, req.params, target.ws, req.timeoutMs)
+    const revision = req.mutating ? coordinator.bumpRevision(presId) : coordinator.getRevision(presId)
+    return { data, presentationId: presId, revision }
+  })
+}
+
+// ---------------------------------------------------------------------------
+// InProcessBridgeClient (wraps ConnectionPool directly for --http / tests)
 // ---------------------------------------------------------------------------
 
 export class InProcessBridgeClient implements BridgeClient {
   readonly mode = 'in-process' as const
+  readonly coordinator: PresentationCoordinator
   private pool: ConnectionPool
-  private coordinator: PresentationCoordinator
-  private info: DaemonInfo | null
+  private info?: DaemonInfo
 
-  constructor(pool: ConnectionPool, coordinator = new PresentationCoordinator(), info: DaemonInfo | null = null) {
+  constructor(pool: ConnectionPool, info?: DaemonInfo, coordinator = new PresentationCoordinator()) {
     this.pool = pool
-    this.coordinator = coordinator
     this.info = info
-  }
-
-  async getDaemonInfo(): Promise<DaemonInfo | null> {
-    if (!this.info) return null
-    return { ...this.info, connections: this.pool.size }
+    this.coordinator = coordinator
   }
 
   async listPresentations(): Promise<PresentationSummary[]> {
@@ -162,10 +267,18 @@ export class InProcessBridgeClient implements BridgeClient {
     params: Record<string, unknown>,
     presentationId?: string,
     timeoutMs?: number,
-  ): Promise<{ presentationId: string; data: unknown }> {
+  ): Promise<{ data: unknown; presentationId: string; revision: number }> {
     const target = this.pool.resolveTarget(presentationId)
     const data = await this.pool.sendCommand(action, params, target.ws, timeoutMs)
-    return { presentationId: target.presentationId, data }
+    return {
+      data,
+      presentationId: target.presentationId,
+      revision: this.coordinator.getRevision(target.presentationId),
+    }
+  }
+
+  async executeTransaction(req: TransactionRequest): Promise<TransactionResult> {
+    return runPoolTransaction(this.pool, this.coordinator, req)
   }
 
   async getRevision(presentationId: string): Promise<number> {
@@ -177,354 +290,597 @@ export class InProcessBridgeClient implements BridgeClient {
   }
 
   withPresentationLock<T>(presentationId: string, fn: () => Promise<T>): Promise<T> {
-    return this.coordinator.withLock(presentationId, fn)
+    return this.coordinator.withPresentationLock(presentationId, fn)
+  }
+
+  async getDaemonInfo(): Promise<DaemonInfo | null> {
+    if (!this.info) return null
+    return { ...this.info, connections: this.pool.size }
   }
 }
 
 // ---------------------------------------------------------------------------
-// IPC Wire Protocol (NDJSON over 0600 Unix domain socket)
+// Daemon IPC Protocol (newline-delimited JSON over 0600 Unix domain socket)
 // ---------------------------------------------------------------------------
 
-interface IpcRequest {
-  id: string
-  protocolVersion: number
-  method: 'hello' | 'listPresentations' | 'sendCommand' | 'getRevision' | 'bumpRevision' | 'shutdown'
-  params?: Record<string, unknown>
-}
+const IpcErrorEnvelopeSchema = z.object({
+  message: z.string(),
+  name: z.string().optional(),
+  code: z.string().optional(),
+  outcome: z.enum(['never-started', 'unknown']).optional(),
+})
+type IpcErrorEnvelope = z.infer<typeof IpcErrorEnvelopeSchema>
+
+const IpcRequestSchema = z.object({
+  id: z.string().min(1),
+  protocolVersion: z.number().int(),
+  clientVersion: z.string().min(1),
+  method: z.enum([
+    'ping',
+    'listPresentations',
+    'sendCommand',
+    'executeTransaction',
+    'getRevision',
+    'bumpRevision',
+    'shutdown',
+  ]),
+  params: z.record(z.string(), z.unknown()).optional(),
+})
+type IpcRequest = z.infer<typeof IpcRequestSchema>
 
 interface IpcResponse {
   id: string
   ok: boolean
-  data?: unknown
-  error?: string
-  code?: string
+  result?: unknown
+  error?: IpcErrorEnvelope
 }
 
-export interface DaemonIpcServerHandle {
+function serializeIpcError(err: unknown): IpcErrorEnvelope {
+  if (err instanceof CommandOutcomeError) {
+    return {
+      message: err.message,
+      name: 'CommandOutcomeError',
+      outcome: err.outcome,
+    }
+  }
+  if (err instanceof Error) {
+    const code = (err as NodeJS.ErrnoException).code
+    return {
+      message: err.message,
+      name: err.name,
+      ...(typeof code === 'string' ? { code } : {}),
+    }
+  }
+  return { message: String(err) }
+}
+
+function deserializeIpcError(envelope: IpcErrorEnvelope): Error {
+  if (envelope.name === 'CommandOutcomeError' && envelope.outcome) {
+    return new CommandOutcomeError(envelope.outcome, envelope.message)
+  }
+  const err = new Error(envelope.message)
+  if (envelope.name) err.name = envelope.name
+  if (envelope.code) (err as NodeJS.ErrnoException).code = envelope.code
+  return err
+}
+
+export interface DaemonIpcHandle {
   socketPath: string
   server: Server
   close(): Promise<void>
 }
 
-/**
- * Start the daemon IPC server on a 0600 Unix socket inside a 0700 owner-only directory.
- */
+function safeWriteSocket(socket: Socket, payload: IpcResponse): void {
+  if (socket.destroyed || !socket.writable) return
+  try {
+    socket.write(`${JSON.stringify(payload)}\n`)
+  } catch {
+    // Client disconnected mid-write — ignore cleanly
+  }
+}
+
 export async function startDaemonIpcServer(options: {
-  socketPath?: string
   pool: ConnectionPool
   coordinator?: PresentationCoordinator
+  socketPath?: string
   serverVersion: string
   bridgePort: number
   bridgeTls: boolean
-  onShutdown?: () => void
-}): Promise<DaemonIpcServerHandle> {
-  const socketPath = options.socketPath ?? defaultSocketPath()
-  const dir = dirname(socketPath)
-  ensureSecureRuntimeDir(dir)
+  onShutdownRequested?: () => void
+}): Promise<DaemonIpcHandle> {
+  const socketPath = resolve(options.socketPath ?? defaultDaemonSocketPath())
+  ensureRuntimeDir(dirname(socketPath))
 
-  // Stale socket check with ownership validation
+  // Remove stale socket if unreachable (refuse symlinks or live endpoints)
   if (existsSync(socketPath)) {
-    assertOwnedByCurrentUser(socketPath)
-    const alive = await probeUnixSocket(socketPath)
+    const st = lstatSync(socketPath)
+    if (st.isSymbolicLink() || !st.isSocket()) {
+      throw new Error(`UNSAFE_SOCKET: Refusing to replace non-socket at "${socketPath}"`)
+    }
+    const alive = await probeDaemon(socketPath, 500)
     if (alive) {
-      throw new Error(`DAEMON_ALREADY_RUNNING: Active daemon already listening on ${socketPath}`)
+      throw new Error(`DAEMON_ALREADY_RUNNING: Daemon already active at ${socketPath} (pid=${alive.pid})`)
     }
     rmSync(socketPath, { force: true })
   }
 
   const coordinator = options.coordinator ?? new PresentationCoordinator()
-  const inProcess = new InProcessBridgeClient(options.pool, coordinator, {
-    protocolVersion: DAEMON_PROTOCOL_VERSION,
-    serverVersion: options.serverVersion,
-    pid: process.pid,
-    bridgePort: options.bridgePort,
-    bridgeTls: options.bridgeTls,
-    socketPath,
-    connections: options.pool.size,
-  })
-
   const server = createServer((socket: Socket) => {
-    let buffer = ''
+    socket.on('error', () => {
+      // Never let a single client transport reset terminate the shared daemon
+    })
+
+    const decoder = new StringDecoder('utf8')
+    let buf = ''
+    let bufferedBytes = 0
+
     socket.on('data', (chunk: Buffer) => {
-      buffer += chunk.toString('utf8')
-      let nl = buffer.indexOf('\n')
-      while (nl !== -1) {
-        const line = buffer.slice(0, nl).trim()
-        buffer = buffer.slice(nl + 1)
-        if (line) {
-          void handleIpcLine(line, socket, inProcess, options.onShutdown)
+      bufferedBytes += chunk.byteLength
+      if (bufferedBytes > MAX_IPC_LINE_BYTES) {
+        safeWriteSocket(socket, {
+          id: 'frame-error',
+          ok: false,
+          error: { message: `IPC frame exceeded maximum size (${MAX_IPC_LINE_BYTES} bytes)`, code: 'FRAME_TOO_LARGE' },
+        })
+        socket.destroy()
+        return
+      }
+      buf += decoder.write(chunk)
+      let newlineIdx = buf.indexOf('\n')
+      while (newlineIdx !== -1) {
+        const line = buf.slice(0, newlineIdx).trim()
+        buf = buf.slice(newlineIdx + 1)
+        bufferedBytes = Buffer.byteLength(buf, 'utf8')
+        newlineIdx = buf.indexOf('\n')
+        if (!line) continue
+
+        let rawParsed: unknown
+        try {
+          rawParsed = JSON.parse(line)
+        } catch {
+          safeWriteSocket(socket, {
+            id: 'parse-error',
+            ok: false,
+            error: { message: 'Malformed IPC JSON frame', code: 'MALFORMED_JSON' },
+          })
+          continue
         }
-        nl = buffer.indexOf('\n')
+
+        const validated = IpcRequestSchema.safeParse(rawParsed)
+        if (!validated.success) {
+          const fallbackId =
+            rawParsed && typeof rawParsed === 'object' && typeof (rawParsed as { id?: unknown }).id === 'string'
+              ? (rawParsed as { id: string }).id
+              : 'invalid-request'
+          safeWriteSocket(socket, {
+            id: fallbackId,
+            ok: false,
+            error: {
+              message: `INVALID_IPC_REQUEST: ${validated.error.issues.map((i) => i.message).join('; ')}`,
+              code: 'INVALID_IPC_REQUEST',
+            },
+          })
+          continue
+        }
+
+        const req = validated.data
+        void handleIpcRequest(req, options, coordinator)
+          .then((result) => {
+            safeWriteSocket(socket, { id: req.id, ok: true, result })
+          })
+          .catch((err: unknown) => {
+            safeWriteSocket(socket, {
+              id: req.id,
+              ok: false,
+              error: serializeIpcError(err),
+            })
+          })
       }
     })
   })
 
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject)
+  await new Promise<void>((resolveListen, rejectListen) => {
+    server.once('error', rejectListen)
     server.listen(socketPath, () => {
+      server.removeListener('error', rejectListen)
       try {
-        chmodSync(socketPath, 0o600)
-      } catch {}
-      resolve()
+        if (process.platform !== 'win32') {
+          chmodSync(socketPath, 0o600)
+        }
+        validateSocketEndpoint(socketPath)
+      } catch (err) {
+        server.close()
+        rmSync(socketPath, { force: true })
+        rejectListen(err)
+        return
+      }
+      resolveListen()
     })
   })
+
+  // Record exact (dev, ino) of OUR socket so close() only removes our own endpoint
+  const ownStat = lstatSync(socketPath)
 
   return {
     socketPath,
     server,
-    close: () =>
-      new Promise<void>((resolve) => {
-        server.close(() => {
+    async close() {
+      await new Promise<void>((resolveClose) => server.close(() => resolveClose()))
+      try {
+        const cur = lstatSync(socketPath)
+        if (cur.dev === ownStat.dev && cur.ino === ownStat.ino) {
           rmSync(socketPath, { force: true })
-          resolve()
-        })
-      }),
+        }
+      } catch {
+        // Already removed
+      }
+    },
   }
 }
 
-async function handleIpcLine(
-  line: string,
-  socket: Socket,
-  backend: InProcessBridgeClient,
-  onShutdown?: () => void,
-): Promise<void> {
-  let req: IpcRequest
-  try {
-    req = JSON.parse(line) as IpcRequest
-  } catch {
-    return
-  }
-
-  const reply = (res: IpcResponse) => {
-    if (!socket.destroyed) {
-      socket.write(`${JSON.stringify(res)}\n`)
-    }
-  }
-
+async function handleIpcRequest(
+  req: IpcRequest,
+  options: {
+    pool: ConnectionPool
+    serverVersion: string
+    bridgePort: number
+    bridgeTls: boolean
+    socketPath?: string
+    onShutdownRequested?: () => void
+  },
+  coordinator: PresentationCoordinator,
+): Promise<unknown> {
   if (req.protocolVersion !== DAEMON_PROTOCOL_VERSION) {
-    reply({
-      id: req.id,
-      ok: false,
-      code: 'PROTOCOL_MISMATCH',
-      error: `Daemon protocol mismatch: client v${req.protocolVersion} vs daemon v${DAEMON_PROTOCOL_VERSION}. Restart daemon with --daemon-stop.`,
-    })
-    return
+    throw new Error(
+      `PROTOCOL_MISMATCH: Client protocol v${req.protocolVersion} != daemon protocol v${DAEMON_PROTOCOL_VERSION}. Restart the daemon with --daemon-stop.`,
+    )
   }
 
-  try {
-    if (req.method === 'hello') {
-      const info = await backend.getDaemonInfo()
-      reply({ id: req.id, ok: true, data: info })
-    } else if (req.method === 'listPresentations') {
-      const list = await backend.listPresentations()
-      reply({ id: req.id, ok: true, data: list })
-    } else if (req.method === 'sendCommand') {
-      const p = req.params ?? {}
-      const action = String(p.action ?? '')
-      const cmdParams = (p.params ?? {}) as Record<string, unknown>
-      const presId = typeof p.presentationId === 'string' ? p.presentationId : undefined
-      const timeoutMs = typeof p.timeoutMs === 'number' ? p.timeoutMs : undefined
-      const result = await backend.sendCommand(action, cmdParams, presId, timeoutMs)
-      reply({ id: req.id, ok: true, data: result })
-    } else if (req.method === 'getRevision') {
-      const presId = String(req.params?.presentationId ?? '')
-      reply({ id: req.id, ok: true, data: await backend.getRevision(presId) })
-    } else if (req.method === 'bumpRevision') {
-      const presId = String(req.params?.presentationId ?? '')
-      reply({ id: req.id, ok: true, data: await backend.bumpRevision(presId) })
-    } else if (req.method === 'shutdown') {
-      reply({ id: req.id, ok: true, data: { stopping: true } })
-      setTimeout(() => onShutdown?.(), 20)
-    } else {
-      reply({ id: req.id, ok: false, code: 'UNKNOWN_METHOD', error: `Unknown IPC method: ${String(req.method)}` })
+  const params = req.params ?? {}
+  if (req.method === 'ping') {
+    const info: DaemonInfo = {
+      protocolVersion: DAEMON_PROTOCOL_VERSION,
+      serverVersion: options.serverVersion,
+      pid: process.pid,
+      bridgePort: options.bridgePort,
+      bridgeTls: options.bridgeTls,
+      socketPath: resolve(options.socketPath ?? defaultDaemonSocketPath()),
+      connections: options.pool.size,
     }
-  } catch (err) {
-    reply({
-      id: req.id,
-      ok: false,
-      error: err instanceof Error ? err.message : String(err),
-    })
+    return info
   }
-}
 
-export function probeUnixSocket(socketPath: string, timeoutMs = 600): Promise<boolean> {
-  return new Promise((resolve) => {
-    if (!existsSync(socketPath)) {
-      resolve(false)
-      return
+  if (req.method === 'listPresentations') {
+    const out: PresentationSummary[] = []
+    for (const [id, conn] of options.pool.entries()) {
+      const liveness = options.pool.getLiveness(id, 60_000)
+      out.push({
+        presentationId: id,
+        filePath: conn.filePath,
+        ready: conn.ready,
+        revision: coordinator.getRevision(id),
+        lastSeenAt: liveness.lastSeenAt,
+        alive: liveness.alive,
+      })
     }
-    const sock = createConnection(socketPath)
-    const timer = setTimeout(() => {
-      sock.destroy()
-      resolve(false)
-    }, timeoutMs)
-    sock.once('connect', () => {
-      clearTimeout(timer)
-      sock.destroy()
-      resolve(true)
-    })
-    sock.once('error', () => {
-      clearTimeout(timer)
-      resolve(false)
-    })
-  })
+    return out
+  }
+
+  if (req.method === 'sendCommand') {
+    const action = String(params.action ?? '')
+    if (!action) throw new Error('INVALID_IPC_REQUEST: sendCommand requires action')
+    const cmdParams = (params.params ?? {}) as Record<string, unknown>
+    const presentationId = typeof params.presentationId === 'string' ? params.presentationId : undefined
+    const timeoutMs = typeof params.timeoutMs === 'number' ? params.timeoutMs : undefined
+    const target = options.pool.resolveTarget(presentationId)
+    const data = await options.pool.sendCommand(action, cmdParams, target.ws, timeoutMs)
+    return {
+      data,
+      presentationId: target.presentationId,
+      revision: coordinator.getRevision(target.presentationId),
+    }
+  }
+
+  if (req.method === 'executeTransaction') {
+    const action = String(params.action ?? '')
+    if (!action) throw new Error('INVALID_IPC_REQUEST: executeTransaction requires action')
+    const txReq: TransactionRequest = {
+      action,
+      params: (params.params ?? {}) as Record<string, unknown>,
+      ...(typeof params.presentationId === 'string' ? { presentationId: params.presentationId } : {}),
+      ...(typeof params.expectedRevision === 'number' ? { expectedRevision: params.expectedRevision } : {}),
+      mutating: params.mutating !== false,
+      ...(typeof params.timeoutMs === 'number' ? { timeoutMs: params.timeoutMs } : {}),
+    }
+    return runPoolTransaction(options.pool, coordinator, txReq)
+  }
+
+  if (req.method === 'getRevision') {
+    const presentationId = String(params.presentationId ?? '')
+    return { revision: coordinator.getRevision(presentationId) }
+  }
+
+  if (req.method === 'bumpRevision') {
+    const presentationId = String(params.presentationId ?? '')
+    return { revision: coordinator.bumpRevision(presentationId) }
+  }
+
+  if (req.method === 'shutdown') {
+    if (options.onShutdownRequested) {
+      setImmediate(options.onShutdownRequested)
+    }
+    return { stopping: true }
+  }
+
+  throw new Error(`Unknown IPC method: ${String(req.method)}`)
 }
 
-export async function ipcCall<T = unknown>(
+// ---------------------------------------------------------------------------
+// Low-level IPC RPC caller (with strict endpoint validation & CommandOutcomeError)
+// ---------------------------------------------------------------------------
+
+export async function callDaemonIpc(
   socketPath: string,
   method: IpcRequest['method'],
   params?: Record<string, unknown>,
-  options?: { timeoutMs?: number; protocolVersion?: number },
-): Promise<T> {
-  if (existsSync(socketPath)) {
-    assertOwnedByCurrentUser(socketPath)
-  }
-  const timeoutMs = options?.timeoutMs ?? 35_000
-  const protocolVersion = options?.protocolVersion ?? DAEMON_PROTOCOL_VERSION
-  const id = randomUUID()
+  options?: { timeoutMs?: number; protocolVersion?: number; clientVersion?: string; mutating?: boolean },
+): Promise<unknown> {
+  const absSocket = resolve(socketPath)
+  validateSocketEndpoint(absSocket)
 
-  return new Promise<T>((resolve, reject) => {
-    const sock = createConnection(socketPath)
+  const timeoutMs = options?.timeoutMs ?? 30_000
+  const protocolVersion = options?.protocolVersion ?? DAEMON_PROTOCOL_VERSION
+  const clientVersion = options?.clientVersion ?? '0.6.0'
+  const isMutating = options?.mutating === true
+
+  return new Promise<unknown>((resolvePromise, rejectPromise) => {
+    const id = randomUUID()
+    const socket = createConnection(absSocket)
+    let settled = false
+    let dispatched = false
+    const decoder = new StringDecoder('utf8')
     let buf = ''
+
+    const finish = (err: Error | null, value?: unknown) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      socket.destroy()
+      if (err) rejectPromise(err)
+      else resolvePromise(value)
+    }
+
+    const transportFailure = (reason: string): Error => {
+      if (isMutating && dispatched) {
+        return new CommandOutcomeError('unknown', `IPC transport failed after mutating dispatch: ${reason}`)
+      }
+      return new CommandOutcomeError('never-started', `IPC transport failed: ${reason}`)
+    }
+
     const timer = setTimeout(() => {
-      sock.destroy()
-      reject(new Error(`Daemon IPC timeout after ${timeoutMs}ms (${method})`))
+      finish(transportFailure(`Daemon IPC timeout after ${timeoutMs}ms (${method})`))
     }, timeoutMs)
 
-    sock.once('error', (err) => {
-      clearTimeout(timer)
-      reject(err)
+    socket.once('error', (err) => finish(transportFailure(err.message)))
+    socket.once('close', () => {
+      if (!settled) finish(transportFailure('Daemon closed IPC socket unexpectedly'))
     })
 
-    sock.once('connect', () => {
-      const req: IpcRequest = { id, protocolVersion, method, ...(params ? { params } : {}) }
-      sock.write(`${JSON.stringify(req)}\n`)
+    socket.once('connect', () => {
+      const req: IpcRequest = {
+        id,
+        protocolVersion,
+        clientVersion,
+        method,
+        ...(params ? { params } : {}),
+      }
+      dispatched = true
+      socket.write(`${JSON.stringify(req)}\n`)
     })
 
-    sock.on('data', (chunk: Buffer) => {
-      buf += chunk.toString('utf8')
+    socket.on('data', (chunk: Buffer) => {
+      buf += decoder.write(chunk)
       const nl = buf.indexOf('\n')
       if (nl === -1) return
       const line = buf.slice(0, nl).trim()
-      clearTimeout(timer)
-      sock.destroy()
       try {
         const res = JSON.parse(line) as IpcResponse
-        if (res.ok) resolve(res.data as T)
-        else reject(new Error(res.error || 'Daemon IPC error'))
+        if (res.ok) {
+          finish(null, res.result)
+        } else {
+          const parsedErr = IpcErrorEnvelopeSchema.safeParse(res.error)
+          finish(
+            parsedErr.success
+              ? deserializeIpcError(parsedErr.data)
+              : new Error(typeof res.error === 'string' ? res.error : 'Daemon IPC error'),
+          )
+        }
       } catch (err) {
-        reject(err instanceof Error ? err : new Error(String(err)))
+        finish(err instanceof Error ? err : new Error(String(err)))
       }
     })
   })
 }
 
-/**
- * Atomically ensure a single shared daemon is running for `socketPath`.
- * Concurrent callers race on an exclusive lockfile so only one daemon spawns.
- */
+export async function probeDaemon(
+  socketPath = defaultDaemonSocketPath(),
+  timeoutMs = 1_000,
+): Promise<DaemonInfo | null> {
+  if (!existsSync(socketPath)) return null
+  try {
+    validateSocketEndpoint(socketPath)
+    const res = (await callDaemonIpc(socketPath, 'ping', undefined, { timeoutMs })) as DaemonInfo
+    return res
+  } catch {
+    return null
+  }
+}
+
+export async function stopDaemon(socketPath = defaultDaemonSocketPath()): Promise<boolean> {
+  if (!existsSync(socketPath)) return false
+  try {
+    await callDaemonIpc(socketPath, 'shutdown', undefined, { timeoutMs: 2_000 })
+    return true
+  } catch {
+    return false
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Atomic single-winner daemon auto-spawn (O_CREAT | O_EXCL lockfile + PID check)
+// ---------------------------------------------------------------------------
+
+interface StartupLockPayload {
+  pid: number
+  nonce: string
+  createdAt: number
+}
+
+function tryAcquireStartupLock(lockPath: string): { acquired: boolean; nonce?: string } {
+  const nonce = randomUUID()
+  const payload: StartupLockPayload = { pid: process.pid, nonce, createdAt: Date.now() }
+  const attemptOpen = (): boolean => {
+    try {
+      const fd = openSync(lockPath, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600)
+      try {
+        writeSync(fd, JSON.stringify(payload))
+      } finally {
+        closeSync(fd)
+      }
+      return true
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'EEXIST') return false
+      throw err
+    }
+  }
+
+  if (attemptOpen()) return { acquired: true, nonce }
+
+  // Inspect existing lock: ONLY reclaim if the owning PID is genuinely dead (or malformed + old)
+  try {
+    const st = lstatSync(lockPath)
+    if (st.isSymbolicLink() || !st.isFile()) {
+      throw new Error(`UNSAFE_LOCKFILE: "${lockPath}" is not a regular file`)
+    }
+    const raw = readFileSync(lockPath, 'utf8')
+    let parsed: Partial<StartupLockPayload> | null = null
+    try {
+      parsed = JSON.parse(raw) as Partial<StartupLockPayload>
+    } catch {
+      parsed = null
+    }
+    const ownerAlive = typeof parsed?.pid === 'number' ? isPidAlive(parsed.pid) : false
+    const ageMs = Date.now() - st.mtimeMs
+    if (!ownerAlive && ageMs > 500) {
+      rmSync(lockPath, { force: true })
+      if (attemptOpen()) return { acquired: true, nonce }
+    }
+  } catch {
+    // Another waiter may have raced us — fall through as waiter
+  }
+  return { acquired: false }
+}
+
+function releaseOwnStartupLock(lockPath: string, nonce: string): void {
+  try {
+    const raw = readFileSync(lockPath, 'utf8')
+    const parsed = JSON.parse(raw) as Partial<StartupLockPayload>
+    if (parsed.nonce === nonce) {
+      rmSync(lockPath, { force: true })
+    }
+  } catch {
+    // Already removed
+  }
+}
+
 export async function ensureDaemonRunning(options: {
-  socketPath?: string
-  serverEntryPath: string
-  extraArgs?: string[]
+  runtimeDir?: string
+  spawnCommand: string
+  spawnArgs: string[]
   env?: NodeJS.ProcessEnv
   waitTimeoutMs?: number
 }): Promise<DaemonInfo> {
-  const socketPath = options.socketPath ?? defaultSocketPath()
-  const dir = dirname(socketPath)
-  ensureSecureRuntimeDir(dir)
-
-  // Fast path: daemon already healthy
-  if (await probeUnixSocket(socketPath)) {
-    return ipcCall<DaemonInfo>(socketPath, 'hello')
-  }
-
-  const lockPath = `${socketPath}.spawn.lock`
-  let acquiredLock = false
-  try {
-    const fd = openSync(lockPath, 'wx', 0o600)
-    writeFileSync(fd, String(process.pid))
-    closeSync(fd)
-    acquiredLock = true
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code
-    if (code !== 'EEXIST') throw err
-    // Check for stale lock (>15s old)
-    try {
-      const st = lstatSync(lockPath)
-      if (Date.now() - st.mtimeMs > 15_000) {
-        rmSync(lockPath, { force: true })
-        const fd = openSync(lockPath, 'wx', 0o600)
-        writeFileSync(fd, String(process.pid))
-        closeSync(fd)
-        acquiredLock = true
-      }
-    } catch {}
-  }
-
+  const runtimeDir = ensureRuntimeDir(options.runtimeDir ?? defaultRuntimeDir())
+  const socketPath = defaultDaemonSocketPath(runtimeDir)
   const waitTimeoutMs = options.waitTimeoutMs ?? 8_000
-  const deadline = Date.now() + waitTimeoutMs
 
-  try {
-    if (acquiredLock) {
-      // Double-check after winning lock
-      if (!(await probeUnixSocket(socketPath))) {
-        const nodeArgs = options.serverEntryPath.endsWith('.ts')
-          ? ['--experimental-strip-types', options.serverEntryPath, '--daemon', ...(options.extraArgs ?? [])]
-          : [options.serverEntryPath, '--daemon', ...(options.extraArgs ?? [])]
+  const existing = await probeDaemon(socketPath, 500)
+  if (existing) return existing
 
-        const child = spawn(process.execPath, nodeArgs, {
-          detached: true,
-          stdio: 'ignore',
-          env: {
-            ...process.env,
-            ...options.env,
-            POWERPOINT_MCP_SOCKET: socketPath,
-          },
-        })
-        child.unref()
+  const lockPath = join(runtimeDir, 'daemon.lock')
+  const lock = tryAcquireStartupLock(lockPath)
+
+  if (lock.acquired && lock.nonce) {
+    let spawnError: Error | null = null
+    try {
+      // Double-check after winning the lock in case another winner just finished
+      const raced = await probeDaemon(socketPath, 500)
+      if (raced) return raced
+
+      // Clean up dead socket atomically while holding the exclusive startup lock
+      if (existsSync(socketPath)) {
+        const st = lstatSync(socketPath)
+        if (!st.isSymbolicLink() && st.isSocket()) {
+          rmSync(socketPath, { force: true })
+        }
       }
-    }
 
-    while (Date.now() < deadline) {
-      if (await probeUnixSocket(socketPath, 300)) {
-        return await ipcCall<DaemonInfo>(socketPath, 'hello', undefined, { timeoutMs: 3_000 })
+      const child = spawn(options.spawnCommand, options.spawnArgs, {
+        detached: true,
+        stdio: 'ignore',
+        env: { ...process.env, ...options.env, POWERPOINT_MCP_RUNTIME_DIR: runtimeDir },
+      })
+      child.once('error', (err) => {
+        spawnError = err
+      })
+      child.unref()
+
+      const deadline = Date.now() + waitTimeoutMs
+      while (Date.now() < deadline) {
+        if (spawnError) throw spawnError
+        const info = await probeDaemon(socketPath, 300)
+        if (info) return info
+        await new Promise((r) => setTimeout(r, 100))
       }
-      await new Promise((r) => setTimeout(r, 100))
-    }
-
-    throw new Error(
-      `DAEMON_START_TIMEOUT: Bridge daemon did not become ready at ${socketPath} within ${waitTimeoutMs}ms`,
-    )
-  } finally {
-    if (acquiredLock) {
-      try {
-        const ownerPid = readFileSync(lockPath, 'utf8').trim()
-        if (ownerPid === String(process.pid)) rmSync(lockPath, { force: true })
-      } catch {}
+      throw new Error(
+        `DAEMON_START_TIMEOUT: Bridge daemon did not become ready at ${socketPath} within ${waitTimeoutMs}ms`,
+      )
+    } finally {
+      releaseOwnStartupLock(lockPath, lock.nonce)
     }
   }
+
+  // Wait for the winner holding the lock to finish booting the daemon
+  const deadline = Date.now() + waitTimeoutMs
+  while (Date.now() < deadline) {
+    const info = await probeDaemon(socketPath, 300)
+    if (info) return info
+    await new Promise((r) => setTimeout(r, 100))
+  }
+  throw new Error(
+    `DAEMON_START_TIMEOUT: Shared bridge daemon did not become ready at ${socketPath} within ${waitTimeoutMs}ms`,
+  )
 }
+
+// ---------------------------------------------------------------------------
+// DaemonBridgeClient (thin MCP session client talking to shared daemon via IPC)
+// ---------------------------------------------------------------------------
 
 export class DaemonBridgeClient implements BridgeClient {
   readonly mode = 'daemon' as const
   private socketPath: string
-  private coordinator = new PresentationCoordinator()
+  private clientVersion: string
+  private localFallbackCoordinator = new PresentationCoordinator()
 
-  constructor(socketPath = defaultSocketPath()) {
-    this.socketPath = socketPath
-  }
-
-  async getDaemonInfo(): Promise<DaemonInfo | null> {
-    try {
-      return await ipcCall<DaemonInfo>(this.socketPath, 'hello', undefined, { timeoutMs: 2_000 })
-    } catch {
-      return null
-    }
+  constructor(socketPath = defaultDaemonSocketPath(), clientVersion = '0.6.0') {
+    this.socketPath = resolve(socketPath)
+    this.clientVersion = clientVersion
   }
 
   async listPresentations(): Promise<PresentationSummary[]> {
-    return ipcCall<PresentationSummary[]>(this.socketPath, 'listPresentations')
+    return (await callDaemonIpc(this.socketPath, 'listPresentations', undefined, {
+      clientVersion: this.clientVersion,
+    })) as PresentationSummary[]
   }
 
   async sendCommand(
@@ -532,30 +888,72 @@ export class DaemonBridgeClient implements BridgeClient {
     params: Record<string, unknown>,
     presentationId?: string,
     timeoutMs?: number,
-  ): Promise<{ presentationId: string; data: unknown }> {
-    return ipcCall<{ presentationId: string; data: unknown }>(
+  ): Promise<{ data: unknown; presentationId: string; revision: number }> {
+    return (await callDaemonIpc(
       this.socketPath,
       'sendCommand',
-      { action, params, presentationId, timeoutMs },
-      { timeoutMs: (timeoutMs ?? 30_000) + 5_000 },
-    )
+      {
+        action,
+        params,
+        ...(presentationId ? { presentationId } : {}),
+        ...(timeoutMs ? { timeoutMs } : {}),
+      },
+      { timeoutMs: (timeoutMs ?? 30_000) + 5_000, clientVersion: this.clientVersion },
+    )) as { data: unknown; presentationId: string; revision: number }
+  }
+
+  async executeTransaction(req: TransactionRequest): Promise<TransactionResult> {
+    return (await callDaemonIpc(
+      this.socketPath,
+      'executeTransaction',
+      {
+        action: req.action,
+        params: req.params,
+        ...(req.presentationId ? { presentationId: req.presentationId } : {}),
+        ...(req.expectedRevision !== undefined ? { expectedRevision: req.expectedRevision } : {}),
+        mutating: req.mutating !== false,
+        ...(req.timeoutMs ? { timeoutMs: req.timeoutMs } : {}),
+      },
+      {
+        timeoutMs: (req.timeoutMs ?? 30_000) + 5_000,
+        clientVersion: this.clientVersion,
+        mutating: req.mutating !== false,
+      },
+    )) as TransactionResult
   }
 
   async getRevision(presentationId: string): Promise<number> {
-    return ipcCall<number>(this.socketPath, 'getRevision', { presentationId })
+    const res = (await callDaemonIpc(
+      this.socketPath,
+      'getRevision',
+      { presentationId },
+      { clientVersion: this.clientVersion },
+    )) as { revision: number }
+    return res.revision
   }
 
   async bumpRevision(presentationId: string): Promise<number> {
-    return ipcCall<number>(this.socketPath, 'bumpRevision', { presentationId })
+    const res = (await callDaemonIpc(
+      this.socketPath,
+      'bumpRevision',
+      { presentationId },
+      { clientVersion: this.clientVersion, mutating: true },
+    )) as { revision: number }
+    return res.revision
   }
 
   withPresentationLock<T>(presentationId: string, fn: () => Promise<T>): Promise<T> {
-    return this.coordinator.withLock(presentationId, fn)
+    // Note: cross-client mutation locking is enforced daemon-side via executeTransaction().
+    return this.localFallbackCoordinator.withPresentationLock(presentationId, fn)
+  }
+
+  async getDaemonInfo(): Promise<DaemonInfo | null> {
+    return probeDaemon(this.socketPath, 1_000)
   }
 }
 
 // ---------------------------------------------------------------------------
-// 5-Layer Diagnostics Engine (`deck_status`)
+// 5-Layer Diagnostics (`deck_status`) — ALWAYS emits all 5 layers (P2-15)
 // ---------------------------------------------------------------------------
 
 export interface DiagnosticLayer {
@@ -632,27 +1030,32 @@ export async function diagnoseBridgeStatus(options: {
   }
 
   // Layer 3: Add-in WebSocket connection
+  let queryFailed = false
   if (daemonHealthy) {
     try {
       presentations = await options.bridge.listPresentations()
     } catch (err) {
+      queryFailed = true
       layers.push({
         layer: 'addin',
         status: 'error',
         detail: `Failed to query bridge connections: ${err instanceof Error ? err.message : String(err)}`,
         fix: 'Restart the bridge daemon with `--daemon-stop` and retry.',
       })
-      return {
-        healthy: false,
-        serverVersion: options.serverVersion,
-        nodeVersion: process.versions.node,
-        transportMode: options.transportMode,
-        layers,
-        presentations: [],
-        nextAction: layers[layers.length - 1]!.fix,
-      }
+      layers.push({
+        layer: 'powerpoint',
+        status: 'error',
+        detail: 'Skipped — could not query add-in connections.',
+      })
+      layers.push({
+        layer: 'deck',
+        status: 'error',
+        detail: 'No live presentations reachable.',
+      })
     }
   }
+
+  let capabilities: Record<string, boolean> | undefined
 
   if (!daemonHealthy) {
     layers.push({
@@ -671,7 +1074,7 @@ export async function diagnoseBridgeStatus(options: {
       detail:
         'No live presentations available (offline .pptx targets still work via deck_read/deck_render/deck_check).',
     })
-  } else if (presentations.length === 0) {
+  } else if (!queryFailed && presentations.length === 0) {
     layers.push({
       layer: 'addin',
       status: 'error',
@@ -688,19 +1091,22 @@ export async function diagnoseBridgeStatus(options: {
       status: 'warn',
       detail: '0 live presentations connected.',
     })
-  } else {
-    const aliveCount = presentations.filter((p) => p.alive).length
+  } else if (!queryFailed) {
+    const alivePresentations = presentations.filter((p) => p.alive && p.ready)
     layers.push({
       layer: 'addin',
-      status: aliveCount > 0 ? 'ok' : 'warn',
-      detail: `${presentations.length} add-in connection(s) (${aliveCount} alive)`,
+      status: alivePresentations.length > 0 ? 'ok' : 'error',
+      detail: `${presentations.length} add-in connection(s) (${alivePresentations.length} alive and ready)`,
+      ...(alivePresentations.length === 0
+        ? { fix: 'Reload the PowerPoint MCP taskpane add-in; existing connection appears stale.' }
+        : {}),
     })
 
     // Layer 4: PowerPoint host & capabilities
-    let capabilities: Record<string, boolean> | undefined
-    if (options.probeCapabilities !== false) {
+    const probeTarget = alivePresentations[0]
+    if (options.probeCapabilities !== false && probeTarget) {
       try {
-        const res = await options.bridge.sendCommand('getCapabilities', {}, presentations[0]!.presentationId, 5_000)
+        const res = await options.bridge.sendCommand('getCapabilities', {}, probeTarget.presentationId, 5_000)
         if (res.data && typeof res.data === 'object') {
           capabilities = res.data as Record<string, boolean>
         }
@@ -717,13 +1123,18 @@ export async function diagnoseBridgeStatus(options: {
             : 'Office.js host responsive',
         })
       } catch {
-        // Fallback: older add-in without getCapabilities — still mark warn with detail
         layers.push({
           layer: 'powerpoint',
           status: 'warn',
           detail: 'Connected add-in did not answer getCapabilities (legacy add-in or standalone browser mode).',
         })
       }
+    } else if (!probeTarget) {
+      layers.push({
+        layer: 'powerpoint',
+        status: 'error',
+        detail: 'No alive add-in connection available to probe Office.js host.',
+      })
     } else {
       layers.push({
         layer: 'powerpoint',
@@ -732,25 +1143,15 @@ export async function diagnoseBridgeStatus(options: {
       })
     }
 
-    // Layer 5: Deck
+    // Layer 5: Deck (based on actual alive & ready presentations!)
     layers.push({
       layer: 'deck',
-      status: 'ok',
-      detail: `${presentations.length} presentation(s) ready: ${presentations.map((p) => p.presentationId).join(', ')}`,
+      status: alivePresentations.length > 0 ? 'ok' : 'error',
+      detail:
+        alivePresentations.length > 0
+          ? `${alivePresentations.length} presentation(s) ready: ${alivePresentations.map((p) => p.presentationId).join(', ')}`
+          : `0 alive presentations ready (${presentations.length} stale connection(s))`,
     })
-
-    const hasError = layers.some((l) => l.status === 'error')
-    const firstFix = layers.find((l) => l.status === 'error')?.fix ?? layers.find((l) => l.status === 'warn')?.fix
-    return {
-      healthy: !hasError,
-      serverVersion: options.serverVersion,
-      nodeVersion: process.versions.node,
-      transportMode: options.transportMode,
-      layers,
-      presentations,
-      ...(capabilities ? { capabilities } : {}),
-      ...(firstFix ? { nextAction: firstFix } : {}),
-    }
   }
 
   const hasError = layers.some((l) => l.status === 'error')
@@ -762,6 +1163,7 @@ export async function diagnoseBridgeStatus(options: {
     transportMode: options.transportMode,
     layers,
     presentations,
+    ...(capabilities ? { capabilities } : {}),
     ...(firstFix ? { nextAction: firstFix } : {}),
   }
 }

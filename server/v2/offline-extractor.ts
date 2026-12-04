@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
 import { DOMParser, type Document, type Element } from '@xmldom/xmldom'
 import JSZip from 'jszip'
-import { extractLayoutsFromZip, resolveOrderedSlidePaths } from '../xml-helpers.ts'
+import { extractLayoutsFromZip } from '../xml-helpers.ts'
 import {
   type Bounds,
   type ChartSummary,
@@ -29,6 +29,7 @@ const NS_C = 'http://schemas.openxmlformats.org/drawingml/2006/chart'
 const NS_R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
 const NS_RELS = 'http://schemas.openxmlformats.org/package/2006/relationships'
 
+const REL_TYPE_SLIDE = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide'
 const REL_TYPE_LAYOUT = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout'
 const REL_TYPE_MASTER = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster'
 const REL_TYPE_THEME = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme'
@@ -38,6 +39,27 @@ const REL_TYPE_CHART = 'http://schemas.openxmlformats.org/officeDocument/2006/re
 const EMU_PER_PT = 12_700
 const MAX_ZIP_ENTRIES = 2_000
 const MAX_ZIP_UNCOMPRESSED_BYTES = 100 * 1024 * 1024 // 100 MiB
+
+const SUPPORTED_CHART_TYPES = new Set([
+  'barChart',
+  'bar3DChart',
+  'lineChart',
+  'line3DChart',
+  'pieChart',
+  'pie3DChart',
+  'doughnutChart',
+  'areaChart',
+  'area3DChart',
+  'scatterChart',
+])
+
+export function parseOoxmlBool(val: string | null | undefined): boolean | undefined {
+  if (val === null || val === undefined || val === '') return undefined
+  const lower = val.trim().toLowerCase()
+  if (lower === '1' || lower === 'true') return true
+  if (lower === '0' || lower === 'false') return false
+  return undefined
+}
 
 function emuToPt(emu: number): number {
   return Math.round((emu / EMU_PER_PT) * 100) / 100
@@ -73,6 +95,7 @@ interface RelEntry {
   id: string
   type: string
   target: string
+  targetMode?: string
 }
 
 async function readRels(zip: JSZip, partPath: string, parser: DOMParser): Promise<RelEntry[]> {
@@ -87,11 +110,58 @@ async function readRels(zip: JSZip, partPath: string, parser: DOMParser): Promis
     const id = el.getAttribute('Id') ?? ''
     const type = el.getAttribute('Type') ?? ''
     const target = el.getAttribute('Target') ?? ''
+    const targetMode = el.getAttribute('TargetMode') ?? undefined
     if (id && target) {
-      out.push({ id, type, target: normalizeTargetPath(partPath, target) })
+      out.push({
+        id,
+        type,
+        target: targetMode === 'External' ? target : normalizeTargetPath(partPath, target),
+        ...(targetMode ? { targetMode } : {}),
+      })
     }
   }
   return out
+}
+
+function normalizeZipEntryName(name: string): string {
+  const cleaned = name.replace(/\\/g, '/')
+  if (cleaned.startsWith('/') || /^[A-Za-z]:/.test(cleaned)) {
+    throw new Error(`Invalid absolute ZIP entry path: "${name}"`)
+  }
+  const parts = cleaned.split('/')
+  for (const part of parts) {
+    if (part === '..') {
+      throw new Error(`Invalid path traversal in ZIP entry: "${name}"`)
+    }
+  }
+  return parts.filter((p) => p !== '' && p !== '.').join('/')
+}
+
+async function streamCountBytesWithLimit(entry: JSZip.JSZipObject, remainingBytes: number): Promise<number> {
+  return new Promise<number>((resolve, reject) => {
+    const stream = entry.nodeStream('nodebuffer')
+    let bytes = 0
+    let settled = false
+    const fail = (err: Error) => {
+      if (settled) return
+      settled = true
+      ;(stream as NodeJS.ReadableStream & { destroy?: () => void }).destroy?.()
+      reject(err)
+    }
+    stream.on('data', (chunk: Buffer) => {
+      bytes += chunk.byteLength
+      if (bytes > remainingBytes) {
+        fail(new Error(`PPTX exceeds maximum uncompressed size (> ${MAX_ZIP_UNCOMPRESSED_BYTES} bytes)`))
+      }
+    })
+    stream.on('error', (err: Error) => fail(err))
+    stream.on('end', () => {
+      if (!settled) {
+        settled = true
+        resolve(bytes)
+      }
+    })
+  })
 }
 
 export async function validateZipLimits(zip: JSZip): Promise<void> {
@@ -99,25 +169,58 @@ export async function validateZipLimits(zip: JSZip): Promise<void> {
   if (entries.length > MAX_ZIP_ENTRIES) {
     throw new Error(`PPTX exceeds maximum entry count (${entries.length} > ${MAX_ZIP_ENTRIES})`)
   }
+  const seenNormalized = new Set<string>()
   let totalBytes = 0
   for (const entry of entries) {
-    const data = await entry.async('uint8array')
-    totalBytes += data.byteLength
-    if (totalBytes > MAX_ZIP_UNCOMPRESSED_BYTES) {
-      throw new Error(`PPTX exceeds maximum uncompressed size (> ${MAX_ZIP_UNCOMPRESSED_BYTES} bytes)`)
+    const normalized = normalizeZipEntryName(entry.name)
+    if (seenNormalized.has(normalized)) {
+      throw new Error(`PPTX contains duplicate normalized ZIP entry path: "${normalized}"`)
     }
+    seenNormalized.add(normalized)
+    const remaining = MAX_ZIP_UNCOMPRESSED_BYTES - totalBytes
+    const entryBytes = await streamCountBytesWithLimit(entry, remaining)
+    totalBytes += entryBytes
   }
 }
 
-function parseColorMap(masterDoc: Document): Record<string, string> {
-  const map = { ...DEFAULT_COLOR_MAP }
-  const clrMap = masterDoc.getElementsByTagNameNS(NS_P, 'clrMap')[0]
-  if (!clrMap) return map
+function parseColorMapElement(el: Element | undefined, baseMap: Record<string, string>): Record<string, string> {
+  const map = { ...baseMap }
+  if (!el) return map
   for (const key of Object.keys(DEFAULT_COLOR_MAP)) {
-    const val = clrMap.getAttribute(key)
+    const val = el.getAttribute(key)
     if (val) map[key] = val
   }
   return map
+}
+
+function parseColorMap(masterDoc: Document): Record<string, string> {
+  const clrMap = masterDoc.getElementsByTagNameNS(NS_P, 'clrMap')[0]
+  return parseColorMapElement(clrMap, DEFAULT_COLOR_MAP)
+}
+
+function applyColorMapOverride(doc: Document | null, baseMap: Record<string, string>): Record<string, string> {
+  if (!doc) return baseMap
+  const ovr = doc.getElementsByTagNameNS(NS_P, 'clrMapOvr')[0]
+  if (!ovr) return baseMap
+  const overrideMapping = ovr.getElementsByTagNameNS(NS_A, 'overrideClrMapping')[0]
+  if (!overrideMapping) return baseMap
+  return parseColorMapElement(overrideMapping, baseMap)
+}
+
+interface ParsedThemeBundle {
+  theme: ResolvedTheme
+  fillStyleElements: Element[]
+  bgFillStyleElements: Element[]
+}
+
+function getDirectElementChildren(parent: Element | undefined): Element[] {
+  if (!parent) return []
+  const out: Element[] = []
+  for (let i = 0; i < parent.childNodes.length; i++) {
+    const child = parent.childNodes[i] as Element
+    if (child.nodeType === 1) out.push(child)
+  }
+  return out
 }
 
 function parseThemeXml(
@@ -125,7 +228,7 @@ function parseThemeXml(
   masterIndex: number,
   colorMap: Record<string, string>,
   parser: DOMParser,
-): ResolvedTheme {
+): ParsedThemeBundle {
   const doc = parser.parseFromString(themeXml, 'text/xml')
   const clrScheme = doc.getElementsByTagNameNS(NS_A, 'clrScheme')[0]
   const colors: Record<string, string> = { ...DEFAULT_THEME.colors }
@@ -143,33 +246,52 @@ function parseThemeXml(
   const majorLatin = fontScheme?.getElementsByTagNameNS(NS_A, 'majorFont')[0]?.getElementsByTagNameNS(NS_A, 'latin')[0]
   const minorLatin = fontScheme?.getElementsByTagNameNS(NS_A, 'minorFont')[0]?.getElementsByTagNameNS(NS_A, 'latin')[0]
 
+  const fmtScheme = doc.getElementsByTagNameNS(NS_A, 'fmtScheme')[0]
+  const fillStyleLst = fmtScheme?.getElementsByTagNameNS(NS_A, 'fillStyleLst')[0]
+  const bgFillStyleLst = fmtScheme?.getElementsByTagNameNS(NS_A, 'bgFillStyleLst')[0]
+
   return {
-    name: clrScheme?.getAttribute('name') ?? 'Office Theme',
-    masterIndex,
-    colors,
-    colorMap,
-    fonts: {
-      major: majorLatin?.getAttribute('typeface') || DEFAULT_THEME.fonts.major,
-      minor: minorLatin?.getAttribute('typeface') || DEFAULT_THEME.fonts.minor,
+    theme: {
+      name: clrScheme?.getAttribute('name') ?? 'Office Theme',
+      masterIndex,
+      colors,
+      colorMap,
+      fonts: {
+        major: majorLatin?.getAttribute('typeface') || DEFAULT_THEME.fonts.major,
+        minor: minorLatin?.getAttribute('typeface') || DEFAULT_THEME.fonts.minor,
+      },
     },
+    fillStyleElements: getDirectElementChildren(fillStyleLst),
+    bgFillStyleElements: getDirectElementChildren(bgFillStyleLst),
   }
 }
 
-function parseFillElement(container: Element | undefined, theme: ResolvedTheme): ResolvedFill {
+function parseFillElement(
+  container: Element | undefined,
+  theme: ResolvedTheme,
+  placeholderColorHex?: string,
+): ResolvedFill {
   if (!container) return { kind: 'inherited' }
 
-  for (let i = 0; i < container.childNodes.length; i++) {
-    const child = container.childNodes[i] as Element
-    if (child.nodeType !== 1) continue
+  const children =
+    container.localName === 'noFill' ||
+    container.localName === 'solidFill' ||
+    container.localName === 'gradFill' ||
+    container.localName === 'blipFill' ||
+    container.localName === 'pattFill'
+      ? [container]
+      : getDirectElementChildren(container)
+
+  for (const child of children) {
     if (child.localName === 'noFill') return { kind: 'none' }
     if (child.localName === 'solidFill') {
-      return { kind: 'solid', color: resolveColorElement(child, theme) }
+      return { kind: 'solid', color: resolveColorElement(child, theme, placeholderColorHex) }
     }
     if (child.localName === 'gradFill') {
       const firstStop = child.getElementsByTagNameNS(NS_A, 'gs')[0]
       return {
         kind: 'gradient',
-        ...(firstStop ? { resolvedColor: resolveColorElement(firstStop, theme) } : {}),
+        ...(firstStop ? { resolvedColor: resolveColorElement(firstStop, theme, placeholderColorHex) } : {}),
       }
     }
     if (child.localName === 'blipFill') return { kind: 'picture' }
@@ -177,21 +299,35 @@ function parseFillElement(container: Element | undefined, theme: ResolvedTheme):
       const fgClr = child.getElementsByTagNameNS(NS_A, 'fgClr')[0]
       return {
         kind: 'pattern',
-        ...(fgClr ? { resolvedColor: resolveColorElement(fgClr, theme) } : {}),
+        ...(fgClr ? { resolvedColor: resolveColorElement(fgClr, theme, placeholderColorHex) } : {}),
       }
     }
   }
   return { kind: 'inherited' }
 }
 
-function parseBackground(doc: Document | null, theme: ResolvedTheme): ResolvedFill {
+function parseBackground(doc: Document | null, theme: ResolvedTheme, themeBundle?: ParsedThemeBundle): ResolvedFill {
   if (!doc) return { kind: 'inherited' }
   const bg = doc.getElementsByTagNameNS(NS_P, 'bg')[0]
   if (!bg) return { kind: 'inherited' }
   const bgPr = bg.getElementsByTagNameNS(NS_P, 'bgPr')[0]
   if (bgPr) return parseFillElement(bgPr, theme)
   const bgRef = bg.getElementsByTagNameNS(NS_P, 'bgRef')[0]
-  if (bgRef) return { kind: 'solid', color: resolveColorElement(bgRef, theme) }
+  if (bgRef) {
+    const idx = Number.parseInt(bgRef.getAttribute('idx') ?? '0', 10)
+    const refColor = resolveColorElement(bgRef, theme)
+    const phHex = refColor.status === 'resolved' ? refColor.hex : undefined
+    let styleEl: Element | undefined
+    if (idx >= 1001 && themeBundle) {
+      styleEl = themeBundle.bgFillStyleElements[idx - 1001]
+    } else if (idx >= 1 && idx <= 999 && themeBundle) {
+      styleEl = themeBundle.fillStyleElements[idx - 1]
+    }
+    if (styleEl) {
+      return parseFillElement(styleEl, theme, phHex)
+    }
+    return { kind: 'unknown', reason: `Unresolved bgRef idx="${idx}"` }
+  }
   return { kind: 'inherited' }
 }
 
@@ -200,6 +336,156 @@ function resolveFontTypeface(raw: string | null | undefined, theme: ResolvedThem
   if (raw === '+mj-lt' || raw === '+mj-ea' || raw === '+mj-cs') return theme.fonts.major
   if (raw === '+mn-lt' || raw === '+mn-ea' || raw === '+mn-cs') return theme.fonts.minor
   return raw
+}
+
+interface TextStyleProps {
+  fontSizePt?: number
+  fontFamily?: string
+  bold?: boolean
+  italic?: boolean
+  color?: ResolvedColor
+}
+
+function extractRunStyleProps(rPr: Element | undefined, theme: ResolvedTheme): TextStyleProps {
+  if (!rPr) return {}
+  const out: TextStyleProps = {}
+  const szAttr = rPr.getAttribute('sz')
+  if (szAttr) {
+    const sz = Number.parseInt(szAttr, 10)
+    if (Number.isFinite(sz) && sz > 0) out.fontSizePt = sz / 100
+  }
+  const latin = rPr.getElementsByTagNameNS(NS_A, 'latin')[0]?.getAttribute('typeface')
+  const fontFamily = resolveFontTypeface(latin, theme)
+  if (fontFamily) out.fontFamily = fontFamily
+  const b = parseOoxmlBool(rPr.getAttribute('b'))
+  if (b !== undefined) out.bold = b
+  const it = parseOoxmlBool(rPr.getAttribute('i'))
+  if (it !== undefined) out.italic = it
+  const solidFill = rPr.getElementsByTagNameNS(NS_A, 'solidFill')[0]
+  if (solidFill) out.color = resolveColorElement(solidFill, theme)
+  return out
+}
+
+function extractLevelStyleFromContainer(
+  container: Element | undefined,
+  level: number,
+  theme: ResolvedTheme,
+): TextStyleProps {
+  if (!container) return {}
+  const clamped = Math.max(0, Math.min(8, level))
+  const lvlTag = `lvl${clamped + 1}pPr`
+  const lvlEl = container.getElementsByTagNameNS(NS_A, lvlTag)[0]
+  const defPPr = container.getElementsByTagNameNS(NS_A, 'defPPr')[0]
+  const defProps = extractRunStyleProps(defPPr?.getElementsByTagNameNS(NS_A, 'defRPr')[0], theme)
+  const lvlProps = extractRunStyleProps(lvlEl?.getElementsByTagNameNS(NS_A, 'defRPr')[0], theme)
+  return mergeTextStyles(defProps, lvlProps)
+}
+
+function mergeTextStyles(...layers: Array<TextStyleProps | undefined>): TextStyleProps {
+  const out: TextStyleProps = {}
+  for (const layer of layers) {
+    if (!layer) continue
+    if (layer.fontSizePt !== undefined) out.fontSizePt = layer.fontSizePt
+    if (layer.fontFamily !== undefined) out.fontFamily = layer.fontFamily
+    if (layer.bold !== undefined) out.bold = layer.bold
+    if (layer.italic !== undefined) out.italic = layer.italic
+    if (layer.color !== undefined) out.color = layer.color
+  }
+  return out
+}
+
+// 2D affine matrix: [a, b, c, d, tx, ty] mapping (x, y) -> (a*x + c*y + tx, b*x + d*y + ty)
+type Mat2D = [number, number, number, number, number, number]
+
+const IDENTITY_MAT: Mat2D = [1, 0, 0, 1, 0, 0]
+
+function matMul(m1: Mat2D, m2: Mat2D): Mat2D {
+  return [
+    m1[0] * m2[0] + m1[2] * m2[1],
+    m1[1] * m2[0] + m1[3] * m2[1],
+    m1[0] * m2[2] + m1[2] * m2[3],
+    m1[1] * m2[2] + m1[3] * m2[3],
+    m1[0] * m2[4] + m1[2] * m2[5] + m1[4],
+    m1[1] * m2[4] + m1[3] * m2[5] + m1[5],
+  ]
+}
+
+function applyPoint(m: Mat2D, x: number, y: number): [number, number] {
+  return [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]]
+}
+
+function buildGroupTransform(grpSpPr: Element | undefined): { mat: Mat2D; rotDeg: number } {
+  const xfrm = grpSpPr?.getElementsByTagNameNS(NS_A, 'xfrm')[0]
+  if (!xfrm) return { mat: IDENTITY_MAT, rotDeg: 0 }
+  const off = xfrm.getElementsByTagNameNS(NS_A, 'off')[0]
+  const ext = xfrm.getElementsByTagNameNS(NS_A, 'ext')[0]
+  const chOff = xfrm.getElementsByTagNameNS(NS_A, 'chOff')[0]
+  const chExt = xfrm.getElementsByTagNameNS(NS_A, 'chExt')[0]
+  if (!off || !ext || !chOff || !chExt) return { mat: IDENTITY_MAT, rotDeg: 0 }
+
+  const ox = emuToPt(Number(off.getAttribute('x') ?? 0))
+  const oy = emuToPt(Number(off.getAttribute('y') ?? 0))
+  const ow = emuToPt(Number(ext.getAttribute('cx') ?? 0))
+  const oh = emuToPt(Number(ext.getAttribute('cy') ?? 0))
+  const cx = emuToPt(Number(chOff.getAttribute('x') ?? 0))
+  const cy = emuToPt(Number(chOff.getAttribute('y') ?? 0))
+  const cw = emuToPt(Number(chExt.getAttribute('cx') ?? 0))
+  const ch = emuToPt(Number(chExt.getAttribute('cy') ?? 0))
+
+  const sx = cw > 0 ? ow / cw : 1
+  const sy = ch > 0 ? oh / ch : 1
+  const flipH = parseOoxmlBool(xfrm.getAttribute('flipH')) === true ? -1 : 1
+  const flipV = parseOoxmlBool(xfrm.getAttribute('flipV')) === true ? -1 : 1
+  const rotAttr = xfrm.getAttribute('rot')
+  const rotDeg = rotAttr ? Number.parseInt(rotAttr, 10) / 60_000 : 0
+  const rad = (rotDeg * Math.PI) / 180
+  const cos = Math.cos(rad)
+  const sin = Math.sin(rad)
+
+  // Map child space (chOff..chOff+chExt) -> centered local -> flip -> rotate -> group center (off + ext/2)
+  const tToOrigin: Mat2D = [1, 0, 0, 1, -(cx + cw / 2), -(cy + ch / 2)]
+  const tScaleFlip: Mat2D = [sx * flipH, 0, 0, sy * flipV, 0, 0]
+  const tRot: Mat2D = [cos, sin, -sin, cos, 0, 0]
+  const tToGroup: Mat2D = [1, 0, 0, 1, ox + ow / 2, oy + oh / 2]
+
+  const mat = matMul(tToGroup, matMul(tRot, matMul(tScaleFlip, tToOrigin)))
+  return { mat, rotDeg }
+}
+
+function transformChildBounds(
+  raw: Bounds,
+  childRotDeg: number,
+  groupMat: Mat2D,
+  groupRotDeg: number,
+): { bounds: Bounds; rotationDeg: number } {
+  if (
+    groupMat[0] === 1 &&
+    groupMat[1] === 0 &&
+    groupMat[2] === 0 &&
+    groupMat[3] === 1 &&
+    groupMat[4] === 0 &&
+    groupMat[5] === 0
+  ) {
+    return { bounds: raw, rotationDeg: Math.round(childRotDeg * 100) / 100 }
+  }
+  const centerX = raw.left + raw.width / 2
+  const centerY = raw.top + raw.height / 2
+  const [tcx, tcy] = applyPoint(groupMat, centerX, centerY)
+  // Scale factors along child X and Y axes from the linear part of groupMat
+  const scaleX = Math.hypot(groupMat[0], groupMat[1])
+  const scaleY = Math.hypot(groupMat[2], groupMat[3])
+  const w = Math.max(0, Math.round(raw.width * scaleX * 100) / 100)
+  const h = Math.max(0, Math.round(raw.height * scaleY * 100) / 100)
+  const totalRot = (((childRotDeg + groupRotDeg) % 360) + 360) % 360
+  return {
+    bounds: {
+      left: Math.round((tcx - w / 2) * 100) / 100,
+      top: Math.round((tcy - h / 2) * 100) / 100,
+      width: w,
+      height: h,
+    },
+    rotationDeg: Math.round(totalRot * 100) / 100,
+  }
 }
 
 function parseBounds(spPr: Element | undefined): { bounds?: Bounds; rotationDeg: number } {
@@ -215,6 +501,7 @@ function parseBounds(spPr: Element | undefined): { bounds?: Bounds; rotationDeg:
   const y = Number.parseInt(off.getAttribute('y') ?? '0', 10)
   const cx = Number.parseInt(ext.getAttribute('cx') ?? '0', 10)
   const cy = Number.parseInt(ext.getAttribute('cy') ?? '0', 10)
+  if (cx < 0 || cy < 0) return { rotationDeg }
   return {
     bounds: { left: emuToPt(x), top: emuToPt(y), width: emuToPt(cx), height: emuToPt(cy) },
     rotationDeg,
@@ -234,12 +521,17 @@ function parseLine(spPr: Element | undefined, theme: ResolvedTheme): ShapeModel[
   return { ...(widthPt !== undefined ? { widthPt } : {}), ...(color ? { color } : {}) }
 }
 
+interface TextInheritanceContext {
+  presDefaultTextStyle?: Element
+  masterStyleEl?: Element
+  layoutLstStyle?: Element
+  shapeLstStyle?: Element
+}
+
 function parseTextBody(
   txBody: Element | undefined,
   theme: ResolvedTheme,
-  defaultColor: ResolvedColor,
-  defaultFontSizePt?: number,
-  defaultFontFamily?: string,
+  inheritance: TextInheritanceContext,
 ): TextModel | undefined {
   if (!txBody) return undefined
   const bodyPr = txBody.getElementsByTagNameNS(NS_A, 'bodyPr')[0]
@@ -267,6 +559,7 @@ function parseTextBody(
     else autoFit = 'unknown'
   }
 
+  const shapeLstStyle = txBody.getElementsByTagNameNS(NS_A, 'lstStyle')[0] ?? inheritance.shapeLstStyle
   const pElems = txBody.getElementsByTagNameNS(NS_A, 'p')
   const paragraphs: ParagraphModel[] = []
   const paraTexts: string[] = []
@@ -277,11 +570,16 @@ function parseTextBody(
     const level = pPr?.getAttribute('lvl') ? Number.parseInt(pPr.getAttribute('lvl')!, 10) : 0
     const alignment = pPr?.getAttribute('algn') ?? undefined
     const defRPr = pPr?.getElementsByTagNameNS(NS_A, 'defRPr')[0]
-    const defSz = defRPr?.getAttribute('sz') ? Number.parseInt(defRPr.getAttribute('sz')!, 10) / 100 : defaultFontSizePt
-    const defLatin = defRPr?.getElementsByTagNameNS(NS_A, 'latin')[0]?.getAttribute('typeface')
-    const defFont = resolveFontTypeface(defLatin, theme) ?? defaultFontFamily ?? theme.fonts.minor
-    const defSolid = defRPr?.getElementsByTagNameNS(NS_A, 'solidFill')[0]
-    const defClr = defSolid ? resolveColorElement(defSolid, theme) : defaultColor
+
+    // Full OOXML inheritance chain (least specific -> most specific):
+    // presentation defaultTextStyle -> master txStyles -> layout lstStyle -> shape lstStyle -> pPr/defRPr
+    const inheritedForLevel = mergeTextStyles(
+      extractLevelStyleFromContainer(inheritance.presDefaultTextStyle, level, theme),
+      extractLevelStyleFromContainer(inheritance.masterStyleEl, level, theme),
+      extractLevelStyleFromContainer(inheritance.layoutLstStyle, level, theme),
+      extractLevelStyleFromContainer(shapeLstStyle, level, theme),
+      extractRunStyleProps(defRPr, theme),
+    )
 
     const runs: TextRunModel[] = []
     let pText = ''
@@ -298,21 +596,18 @@ function parseTextBody(
       pText += runText
 
       const rPr = child.getElementsByTagNameNS(NS_A, 'rPr')[0]
-      const szAttr = rPr?.getAttribute('sz')
-      const fontSizePt = szAttr ? Number.parseInt(szAttr, 10) / 100 : defSz
-      const latin = rPr?.getElementsByTagNameNS(NS_A, 'latin')[0]?.getAttribute('typeface')
-      const fontFamily = resolveFontTypeface(latin, theme) ?? defFont
-      const bold = rPr?.getAttribute('b') === '1' ? true : rPr?.getAttribute('b') === '0' ? false : undefined
-      const italic = rPr?.getAttribute('i') === '1' ? true : rPr?.getAttribute('i') === '0' ? false : undefined
-      const solidFill = rPr?.getElementsByTagNameNS(NS_A, 'solidFill')[0]
-      const color = solidFill ? resolveColorElement(solidFill, theme) : defClr
+      const effective = mergeTextStyles(inheritedForLevel, extractRunStyleProps(rPr, theme))
+      const color: ResolvedColor = effective.color ?? {
+        status: 'unresolved',
+        reason: 'Text color not specified in run or inheritance chain',
+      }
 
       runs.push({
         text: runText,
-        ...(fontFamily ? { fontFamily } : {}),
-        ...(fontSizePt !== undefined ? { fontSizePt } : {}),
-        ...(bold !== undefined ? { bold } : {}),
-        ...(italic !== undefined ? { italic } : {}),
+        ...(effective.fontFamily ? { fontFamily: effective.fontFamily } : {}),
+        ...(effective.fontSizePt !== undefined ? { fontSizePt: effective.fontSizePt } : {}),
+        ...(effective.bold !== undefined ? { bold: effective.bold } : {}),
+        ...(effective.italic !== undefined ? { italic: effective.italic } : {}),
         color,
       })
     }
@@ -335,6 +630,69 @@ function parseTextBody(
   }
 }
 
+function parseIndexedNumCache(container: Element | undefined): {
+  values: Array<number | null>
+  declaredPointCount?: number
+  hasSparseHoles: boolean
+} {
+  if (!container) return { values: [], hasSparseHoles: false }
+  const ptCountEl = container.getElementsByTagNameNS(NS_C, 'ptCount')[0]
+  const declared = ptCountEl?.getAttribute('val') ? Number.parseInt(ptCountEl.getAttribute('val')!, 10) : undefined
+  const pts = container.getElementsByTagNameNS(NS_C, 'pt')
+  const byIdx = new Map<number, number | null>()
+  let maxIdx = -1
+  for (let j = 0; j < pts.length; j++) {
+    const pt = pts[j]!
+    const idxAttr = pt.getAttribute('idx')
+    const idx = idxAttr !== null ? Number.parseInt(idxAttr, 10) : j
+    if (!Number.isFinite(idx) || idx < 0) continue
+    maxIdx = Math.max(maxIdx, idx)
+    const raw = pt.getElementsByTagNameNS(NS_C, 'v')[0]?.textContent?.trim() ?? ''
+    if (raw === '') {
+      byIdx.set(idx, null)
+    } else {
+      const num = Number(raw)
+      byIdx.set(idx, Number.isFinite(num) ? num : null)
+    }
+  }
+  const len = Math.max(declared ?? 0, maxIdx + 1)
+  const values: Array<number | null> = []
+  let hasSparseHoles = false
+  for (let idx = 0; idx < len; idx++) {
+    if (!byIdx.has(idx)) {
+      hasSparseHoles = true
+      values.push(null)
+    } else {
+      values.push(byIdx.get(idx) ?? null)
+    }
+  }
+  return { values, ...(declared !== undefined ? { declaredPointCount: declared } : {}), hasSparseHoles }
+}
+
+function parseIndexedStrCache(container: Element | undefined): Array<string | null> {
+  if (!container) return []
+  const ptCountEl = container.getElementsByTagNameNS(NS_C, 'ptCount')[0]
+  const declared = ptCountEl?.getAttribute('val') ? Number.parseInt(ptCountEl.getAttribute('val')!, 10) : undefined
+  const pts = container.getElementsByTagNameNS(NS_C, 'pt')
+  const byIdx = new Map<number, string | null>()
+  let maxIdx = -1
+  for (let j = 0; j < pts.length; j++) {
+    const pt = pts[j]!
+    const idxAttr = pt.getAttribute('idx')
+    const idx = idxAttr !== null ? Number.parseInt(idxAttr, 10) : j
+    if (!Number.isFinite(idx) || idx < 0) continue
+    maxIdx = Math.max(maxIdx, idx)
+    const raw = pt.getElementsByTagNameNS(NS_C, 'v')[0]?.textContent ?? null
+    byIdx.set(idx, raw)
+  }
+  const len = Math.max(declared ?? 0, maxIdx + 1)
+  const out: Array<string | null> = []
+  for (let idx = 0; idx < len; idx++) {
+    out.push(byIdx.get(idx) ?? null)
+  }
+  return out
+}
+
 function parseChartXml(chartXml: string, parser: DOMParser): ChartSummary {
   try {
     const doc = parser.parseFromString(chartXml, 'text/xml')
@@ -350,6 +708,7 @@ function parseChartXml(chartXml: string, parser: DOMParser): ChartSummary {
       }
     }
 
+    const supported = SUPPORTED_CHART_TYPES.has(chartType)
     const titleEl = doc.getElementsByTagNameNS(NS_C, 'title')[0]
     const titleTexts: string[] = []
     if (titleEl) {
@@ -371,30 +730,31 @@ function parseChartXml(chartXml: string, parser: DOMParser): ChartSummary {
         txEl?.getElementsByTagNameNS(NS_C, 't')[0]?.textContent ??
         `Series ${i + 1}`
 
-      if (i === 0) {
+      if (chartType === 'scatterChart') {
+        const xVal = parseIndexedNumCache(ser.getElementsByTagNameNS(NS_C, 'xVal')[0])
+        const yVal = parseIndexedNumCache(ser.getElementsByTagNameNS(NS_C, 'yVal')[0])
+        series.push({
+          name: serName,
+          values: yVal.values,
+          xValues: xVal.values,
+          ...(yVal.declaredPointCount !== undefined ? { declaredPointCount: yVal.declaredPointCount } : {}),
+          hasSparseHoles: xVal.hasSparseHoles || yVal.hasSparseHoles,
+        })
+      } else {
         const catEl = ser.getElementsByTagNameNS(NS_C, 'cat')[0]
-        if (catEl) {
-          const pts = catEl.getElementsByTagNameNS(NS_C, 'pt')
-          const cats: string[] = []
-          for (let j = 0; j < pts.length; j++) {
-            const v = pts[j]!.getElementsByTagNameNS(NS_C, 'v')[0]?.textContent ?? ''
-            cats.push(v)
-          }
-          categories = cats
+        const serCats = parseIndexedStrCache(catEl)
+        if (i === 0 && serCats.length > 0) {
+          categories = serCats.map((c) => c ?? '')
         }
+        const val = parseIndexedNumCache(ser.getElementsByTagNameNS(NS_C, 'val')[0])
+        series.push({
+          name: serName,
+          values: val.values,
+          ...(serCats.length > 0 ? { categories: serCats } : {}),
+          ...(val.declaredPointCount !== undefined ? { declaredPointCount: val.declaredPointCount } : {}),
+          hasSparseHoles: val.hasSparseHoles,
+        })
       }
-
-      const valEl = ser.getElementsByTagNameNS(NS_C, 'val')[0]
-      const values: Array<number | null> = []
-      if (valEl) {
-        const pts = valEl.getElementsByTagNameNS(NS_C, 'pt')
-        for (let j = 0; j < pts.length; j++) {
-          const raw = pts[j]!.getElementsByTagNameNS(NS_C, 'v')[0]?.textContent ?? ''
-          const num = Number(raw)
-          values.push(Number.isFinite(num) ? num : null)
-        }
-      }
-      series.push({ name: serName, values })
     }
 
     return {
@@ -402,90 +762,302 @@ function parseChartXml(chartXml: string, parser: DOMParser): ChartSummary {
       ...(titleTexts.length > 0 ? { title: titleTexts.join('') } : {}),
       categories,
       series,
+      supported,
+      ...(!supported ? { unsupportedReason: `Chart type "${chartType}" semantics are not validated` } : {}),
     }
   } catch (err) {
     return {
       chartType: 'unknown',
       categories: [],
       series: [],
+      supported: false,
       parseError: err instanceof Error ? err.message : String(err),
     }
   }
 }
 
-export async function extractDeckModelFromZip(
-  zip: JSZip,
-  options?: { filePath?: string; source?: 'live' | 'file' },
-): Promise<DeckModel> {
-  await validateZipLimits(zip)
-  const parser = new DOMParser()
+interface OrderedSlideEntry {
+  slidePath: string
+  slideId: string
+}
 
-  // 1. Slide dimensions from presentation.xml
-  let slideWidth = 960
-  let slideHeight = 540
-  const presXml = (await zip.file('ppt/presentation.xml')?.async('string')) ?? ''
-  if (presXml) {
-    const presDoc = parser.parseFromString(presXml, 'text/xml')
-    const sldSz = presDoc.getElementsByTagNameNS(NS_P, 'sldSz')[0]
-    if (sldSz) {
-      const cx = Number.parseInt(sldSz.getAttribute('cx') ?? '0', 10)
-      const cy = Number.parseInt(sldSz.getAttribute('cy') ?? '0', 10)
-      if (cx > 0) slideWidth = emuToPt(cx)
-      if (cy > 0) slideHeight = emuToPt(cy)
+async function resolveOrderedSlidesStrict(
+  zip: JSZip,
+  presDoc: Document,
+  presRels: RelEntry[],
+  strict: boolean,
+): Promise<OrderedSlideEntry[]> {
+  const relById = new Map(presRels.map((r) => [r.id, r]))
+  const sldIdLst = presDoc.getElementsByTagNameNS(NS_P, 'sldIdLst')[0]
+  const out: OrderedSlideEntry[] = []
+  if (sldIdLst) {
+    const sldIds = sldIdLst.getElementsByTagNameNS(NS_P, 'sldId')
+    for (let i = 0; i < sldIds.length; i++) {
+      const el = sldIds[i]!
+      const idAttr = el.getAttribute('id') ?? String(256 + i)
+      const rId = el.getAttributeNS(NS_R, 'id') ?? el.getAttribute('r:id') ?? ''
+      const rel = relById.get(rId)
+      if (!rel || rel.type !== REL_TYPE_SLIDE) {
+        if (strict) throw new Error(`Invalid or missing slide relationship "${rId}" in presentation.xml`)
+        continue
+      }
+      if (!zip.file(rel.target)) {
+        if (strict) throw new Error(`Missing slide part "${rel.target}" referenced by presentation.xml`)
+        continue
+      }
+      out.push({ slidePath: rel.target, slideId: `sld-${idAttr}` })
+    }
+    return out
+  }
+  return out
+}
+
+function resolveOrderedMasterPaths(presDoc: Document, presRels: RelEntry[], zip: JSZip): string[] {
+  const relById = new Map(presRels.map((r) => [r.id, r]))
+  const masterIdLst = presDoc.getElementsByTagNameNS(NS_P, 'sldMasterIdLst')[0]
+  const ordered: string[] = []
+  if (masterIdLst) {
+    const masterIds = masterIdLst.getElementsByTagNameNS(NS_P, 'sldMasterId')
+    for (let i = 0; i < masterIds.length; i++) {
+      const el = masterIds[i]!
+      const rId = el.getAttributeNS(NS_R, 'id') ?? el.getAttribute('r:id') ?? ''
+      const rel = relById.get(rId)
+      if (rel && rel.type === REL_TYPE_MASTER && !ordered.includes(rel.target)) {
+        ordered.push(rel.target)
+      }
+    }
+  }
+  if (ordered.length === 0) {
+    for (const rel of presRels) {
+      if (rel.type === REL_TYPE_MASTER && !ordered.includes(rel.target)) {
+        ordered.push(rel.target)
+      }
+    }
+  }
+  if (ordered.length === 0) {
+    const fallback = Object.keys(zip.files)
+      .filter((p) => /^ppt\/slideMasters\/slideMaster\d+\.xml$/.test(p))
+      .sort()
+    ordered.push(...fallback)
+  }
+  return ordered
+}
+
+async function resolveLayoutPartPathsForMaster(
+  zip: JSZip,
+  masterDoc: Document | null,
+  masterPath: string,
+  parser: DOMParser,
+): Promise<Map<number, string>> {
+  const byLayoutIndex = new Map<number, string>()
+  if (!masterDoc) return byLayoutIndex
+  const mRels = await readRels(zip, masterPath, parser)
+  const relById = new Map(mRels.map((r) => [r.id, r]))
+  const layoutIdLst = masterDoc.getElementsByTagNameNS(NS_P, 'sldLayoutIdLst')[0]
+  if (!layoutIdLst) return byLayoutIndex
+  const ids = layoutIdLst.getElementsByTagNameNS(NS_P, 'sldLayoutId')
+  for (let i = 0; i < ids.length; i++) {
+    const rId = ids[i]!.getAttributeNS(NS_R, 'id') ?? ids[i]!.getAttribute('r:id') ?? ''
+    const rel = relById.get(rId)
+    if (rel && rel.type === REL_TYPE_LAYOUT) {
+      byLayoutIndex.set(i, rel.target)
+    }
+  }
+  return byLayoutIndex
+}
+
+interface PlaceholderFallbackEntry {
+  bounds?: Bounds
+  lstStyle?: Element
+}
+
+function collectPlaceholderMap(doc: Document | null): Map<string, PlaceholderFallbackEntry> {
+  const map = new Map<string, PlaceholderFallbackEntry>()
+  if (!doc) return map
+  const sps = doc.getElementsByTagNameNS(NS_P, 'sp')
+  for (let i = 0; i < sps.length; i++) {
+    const sp = sps[i]!
+    const ph = sp.getElementsByTagNameNS(NS_P, 'ph')[0]
+    if (!ph) continue
+    const phIdx = ph.getAttribute('idx') ?? '0'
+    const phType = ph.getAttribute('type') ?? 'obj'
+    const spPr = sp.getElementsByTagNameNS(NS_P, 'spPr')[0]
+    const { bounds } = parseBounds(spPr)
+    const lstStyle = sp.getElementsByTagNameNS(NS_P, 'txBody')[0]?.getElementsByTagNameNS(NS_A, 'lstStyle')[0]
+    const entry: PlaceholderFallbackEntry = { ...(bounds ? { bounds } : {}), ...(lstStyle ? { lstStyle } : {}) }
+    map.set(`type:${phType}:idx:${phIdx}`, entry)
+    if (!map.has(`idx:${phIdx}`)) map.set(`idx:${phIdx}`, entry)
+    if (!map.has(`type:${phType}`)) map.set(`type:${phType}`, entry)
+  }
+  return map
+}
+
+function lookupPlaceholder(
+  map: Map<string, PlaceholderFallbackEntry>,
+  ph: { type: string; idx: number },
+): PlaceholderFallbackEntry | undefined {
+  return map.get(`type:${ph.type}:idx:${ph.idx}`) ?? map.get(`idx:${ph.idx}`) ?? map.get(`type:${ph.type}`)
+}
+
+function selectMasterTextStyle(
+  masterDoc: Document | null | undefined,
+  placeholderType: string | undefined,
+): Element | undefined {
+  if (!masterDoc) return undefined
+  const txStyles = masterDoc.getElementsByTagNameNS(NS_P, 'txStyles')[0]
+  if (!txStyles) return undefined
+  if (placeholderType === 'title' || placeholderType === 'ctrTitle') {
+    return txStyles.getElementsByTagNameNS(NS_P, 'titleStyle')[0]
+  }
+  if (placeholderType === 'body' || placeholderType === 'subTitle' || placeholderType === 'obj') {
+    return txStyles.getElementsByTagNameNS(NS_P, 'bodyStyle')[0]
+  }
+  return txStyles.getElementsByTagNameNS(NS_P, 'otherStyle')[0]
+}
+
+async function collectTransitiveDependencies(
+  zip: JSZip,
+  rootPartPaths: string[],
+  parser: DOMParser,
+): Promise<Array<string | Buffer>> {
+  const visited = new Set<string>()
+  const queue = [...rootPartPaths.filter(Boolean)]
+  const entries: Array<{ path: string; data: Buffer }> = []
+
+  while (queue.length > 0) {
+    const partPath = queue.shift()!
+    if (visited.has(partPath)) continue
+    visited.add(partPath)
+
+    const partFile = zip.file(partPath)
+    if (partFile) {
+      entries.push({ path: partPath, data: Buffer.from(await partFile.async('uint8array')) })
+    }
+    const rPath = relsPathFor(partPath)
+    const relsFile = zip.file(rPath)
+    if (relsFile && !visited.has(rPath)) {
+      visited.add(rPath)
+      entries.push({ path: rPath, data: Buffer.from(await relsFile.async('uint8array')) })
+      const rels = await readRels(zip, partPath, parser)
+      for (const rel of rels) {
+        if (rel.targetMode === 'External') continue
+        if (
+          rel.type.includes('/image') ||
+          rel.type === REL_TYPE_CHART ||
+          rel.type === REL_TYPE_LAYOUT ||
+          rel.type === REL_TYPE_MASTER ||
+          rel.type === REL_TYPE_THEME ||
+          rel.type === REL_TYPE_NOTES ||
+          rel.type.includes('/chartColorStyle') ||
+          rel.type.includes('/chartStyle') ||
+          rel.type.includes('/package')
+        ) {
+          if (!visited.has(rel.target)) queue.push(rel.target)
+        }
+      }
     }
   }
 
-  // 2. Discover masters & per-master themes
-  const presRels = await readRels(zip, 'ppt/presentation.xml', parser)
-  const masterPaths = presRels.filter((r) => r.type === REL_TYPE_MASTER).map((r) => r.target)
-  if (masterPaths.length === 0) {
-    const fallbackMasters = Object.keys(zip.files)
-      .filter((p) => /^ppt\/slideMasters\/slideMaster\d+\.xml$/.test(p))
-      .sort()
-    masterPaths.push(...fallbackMasters)
+  entries.sort((a, b) => a.path.localeCompare(b.path))
+  const out: Array<string | Buffer> = []
+  for (const e of entries) {
+    out.push(e.path, e.data)
+  }
+  return out
+}
+
+export async function extractDeckModelFromZip(
+  zip: JSZip,
+  options?: { filePath?: string; source?: 'live' | 'file'; strict?: boolean },
+): Promise<DeckModel> {
+  const strict = options?.strict ?? true
+  await validateZipLimits(zip)
+  const parser = new DOMParser()
+
+  // 1. Validate & parse ppt/presentation.xml
+  const presXml = (await zip.file('ppt/presentation.xml')?.async('string')) ?? ''
+  if (!presXml) {
+    throw new Error('Invalid PPTX package: missing required part ppt/presentation.xml')
+  }
+  const presDoc = parser.parseFromString(presXml, 'text/xml')
+  const presRoot = presDoc.getElementsByTagNameNS(NS_P, 'presentation')[0]
+  if (!presRoot) {
+    throw new Error('Invalid PPTX package: ppt/presentation.xml missing <p:presentation> root element')
   }
 
+  let slideWidth = 960
+  let slideHeight = 540
+  const sldSz = presDoc.getElementsByTagNameNS(NS_P, 'sldSz')[0]
+  if (sldSz) {
+    const cx = Number.parseInt(sldSz.getAttribute('cx') ?? '0', 10)
+    const cy = Number.parseInt(sldSz.getAttribute('cy') ?? '0', 10)
+    if (cx > 0) slideWidth = emuToPt(cx)
+    if (cy > 0) slideHeight = emuToPt(cy)
+  }
+  const presDefaultTextStyle = presDoc.getElementsByTagNameNS(NS_P, 'defaultTextStyle')[0]
+
+  // 2. Discover masters & per-master themes in <p:sldMasterIdLst> order (consistent with extractLayoutsFromZip)
+  const presRels = await readRels(zip, 'ppt/presentation.xml', parser)
+  const masterPaths = resolveOrderedMasterPaths(presDoc, presRels, zip)
+
   const masterIndexByPath = new Map<string, number>()
-  const masterDocs = new Map<string, { doc: Document; xml: string }>()
-  const masterThemeXml = new Map<string, string>()
+  const masterDocs = new Map<string, { doc: Document; xml: string; phMap: Map<string, PlaceholderFallbackEntry> }>()
+  const masterThemeBundles = new Map<string, ParsedThemeBundle>()
+  const masterThemePaths = new Map<string, string>()
+  const masterLayoutPartMaps = new Map<number, Map<number, string>>()
   const themes: ResolvedTheme[] = []
 
   for (let m = 0; m < masterPaths.length; m++) {
     const mPath = masterPaths[m]!
     masterIndexByPath.set(mPath, m)
     const mXml = (await zip.file(mPath)?.async('string')) ?? ''
+    if (!mXml && strict) {
+      throw new Error(`Invalid PPTX package: missing slideMaster part "${mPath}"`)
+    }
     const mDoc = mXml ? parser.parseFromString(mXml, 'text/xml') : null
-    if (mDoc) masterDocs.set(mPath, { doc: mDoc, xml: mXml })
+    if (mDoc) {
+      masterDocs.set(mPath, { doc: mDoc, xml: mXml, phMap: collectPlaceholderMap(mDoc) })
+    }
+    masterLayoutPartMaps.set(m, await resolveLayoutPartPathsForMaster(zip, mDoc, mPath, parser))
     const colorMap = mDoc ? parseColorMap(mDoc) : { ...DEFAULT_COLOR_MAP }
 
     const mRels = await readRels(zip, mPath, parser)
     const themeRel = mRels.find((r) => r.type === REL_TYPE_THEME)
     const fallbackThemePath = Object.keys(zip.files).find((p) => /^ppt\/theme\/theme\d+\.xml$/.test(p))
     const themePath = themeRel?.target ?? fallbackThemePath
+    if (themePath) masterThemePaths.set(mPath, themePath)
     const themeXml = themePath ? ((await zip.file(themePath)?.async('string')) ?? '') : ''
-    masterThemeXml.set(mPath, themeXml)
     if (themeXml) {
-      themes.push(parseThemeXml(themeXml, m, colorMap, parser))
+      const bundle = parseThemeXml(themeXml, m, colorMap, parser)
+      masterThemeBundles.set(mPath, bundle)
+      themes.push(bundle.theme)
     } else {
-      themes.push({ ...DEFAULT_THEME, masterIndex: m, colorMap })
+      const fallbackBundle: ParsedThemeBundle = {
+        theme: { ...DEFAULT_THEME, masterIndex: m, colorMap },
+        fillStyleElements: [],
+        bgFillStyleElements: [],
+      }
+      masterThemeBundles.set(mPath, fallbackBundle)
+      themes.push(fallbackBundle.theme)
     }
   }
 
   if (themes.length === 0) {
     const fallbackThemePath = Object.keys(zip.files).find((p) => /^ppt\/theme\/theme\d+\.xml$/.test(p))
     const themeXml = fallbackThemePath ? ((await zip.file(fallbackThemePath)?.async('string')) ?? '') : ''
-    themes.push(themeXml ? parseThemeXml(themeXml, 0, { ...DEFAULT_COLOR_MAP }, parser) : { ...DEFAULT_THEME })
+    themes.push(themeXml ? parseThemeXml(themeXml, 0, { ...DEFAULT_COLOR_MAP }, parser).theme : { ...DEFAULT_THEME })
   }
   const primaryTheme = themes[0]!
 
-  // 3. Extract layouts (reusing PR #174's sldLayoutIdLst + CH06 fixes)
-  let layouts: LayoutModel[] = []
-  try {
-    const rawLayouts = await extractLayoutsFromZip(zip)
-    layouts = rawLayouts.map((l) => ({
+  // 3. Extract layouts (propagating errors in strict mode — never silently returning empty layouts on broken packages)
+  const rawLayouts = await extractLayoutsFromZip(zip)
+  const layouts: LayoutModel[] = rawLayouts.map((l) => {
+    const partPath = masterLayoutPartMaps.get(l.masterIndex)?.get(l.layoutIndexInMaster)
+    return {
       index: l.index,
       masterIndex: l.masterIndex,
       layoutIndexInMaster: l.layoutIndexInMaster,
+      ...(partPath ? { partPath } : {}),
       name: l.name,
       ...(l.type ? { type: l.type } : {}),
       placeholders: l.placeholders.map((ph) => ({
@@ -497,85 +1069,96 @@ export async function extractDeckModelFromZip(
           ? { bounds: { left: ph.left, top: ph.top, width: ph.width, height: ph.height } }
           : {}),
       })),
-    }))
-  } catch {
-    layouts = []
+    }
+  })
+  const layoutByPartPath = new Map<string, LayoutModel>()
+  for (const layout of layouts) {
+    if (layout.partPath) layoutByPartPath.set(layout.partPath, layout)
   }
 
   // 4. Extract slides in presentation order (1-based)
-  const orderedSlides = await resolveOrderedSlidePaths(zip, parser)
+  const orderedSlides = await resolveOrderedSlidesStrict(zip, presDoc, presRels, strict)
   const slides: SlideModel[] = []
-  const slideUsageByLayoutName = new Map<string, number[]>()
+  const slideUsageByLayoutKey = new Map<string, number[]>()
 
   for (let idx = 0; idx < orderedSlides.length; idx++) {
     const entry = orderedSlides[idx]!
     const slideNumber = idx + 1
     const slideXml = (await zip.file(entry.slidePath)?.async('string')) ?? ''
-    if (!slideXml) continue
+    if (!slideXml) {
+      if (strict) throw new Error(`Missing slide XML content at "${entry.slidePath}"`)
+      continue
+    }
     const slideDoc = parser.parseFromString(slideXml, 'text/xml')
     const sldEl = slideDoc.getElementsByTagNameNS(NS_P, 'sld')[0]
-    const hidden = sldEl?.getAttribute('show') === '0'
+    if (!sldEl && strict) {
+      throw new Error(`Invalid slide XML at "${entry.slidePath}": missing <p:sld> root`)
+    }
+    const showAttr = parseOoxmlBool(sldEl?.getAttribute('show'))
+    const hidden = showAttr === false
 
     // Resolve layout & master for this slide
     const slideRels = await readRels(zip, entry.slidePath, parser)
     const layoutRel = slideRels.find((r) => r.type === REL_TYPE_LAYOUT)
-    const layoutXml = layoutRel ? ((await zip.file(layoutRel.target)?.async('string')) ?? '') : ''
+    const layoutPartPath = layoutRel?.target
+    const layoutXml = layoutPartPath ? ((await zip.file(layoutPartPath)?.async('string')) ?? '') : ''
     const layoutDoc = layoutXml ? parser.parseFromString(layoutXml, 'text/xml') : null
+    const layoutRoot = layoutDoc?.getElementsByTagNameNS(NS_P, 'sldLayout')[0]
+    const layoutType = layoutRoot?.getAttribute('type') ?? undefined
     const layoutName = layoutDoc?.getElementsByTagNameNS(NS_P, 'cSld')[0]?.getAttribute('name') ?? 'Unknown'
 
     let masterPath = masterPaths[0]
-    if (layoutRel) {
-      const lRels = await readRels(zip, layoutRel.target, parser)
+    if (layoutPartPath) {
+      const lRels = await readRels(zip, layoutPartPath, parser)
       const mRel = lRels.find((r) => r.type === REL_TYPE_MASTER)
       if (mRel) masterPath = mRel.target
     }
     const masterIndex = (masterPath ? masterIndexByPath.get(masterPath) : undefined) ?? 0
-    const theme = themes[masterIndex] ?? primaryTheme
+    const baseTheme = themes[masterIndex] ?? primaryTheme
+    const masterThemeBundle = masterPath ? masterThemeBundles.get(masterPath) : undefined
     const masterDocEntry = masterPath ? masterDocs.get(masterPath) : undefined
 
-    // Record layout usage (1-based)
-    const usedList = slideUsageByLayoutName.get(layoutName) ?? []
+    // Build effective slide color map: master clrMap -> layout clrMapOvr -> slide clrMapOvr
+    const layoutClrMap = applyColorMapOverride(layoutDoc, baseTheme.colorMap)
+    const effectiveClrMap = applyColorMapOverride(slideDoc, layoutClrMap)
+    const theme: ResolvedTheme = {
+      ...baseTheme,
+      colorMap: effectiveClrMap,
+    }
+
+    // Record layout usage by unique part path (or fallback masterIndex+name)
+    const matchedLayout = layoutPartPath ? layoutByPartPath.get(layoutPartPath) : undefined
+    const usageKey = layoutPartPath ?? `${masterIndex}:${layoutName}`
+    const usedList = slideUsageByLayoutKey.get(usageKey) ?? []
     usedList.push(slideNumber)
-    slideUsageByLayoutName.set(layoutName, usedList)
+    slideUsageByLayoutKey.set(usageKey, usedList)
 
     // Background inheritance: slide -> layout -> master -> theme bg1
-    let background = parseBackground(slideDoc, theme)
-    if (background.kind === 'inherited') background = parseBackground(layoutDoc, theme)
-    if (background.kind === 'inherited') background = parseBackground(masterDocEntry?.doc ?? null, theme)
+    let background = parseBackground(slideDoc, theme, masterThemeBundle)
+    if (background.kind === 'inherited') background = parseBackground(layoutDoc, theme, masterThemeBundle)
+    if (background.kind === 'inherited') {
+      background = parseBackground(masterDocEntry?.doc ?? null, theme, masterThemeBundle)
+    }
     if (background.kind === 'inherited') {
       const bgHex = theme.colors[theme.colorMap.bg1 ?? 'lt1'] ?? '#FFFFFF'
       background = { kind: 'solid', color: { status: 'resolved', hex: bgHex } }
     }
 
-    // Build placeholder bounds fallback map from layout XML
-    const layoutPhBounds = new Map<string, Bounds>()
-    if (layoutDoc) {
-      const layoutSps = layoutDoc.getElementsByTagNameNS(NS_P, 'sp')
-      for (let i = 0; i < layoutSps.length; i++) {
-        const sp = layoutSps[i]!
-        const ph = sp.getElementsByTagNameNS(NS_P, 'ph')[0]
-        if (!ph) continue
-        const phIdx = ph.getAttribute('idx') ?? '0'
-        const phType = ph.getAttribute('type') ?? 'obj'
-        const spPr = sp.getElementsByTagNameNS(NS_P, 'spPr')[0]
-        const { bounds } = parseBounds(spPr)
-        if (bounds) {
-          layoutPhBounds.set(`idx:${phIdx}`, bounds)
-          layoutPhBounds.set(`type:${phType}`, bounds)
-        }
-      }
-    }
+    // Placeholder fallback maps (layout -> master)
+    const layoutPhMap = collectPlaceholderMap(layoutDoc)
+    const masterPhMap = masterDocEntry?.phMap ?? new Map<string, PlaceholderFallbackEntry>()
 
-    // Default text color from theme tx1
-    const defaultTextHex = theme.colors[theme.colorMap.tx1 ?? 'dk1'] ?? '#000000'
-    const defaultTextColor: ResolvedColor = { status: 'resolved', hex: defaultTextHex }
-
-    // Walk spTree children (preserving z-order, flattening groups)
+    // Walk spTree children (preserving z-order, composing full affine group transforms)
     const spTree = slideDoc.getElementsByTagNameNS(NS_P, 'spTree')[0]
     const shapes: ShapeModel[] = []
     let zOrder = 0
 
-    const collectShapes = async (parent: Element, groupId?: string, offsetX = 0, offsetY = 0): Promise<void> => {
+    const collectShapes = async (
+      parent: Element,
+      groupId?: string,
+      groupMat: Mat2D = IDENTITY_MAT,
+      groupRotDeg = 0,
+    ): Promise<void> => {
       for (let i = 0; i < parent.childNodes.length; i++) {
         const node = parent.childNodes[i] as Element
         if (node.nodeType !== 1) continue
@@ -585,14 +1168,9 @@ export async function extractDeckModelFromZip(
           const grpNv = node.getElementsByTagNameNS(NS_P, 'cNvPr')[0]
           const gId = grpNv?.getAttribute('id') ?? `group-${zOrder}`
           const grpSpPr = node.getElementsByTagNameNS(NS_P, 'grpSpPr')[0]
-          const xfrm = grpSpPr?.getElementsByTagNameNS(NS_A, 'xfrm')[0]
-          const off = xfrm?.getElementsByTagNameNS(NS_A, 'off')[0]
-          const chOff = xfrm?.getElementsByTagNameNS(NS_A, 'chOff')[0]
-          const dx =
-            off && chOff ? emuToPt(Number(off.getAttribute('x') ?? 0) - Number(chOff.getAttribute('x') ?? 0)) : 0
-          const dy =
-            off && chOff ? emuToPt(Number(off.getAttribute('y') ?? 0) - Number(chOff.getAttribute('y') ?? 0)) : 0
-          await collectShapes(node, gId, offsetX + dx, offsetY + dy)
+          const { mat: localMat, rotDeg: localRot } = buildGroupTransform(grpSpPr)
+          const composedMat = matMul(groupMat, localMat)
+          await collectShapes(node, gId, composedMat, groupRotDeg + localRot)
           continue
         }
 
@@ -611,28 +1189,27 @@ export async function extractDeckModelFromZip(
             : undefined
 
           const spPr = node.getElementsByTagNameNS(NS_P, 'spPr')[0]
-          const { bounds: ownBounds, rotationDeg } = parseBounds(spPr)
-          const inheritedBounds = placeholder
-            ? (layoutPhBounds.get(`idx:${placeholder.idx}`) ?? layoutPhBounds.get(`type:${placeholder.type}`))
-            : undefined
-          const rawBounds = ownBounds ?? inheritedBounds ?? { left: 0, top: 0, width: 0, height: 0 }
-          const bounds: Bounds = {
-            left: Math.round((rawBounds.left + offsetX) * 100) / 100,
-            top: Math.round((rawBounds.top + offsetY) * 100) / 100,
-            width: rawBounds.width,
-            height: rawBounds.height,
-          }
+          const { bounds: ownBounds, rotationDeg: ownRot } = parseBounds(spPr)
+          const layoutPh = placeholder ? lookupPlaceholder(layoutPhMap, placeholder) : undefined
+          const masterPh = placeholder ? lookupPlaceholder(masterPhMap, placeholder) : undefined
+          const resolvedRawBounds = ownBounds ?? layoutPh?.bounds ?? masterPh?.bounds
+          const boundsResolved = resolvedRawBounds !== undefined
+          const rawBounds = resolvedRawBounds ?? { left: 0, top: 0, width: 0, height: 0 }
+          const { bounds, rotationDeg } = transformChildBounds(rawBounds, ownRot, groupMat, groupRotDeg)
 
-          const isTxBox = nv?.getElementsByTagNameNS(NS_P, 'cNvSpPr')[0]?.getAttribute('txBox') === '1'
+          const isTxBox = parseOoxmlBool(nv?.getElementsByTagNameNS(NS_P, 'cNvSpPr')[0]?.getAttribute('txBox')) === true
           const shapeType: ShapeModel['type'] =
             local === 'cxnSp' ? 'line' : placeholder ? 'placeholder' : isTxBox ? 'textbox' : 'shape'
 
           const fill = parseFillElement(spPr, theme)
           const line = parseLine(spPr, theme)
           const txBody = node.getElementsByTagNameNS(NS_P, 'txBody')[0]
-          const defaultFont =
-            placeholder?.type === 'title' || placeholder?.type === 'ctrTitle' ? theme.fonts.major : theme.fonts.minor
-          const text = parseTextBody(txBody, theme, defaultTextColor, undefined, defaultFont)
+          const masterStyleEl = selectMasterTextStyle(masterDocEntry?.doc, placeholder?.type)
+          const text = parseTextBody(txBody, theme, {
+            presDefaultTextStyle,
+            masterStyleEl,
+            layoutLstStyle: layoutPh?.lstStyle ?? masterPh?.lstStyle,
+          })
 
           shapes.push({
             id,
@@ -640,6 +1217,7 @@ export async function extractDeckModelFromZip(
             type: shapeType,
             ...(placeholder ? { placeholder } : {}),
             bounds,
+            boundsResolved,
             rotationDeg,
             zOrder: zOrder++,
             ...(groupId ? { groupId } : {}),
@@ -655,18 +1233,16 @@ export async function extractDeckModelFromZip(
           const id = cNvPr?.getAttribute('id') ?? String(zOrder)
           const name = cNvPr?.getAttribute('name') ?? `Picture ${id}`
           const spPr = node.getElementsByTagNameNS(NS_P, 'spPr')[0]
-          const { bounds: ownBounds, rotationDeg } = parseBounds(spPr)
+          const { bounds: ownBounds, rotationDeg: ownRot } = parseBounds(spPr)
+          const boundsResolved = ownBounds !== undefined
           const rawBounds = ownBounds ?? { left: 0, top: 0, width: 0, height: 0 }
+          const { bounds, rotationDeg } = transformChildBounds(rawBounds, ownRot, groupMat, groupRotDeg)
           shapes.push({
             id,
             name,
             type: 'picture',
-            bounds: {
-              left: Math.round((rawBounds.left + offsetX) * 100) / 100,
-              top: Math.round((rawBounds.top + offsetY) * 100) / 100,
-              width: rawBounds.width,
-              height: rawBounds.height,
-            },
+            bounds,
+            boundsResolved,
             rotationDeg,
             zOrder: zOrder++,
             ...(groupId ? { groupId } : {}),
@@ -682,12 +1258,16 @@ export async function extractDeckModelFromZip(
           const xfrm = node.getElementsByTagNameNS(NS_P, 'xfrm')[0]
           const off = xfrm?.getElementsByTagNameNS(NS_A, 'off')[0]
           const ext = xfrm?.getElementsByTagNameNS(NS_A, 'ext')[0]
-          const bounds: Bounds = {
-            left: Math.round(((off ? emuToPt(Number(off.getAttribute('x') ?? 0)) : 0) + offsetX) * 100) / 100,
-            top: Math.round(((off ? emuToPt(Number(off.getAttribute('y') ?? 0)) : 0) + offsetY) * 100) / 100,
-            width: ext ? emuToPt(Number(ext.getAttribute('cx') ?? 0)) : 0,
-            height: ext ? emuToPt(Number(ext.getAttribute('cy') ?? 0)) : 0,
+          const boundsResolved = Boolean(off && ext)
+          const rawBounds: Bounds = {
+            left: off ? emuToPt(Number(off.getAttribute('x') ?? 0)) : 0,
+            top: off ? emuToPt(Number(off.getAttribute('y') ?? 0)) : 0,
+            width: ext ? Math.max(0, emuToPt(Number(ext.getAttribute('cx') ?? 0))) : 0,
+            height: ext ? Math.max(0, emuToPt(Number(ext.getAttribute('cy') ?? 0))) : 0,
           }
+          const rotAttr = xfrm?.getAttribute('rot')
+          const ownRot = rotAttr ? Number.parseInt(rotAttr, 10) / 60_000 : 0
+          const { bounds, rotationDeg } = transformChildBounds(rawBounds, ownRot, groupMat, groupRotDeg)
 
           const tbl = node.getElementsByTagNameNS(NS_A, 'tbl')[0]
           const chartRef = node.getElementsByTagNameNS(NS_C, 'chart')[0]
@@ -712,7 +1292,8 @@ export async function extractDeckModelFromZip(
               name,
               type: 'table',
               bounds,
-              rotationDeg: 0,
+              boundsResolved,
+              rotationDeg,
               zOrder: zOrder++,
               ...(groupId ? { groupId } : {}),
               fill: { kind: 'none' },
@@ -724,13 +1305,14 @@ export async function extractDeckModelFromZip(
             const chartXml = rel ? ((await zip.file(rel.target)?.async('string')) ?? '') : ''
             const chart: ChartSummary = chartXml
               ? parseChartXml(chartXml, parser)
-              : { chartType: 'unknown', categories: [], series: [], parseError: 'Missing chart part' }
+              : { chartType: 'unknown', categories: [], series: [], supported: false, parseError: 'Missing chart part' }
             shapes.push({
               id,
               name,
               type: 'chart',
               bounds,
-              rotationDeg: 0,
+              boundsResolved,
+              rotationDeg,
               zOrder: zOrder++,
               ...(groupId ? { groupId } : {}),
               fill: { kind: 'none' },
@@ -769,40 +1351,40 @@ export async function extractDeckModelFromZip(
       if (joined) notes = joined
     }
 
-    // Composite content hash covering slide + layout + master + theme + referenced media/charts
-    const assetDigests: Array<string | Buffer> = [
-      slideXml,
-      layoutXml,
-      masterDocEntry?.xml ?? '',
-      (masterPath ? masterThemeXml.get(masterPath) : '') ?? '',
-      notesXml,
+    // Transitive composite content hash: dimensions + slide + layout + master + theme + rels + transitive assets
+    const depRoots = [
+      entry.slidePath,
+      ...(layoutPartPath ? [layoutPartPath] : []),
+      ...(masterPath ? [masterPath] : []),
+      ...(masterPath && masterThemePaths.get(masterPath) ? [masterThemePaths.get(masterPath)!] : []),
     ]
-    for (const rel of slideRels) {
-      if (rel.type.includes('/image') || rel.type === REL_TYPE_CHART) {
-        const f = zip.file(rel.target)
-        if (f) assetDigests.push(Buffer.from(await f.async('uint8array')))
-      }
-    }
+    const transitiveDeps = await collectTransitiveDependencies(zip, depRoots, parser)
+    const contentHash = sha256([`dim:${slideWidth}x${slideHeight}`, ...transitiveDeps])
 
     slides.push({
       slide: slideNumber,
-      id: `slide-${slideNumber}`,
+      id: entry.slideId,
       layout: layoutName,
+      ...(layoutType ? { layoutType } : {}),
+      ...(layoutPartPath ? { layoutPartPath } : {}),
+      ...(matchedLayout ? { layoutIndexInMaster: matchedLayout.layoutIndexInMaster } : {}),
       masterIndex,
       hidden,
       background,
       shapes,
       ...(notes ? { notes } : {}),
-      contentHash: sha256(assetDigests),
+      contentHash,
     })
   }
 
   for (const layout of layouts) {
-    const used = slideUsageByLayoutName.get(layout.name)
+    const used =
+      (layout.partPath ? slideUsageByLayoutKey.get(layout.partPath) : undefined) ??
+      slideUsageByLayoutKey.get(`${layout.masterIndex}:${layout.name}`)
     if (used && used.length > 0) layout.usedBySlides = used
   }
 
-  const deckRevision = sha256([presXml, ...slides.map((s) => s.contentHash ?? '')])
+  const deckRevision = sha256([`dim:${slideWidth}x${slideHeight}`, presXml, ...slides.map((s) => s.contentHash ?? '')])
 
   return DeckModelSchema.parse({
     source: options?.source ?? 'file',
@@ -817,10 +1399,24 @@ export async function extractDeckModelFromZip(
   })
 }
 
-export async function extractDeckModelFromFile(filePath: string): Promise<DeckModel> {
-  const buf = readFileSync(filePath)
+export async function extractDeckModelFromBuffer(
+  buf: Buffer,
+  options?: { filePath?: string; source?: 'live' | 'file'; strict?: boolean },
+): Promise<DeckModel> {
+  if (buf.byteLength > MAX_ZIP_UNCOMPRESSED_BYTES) {
+    throw new Error(`PPTX file exceeds maximum allowed size (> ${MAX_ZIP_UNCOMPRESSED_BYTES} bytes)`)
+  }
   const zip = await JSZip.loadAsync(buf)
-  return extractDeckModelFromZip(zip, { filePath, source: 'file' })
+  return extractDeckModelFromZip(zip, options)
+}
+
+export async function extractDeckModelFromFile(filePath: string): Promise<DeckModel> {
+  const st = statSync(filePath)
+  if (st.size > MAX_ZIP_UNCOMPRESSED_BYTES) {
+    throw new Error(`PPTX file exceeds maximum allowed size (${st.size} > ${MAX_ZIP_UNCOMPRESSED_BYTES} bytes)`)
+  }
+  const buf = readFileSync(filePath)
+  return extractDeckModelFromBuffer(buf, { filePath, source: 'file', strict: true })
 }
 
 // ---------------------------------------------------------------------------
@@ -954,6 +1550,11 @@ export async function buildSyntheticPptx(spec: SyntheticDeckSpec): Promise<Buffe
   </p:cSld>
   <p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/>
   <p:sldLayoutIdLst><p:sldLayoutId id="2147483649" r:id="rId1"/></p:sldLayoutIdLst>
+  <p:txStyles>
+    <p:titleStyle><a:lvl1pPr><a:defRPr sz="3200"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill><a:latin typeface="+mj-lt"/></a:defRPr></a:lvl1pPr></p:titleStyle>
+    <p:bodyStyle><a:lvl1pPr><a:defRPr sz="1800"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill><a:latin typeface="+mn-lt"/></a:defRPr></a:lvl1pPr></p:bodyStyle>
+    <p:otherStyle><a:defPPr><a:defRPr sz="1800"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill><a:latin typeface="+mn-lt"/></a:defRPr></a:defPPr></p:otherStyle>
+  </p:txStyles>
 </p:sldMaster>`,
   )
   zip.file(

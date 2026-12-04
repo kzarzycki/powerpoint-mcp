@@ -197,20 +197,51 @@ function executeBatch(ops, requestId) {
     const unattempted = []
     const slides = context.presentation.slides
 
+    // P1-06: Capture initial slide-number -> stable slideId mapping at batch start
+    // and pre-validate all numeric references BEFORE mutating anything.
+    slides.load('items')
+    await context.sync()
+    const initialSlideIds = slides.items.map((s) => s.id)
+    const deletedSlideIds = new Set()
+    let lastCreatedSlideId = null
+
+    for (let v = 0; v < ops.length; v++) {
+      const checkOp = ops[v]
+      if (checkOp.op !== 'addSlide' && checkOp.slide !== undefined && !checkOp.slideId) {
+        const idx = checkOp.slide - 1
+        if (idx < 0 || idx >= initialSlideIds.length) {
+          throw new Error(
+            `Pre-validation failed at op[${v}] (${checkOp.op}): slide ${checkOp.slide} out of range (1..${initialSlideIds.length})`,
+          )
+        }
+      }
+    }
+
     async function resolveSlide(slideOneBased, slideId) {
+      let targetId = slideId
+      if (targetId === '$lastCreated') {
+        if (!lastCreatedSlideId) {
+          throw new Error('Slide reference "$lastCreated" used before any addSlide succeeded in this batch')
+        }
+        targetId = lastCreatedSlideId
+      } else if (!targetId) {
+        const idx = (slideOneBased || 1) - 1
+        targetId = initialSlideIds[idx]
+        if (!targetId) {
+          throw new Error(`Slide ${slideOneBased} out of range (1..${initialSlideIds.length})`)
+        }
+      }
+
+      if (deletedSlideIds.has(targetId)) {
+        throw new Error(`Slide "${targetId}" was already deleted by an earlier operation in this batch`)
+      }
+
       slides.load('items')
       await context.sync()
-      if (slideId) {
-        for (let i = 0; i < slides.items.length; i++) {
-          if (slides.items[i].id === slideId) return { slide: slides.items[i], index: i }
-        }
-        throw new Error(`Slide id "${slideId}" not found`)
+      for (let i = 0; i < slides.items.length; i++) {
+        if (slides.items[i].id === targetId) return { slide: slides.items[i], index: i }
       }
-      const idx = (slideOneBased || 1) - 1
-      if (idx < 0 || idx >= slides.items.length) {
-        throw new Error(`Slide ${slideOneBased} out of range (1..${slides.items.length})`)
-      }
-      return { slide: slides.items[idx], index: idx }
+      throw new Error(`Slide id "${targetId}" not found`)
     }
 
     async function findShape(slide, shapeId) {
@@ -245,6 +276,7 @@ function executeBatch(ops, requestId) {
           slides.load('items')
           await context.sync()
           const created = slides.items[slides.items.length - 1]
+          lastCreatedSlideId = created.id
           if (typeof op.position === 'number') {
             created.moveTo(Math.max(0, op.position - 1))
             await context.sync()
@@ -255,6 +287,7 @@ function executeBatch(ops, requestId) {
           const delTarget = await resolveSlide(op.slide, op.slideId)
           delTarget.slide.delete()
           await context.sync()
+          deletedSlideIds.add(delTarget.slide.id)
           opResult.deletedSlideId = delTarget.slide.id
         } else if (op.op === 'reorderSlide') {
           const moveTarget = await resolveSlide(op.slide, op.slideId)
@@ -345,11 +378,21 @@ function executeBatch(ops, requestId) {
           await context.sync()
           opResult.shapeId = op.shapeId
         } else if (op.op === 'deleteShapes') {
+          // P1-07: Load shapes once and validate ALL shapeIds BEFORE queuing any deletions
           const dsSlide = await resolveSlide(op.slide, op.slideId)
           const ids = op.shapeIds || []
+          dsSlide.slide.shapes.load('items/id,items/name')
+          await context.sync()
+          const byId = new Map()
+          for (let s = 0; s < dsSlide.slide.shapes.items.length; s++) {
+            byId.set(dsSlide.slide.shapes.items[s].id, dsSlide.slide.shapes.items[s])
+          }
+          const missing = ids.filter((id) => !byId.has(id))
+          if (missing.length > 0) {
+            throw new Error(`Shape(s) not found before delete: ${missing.join(', ')}`)
+          }
           for (let d = 0; d < ids.length; d++) {
-            const doomed = await findShape(dsSlide.slide, ids[d])
-            doomed.delete()
+            byId.get(ids[d]).delete()
           }
           await context.sync()
           opResult.deletedShapeIds = ids
