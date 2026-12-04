@@ -43,9 +43,10 @@ These go into the cross-family design debate. Each answer lands in the architect
 
 ## Not in scope
 
-- Word and Excel ([#173](https://github.com/kzarzycki/powerpoint-mcp/issues/173)). The design should not rule them out, but we don't build them now.
+- Word and Excel ([#173](https://github.com/kzarzycki/powerpoint-mcp/issues/173)): not in this redesign. Maybe later, so the design should not rule them out.
 - Google Slides and Keynote.
 - Web-page style decks (Gamma/Tome): they lose fidelity on export to `.pptx`.
+- Working together with Claude's own design and slides tools: not now, maybe later.
 
 ## What happens to what exists
 
