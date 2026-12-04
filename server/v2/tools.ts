@@ -10,6 +10,7 @@ import { buildNotesInjection } from '../notes-helpers.ts'
 import { buildEditedZipBase64, extractZipFiles, listZipPaths } from '../xml-helpers.ts'
 import { type ComposeSlideInput, composeSlide } from './compose.ts'
 import { type BridgeClient, diagnoseBridgeStatus } from './daemon.ts'
+import type { ShapeModel } from './deck-model.ts'
 import {
   captureLiveSlidePngBase64,
   exportLiveOoxmlBuffer,
@@ -809,9 +810,8 @@ async function executeValidatedPlan(params: {
         mutating: true,
       })
     } catch (txErr) {
-      // If nothing has completed yet, rethrow so caller receives a structured tool error directly.
-      // If earlier segments already completed, preserve completed ops + structured safety info + authoritative revision!
-      if (completed.length === 0) throw txErr
+      // P1-NEW-01: ALWAYS apply structured segment accounting whether earlier segments completed or not,
+      // so a failing first multi-op segment distinguishes dispatched unknownOutcome ops from undispatched unattempted ops!
       const classified = classifyError(txErr)
       await refreshAuthoritativeRevision()
       const isNeverStarted = txErr instanceof CommandOutcomeError && txErr.outcome === 'never-started'
@@ -833,7 +833,7 @@ async function executeValidatedPlan(params: {
         }
         markRemainingUnattempted(segStart + 1)
       } else {
-        // P1-NEW-01: Every operation in an uncertain dispatched segment may have executed on the host.
+        // Every operation in an uncertain dispatched segment may have executed on the host.
         // Mark the entire dispatched segment as `unknownOutcome` and ONLY genuinely undispatched later
         // segments as `unattempted`!
         const errorCode = classified.code === 'TOOL_ERROR' ? 'COMMAND_OUTCOME_UNKNOWN' : classified.code
@@ -1300,9 +1300,9 @@ export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptio
           liveCanvas = { slideWidth: dims.slideWidth, slideHeight: dims.slideHeight }
         }
 
-        // P1-E1: Maintain projected per-slide geometry across the ENTIRE plan so preceding
-        // compose / addTextBox / addShape / addTable / setGeometry / deleteShapes ops are
-        // reflected when validating subsequent compose ops targeting the same slide.
+        // P1-E1: Maintain projected per-slide UNROTATED geometry + rotationDeg across the ENTIRE plan
+        // so setGeometry updates unrotated bounds faithfully and effective rotated AABBs are recomputed
+        // whenever validating subsequent compose ops targeting the same slide.
         interface ProjectedShape {
           id?: string
           name: string
@@ -1310,6 +1310,7 @@ export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptio
           top: number
           width: number
           height: number
+          rotationDeg: number
           unresolvedReason?: string
         }
         interface ProjectedSlide {
@@ -1319,10 +1320,17 @@ export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptio
         const projectedSlides = new Map<string, ProjectedSlide>()
         let lastCreatedSlideKey: string | null = null
 
+        const projectedEffectiveRect = (sh: ProjectedShape) => {
+          const b = effectiveBounds({
+            bounds: { left: sh.left, top: sh.top, width: sh.width, height: sh.height },
+            rotationDeg: sh.rotationDeg,
+          } as ShapeModel)
+          return { name: sh.name, left: b.left, top: b.top, width: b.width, height: b.height }
+        }
+
         if (existingDeckForCompose) {
           for (const s of existingDeckForCompose.slides) {
             const shapes: ProjectedShape[] = s.shapes.map((sh) => {
-              const b = effectiveBounds(sh)
               const unresolvedReason =
                 sh.boundsResolved === false
                   ? `shape "${sh.name}" has unresolved bounds`
@@ -1332,10 +1340,11 @@ export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptio
               return {
                 id: sh.id,
                 name: sh.name,
-                left: b.left,
-                top: b.top,
-                width: b.width,
-                height: b.height,
+                left: sh.bounds.left,
+                top: sh.bounds.top,
+                width: sh.bounds.width,
+                height: sh.bounds.height,
+                rotationDeg: sh.rotationDeg ?? 0,
                 ...(unresolvedReason ? { unresolvedReason } : {}),
               }
             })
@@ -1399,9 +1408,7 @@ export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptio
                 `COMPOSE_LAYOUT_UNVERIFIABLE: Cannot safely compose onto target slide because existing geometry cannot be verified (${targetProj.unverifiableReason}).`,
               )
             }
-            const existingShapes = targetProj
-              ? targetProj.shapes.map(({ name, left, top, width, height }) => ({ name, left, top, width, height }))
-              : undefined
+            const existingShapes = targetProj ? targetProj.shapes.map(projectedEffectiveRect) : undefined
 
             // Enforce actual target canvas dimensions and accumulated existing-shape non-overlap (P1-02, P1-E1)
             const slideRefId = `$created:compose-${i}`
@@ -1419,6 +1426,7 @@ export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptio
               top: sh.top,
               width: sh.width,
               height: sh.height,
+              rotationDeg: 0,
             }))
             if (composed.syntheticSlide.chart) {
               composedShapes.push({
@@ -1427,6 +1435,7 @@ export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptio
                 top: composed.syntheticSlide.chart.top,
                 width: composed.syntheticSlide.chart.width,
                 height: composed.syntheticSlide.chart.height,
+                rotationDeg: 0,
               })
             }
             if (targetProj) {
@@ -1468,6 +1477,7 @@ export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptio
                     top: validated.top,
                     width: validated.width,
                     height: validated.height,
+                    rotationDeg: 0,
                   })
                 }
               } else if (validated.op === 'insertChart') {
@@ -1485,6 +1495,7 @@ export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptio
                     top: emu.y / 12700,
                     width: emu.cx / 12700,
                     height: emu.cy / 12700,
+                    rotationDeg: 0,
                   })
                 }
               } else if (validated.op === 'insertImage' || validated.op === 'insertIcon') {
@@ -1502,6 +1513,7 @@ export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptio
                       top: validated.top,
                       width: validated.width,
                       height: validated.height,
+                      rotationDeg: 0,
                     })
                   } else {
                     proj.unverifiableReason = `preceding ${validated.op} operation has unspecified placement bounds`
@@ -1529,6 +1541,7 @@ export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptio
                       top: validated.top,
                       width: validated.width,
                       height: validated.height,
+                      rotationDeg: 0,
                     })
                   } else {
                     proj.unverifiableReason = `preceding setGeometry on unknown shape "${validated.shapeId}" has partial bounds`
@@ -1593,8 +1606,28 @@ export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptio
           }
         }
 
-        return jsonOk({
+        const isHardTransportError =
+          outcome.failed !== null &&
+          outcome.completed.length === 0 &&
+          (outcome.errorCode === 'COMMAND_OUTCOME_UNKNOWN' ||
+            outcome.errorCode === 'COMMAND_NEVER_STARTED' ||
+            outcome.errorCode === 'STALE_REVISION')
+        const transportDetails =
+          outcome.errorCode === 'COMMAND_OUTCOME_UNKNOWN'
+            ? { outcome: 'unknown', safeToRetry: false, requiresFreshRead: true }
+            : outcome.errorCode === 'COMMAND_NEVER_STARTED'
+              ? { outcome: 'never-started', safeToRetry: true, requiresFreshRead: false }
+              : outcome.errorCode === 'STALE_REVISION'
+                ? { safeToRetry: false, requiresFreshRead: true }
+                : undefined
+
+        const payload = {
           ok: !outcome.failed,
+          ...(isHardTransportError && outcome.errorCode ? { code: outcome.errorCode } : {}),
+          ...(isHardTransportError && outcome.failed && typeof outcome.failed.message === 'string'
+            ? { message: outcome.failed.message }
+            : {}),
+          ...(isHardTransportError && transportDetails ? { details: transportDetails } : {}),
           presentationId: outcome.presentationId,
           revision: `live-r${outcome.revision}`,
           numericRevision: outcome.revision,
@@ -1610,7 +1643,11 @@ export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptio
             : {}),
           ...(constraintsApplied.length > 0 ? { constraintsApplied } : {}),
           ...(lintSummary ? { lintSummary } : {}),
-        })
+        }
+        return {
+          ...(isHardTransportError ? { isError: true as const } : {}),
+          content: [{ type: 'text' as const, text: JSON.stringify(payload) }],
+        }
       } catch (err) {
         const e = classifyError(err)
         return jsonError(e.code, e.message, e.details)
@@ -1709,8 +1746,28 @@ export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptio
           localVerdictStore.invalidate(`live:${outcome.presentationId}`)
         }
 
-        return jsonOk({
+        const isExecHardTransportError =
+          outcome.failed !== null &&
+          outcome.completed.length === 0 &&
+          (outcome.errorCode === 'COMMAND_OUTCOME_UNKNOWN' ||
+            outcome.errorCode === 'COMMAND_NEVER_STARTED' ||
+            outcome.errorCode === 'STALE_REVISION')
+        const execTransportDetails =
+          outcome.errorCode === 'COMMAND_OUTCOME_UNKNOWN'
+            ? { outcome: 'unknown', safeToRetry: false, requiresFreshRead: true }
+            : outcome.errorCode === 'COMMAND_NEVER_STARTED'
+              ? { outcome: 'never-started', safeToRetry: true, requiresFreshRead: false }
+              : outcome.errorCode === 'STALE_REVISION'
+                ? { safeToRetry: false, requiresFreshRead: true }
+                : undefined
+
+        const execPayload = {
           ok: !outcome.failed,
+          ...(isExecHardTransportError && outcome.errorCode ? { code: outcome.errorCode } : {}),
+          ...(isExecHardTransportError && outcome.failed && typeof outcome.failed.message === 'string'
+            ? { message: outcome.failed.message }
+            : {}),
+          ...(isExecHardTransportError && execTransportDetails ? { details: execTransportDetails } : {}),
           mode: 'sdk',
           presentationId: outcome.presentationId,
           revision: `live-r${outcome.revision}`,
@@ -1724,7 +1781,11 @@ export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptio
           ...(outcome.errorCode ? { errorCode: outcome.errorCode } : {}),
           ...(outcome.safeToRetry !== undefined ? { safeToRetry: outcome.safeToRetry } : {}),
           ...(outcome.requiresFreshRead !== undefined ? { requiresFreshRead: outcome.requiresFreshRead } : {}),
-        })
+        }
+        return {
+          ...(isExecHardTransportError ? { isError: true as const } : {}),
+          content: [{ type: 'text' as const, text: JSON.stringify(execPayload) }],
+        }
       } catch (err) {
         const e = classifyError(err)
         return jsonError(e.code, e.message, e.details)

@@ -112,6 +112,7 @@ export type ComposeContent = z.infer<typeof ComposeContentSchema>
 export const ComposeSlideInputSchema = z.object({
   template: ComposeTemplateSchema,
   slide: z.number().int().min(1).optional(),
+  slideId: z.string().min(1).optional(),
   layoutId: z.string().min(1).optional(),
   content: ComposeContentSchema,
   themeOverride: ComposeThemeOverrideSchema.optional(),
@@ -363,11 +364,16 @@ export function composeSlide(input: ComposeSlideInput): ComposedSlideResult {
   let synthChart: SyntheticSlideSpec['chart']
   let nextShapeId = 2
 
+  const hasExistingTarget = parsed.slide !== undefined || parsed.slideId !== undefined
   const createdRefId = parsed.slideRefId ?? '$created:0'
   const slideRef: { slide?: number; slideId?: string } =
-    parsed.slide !== undefined ? { slide: parsed.slide } : { slideId: createdRefId }
+    parsed.slide !== undefined
+      ? { slide: parsed.slide }
+      : parsed.slideId !== undefined
+        ? { slideId: parsed.slideId }
+        : { slideId: createdRefId }
 
-  if (parsed.slide === undefined) {
+  if (!hasExistingTarget) {
     ops.push({
       op: 'addSlide',
       refId: createdRefId,

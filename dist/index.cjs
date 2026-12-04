@@ -65335,6 +65335,7 @@ var ComposeContentSchema = external_exports.object({
 var ComposeSlideInputSchema = external_exports.object({
   template: ComposeTemplateSchema,
   slide: external_exports.number().int().min(1).optional(),
+  slideId: external_exports.string().min(1).optional(),
   layoutId: external_exports.string().min(1).optional(),
   content: ComposeContentSchema,
   themeOverride: ComposeThemeOverrideSchema.optional(),
@@ -65497,9 +65498,10 @@ function composeSlide(input2) {
   const trackedBoxes = [];
   let synthChart;
   let nextShapeId = 2;
+  const hasExistingTarget = parsed.slide !== void 0 || parsed.slideId !== void 0;
   const createdRefId = parsed.slideRefId ?? "$created:0";
-  const slideRef = parsed.slide !== void 0 ? { slide: parsed.slide } : { slideId: createdRefId };
-  if (parsed.slide === void 0) {
+  const slideRef = parsed.slide !== void 0 ? { slide: parsed.slide } : parsed.slideId !== void 0 ? { slideId: parsed.slideId } : { slideId: createdRefId };
+  if (!hasExistingTarget) {
     ops.push({
       op: "addSlide",
       refId: createdRefId,
@@ -67701,11 +67703,11 @@ for (let i = 0; i < slides.items.length; i++) {
       id: String(sh.id),
       name: String(sh.name || ('Shape ' + (j + 1))),
       type: String(sh.type || 'GeometricShape'),
-      left: Number(sh.left || 0),
-      top: Number(sh.top || 0),
-      width: Number(sh.width || 0),
-      height: Number(sh.height || 0),
-      rotation: typeof sh.rotation === 'number' ? sh.rotation : null,
+      left: typeof sh.left === 'number' && Number.isFinite(sh.left) ? sh.left : null,
+      top: typeof sh.top === 'number' && Number.isFinite(sh.top) ? sh.top : null,
+      width: typeof sh.width === 'number' && Number.isFinite(sh.width) ? sh.width : null,
+      height: typeof sh.height === 'number' && Number.isFinite(sh.height) ? sh.height : null,
+      rotation: typeof sh.rotation === 'number' && Number.isFinite(sh.rotation) ? sh.rotation : null,
       placeholderType: phType,
       zOrder: j,
       fillColor,
@@ -69781,7 +69783,6 @@ async function executeValidatedPlan(params) {
         mutating: true
       });
     } catch (txErr) {
-      if (completed.length === 0) throw txErr;
       const classified = classifyError(txErr);
       await refreshAuthoritativeRevision();
       const isNeverStarted = txErr instanceof CommandOutcomeError && txErr.outcome === "never-started";
@@ -70203,18 +70204,25 @@ function registerV2Tools(server, options) {
         }
         const projectedSlides = /* @__PURE__ */ new Map();
         let lastCreatedSlideKey = null;
+        const projectedEffectiveRect = (sh) => {
+          const b = effectiveBounds({
+            bounds: { left: sh.left, top: sh.top, width: sh.width, height: sh.height },
+            rotationDeg: sh.rotationDeg
+          });
+          return { name: sh.name, left: b.left, top: b.top, width: b.width, height: b.height };
+        };
         if (existingDeckForCompose) {
           for (const s of existingDeckForCompose.slides) {
             const shapes = s.shapes.map((sh) => {
-              const b = effectiveBounds(sh);
               const unresolvedReason = sh.boundsResolved === false ? `shape "${sh.name}" has unresolved bounds` : sh.rotationResolved === false ? `shape "${sh.name}" has unresolved rotation` : void 0;
               return {
                 id: sh.id,
                 name: sh.name,
-                left: b.left,
-                top: b.top,
-                width: b.width,
-                height: b.height,
+                left: sh.bounds.left,
+                top: sh.bounds.top,
+                width: sh.bounds.width,
+                height: sh.bounds.height,
+                rotationDeg: sh.rotationDeg ?? 0,
                 ...unresolvedReason ? { unresolvedReason } : {}
               };
             });
@@ -70271,7 +70279,7 @@ function registerV2Tools(server, options) {
                 `COMPOSE_LAYOUT_UNVERIFIABLE: Cannot safely compose onto target slide because existing geometry cannot be verified (${targetProj.unverifiableReason}).`
               );
             }
-            const existingShapes = targetProj ? targetProj.shapes.map(({ name, left, top, width, height }) => ({ name, left, top, width, height })) : void 0;
+            const existingShapes = targetProj ? targetProj.shapes.map(projectedEffectiveRect) : void 0;
             const slideRefId = `$created:compose-${i}`;
             const composed = composeSlide({
               ...composeArgs,
@@ -70285,7 +70293,8 @@ function registerV2Tools(server, options) {
               left: sh.left,
               top: sh.top,
               width: sh.width,
-              height: sh.height
+              height: sh.height,
+              rotationDeg: 0
             }));
             if (composed.syntheticSlide.chart) {
               composedShapes.push({
@@ -70293,7 +70302,8 @@ function registerV2Tools(server, options) {
                 left: composed.syntheticSlide.chart.left,
                 top: composed.syntheticSlide.chart.top,
                 width: composed.syntheticSlide.chart.width,
-                height: composed.syntheticSlide.chart.height
+                height: composed.syntheticSlide.chart.height,
+                rotationDeg: 0
               });
             }
             if (targetProj) {
@@ -70333,7 +70343,8 @@ function registerV2Tools(server, options) {
                     left: validated.left,
                     top: validated.top,
                     width: validated.width,
-                    height: validated.height
+                    height: validated.height,
+                    rotationDeg: 0
                   });
                 }
               } else if (validated.op === "insertChart") {
@@ -70350,7 +70361,8 @@ function registerV2Tools(server, options) {
                     left: emu.x / 12700,
                     top: emu.y / 12700,
                     width: emu.cx / 12700,
-                    height: emu.cy / 12700
+                    height: emu.cy / 12700,
+                    rotationDeg: 0
                   });
                 }
               } else if (validated.op === "insertImage" || validated.op === "insertIcon") {
@@ -70362,7 +70374,8 @@ function registerV2Tools(server, options) {
                       left: validated.left,
                       top: validated.top,
                       width: validated.width,
-                      height: validated.height
+                      height: validated.height,
+                      rotationDeg: 0
                     });
                   } else {
                     proj.unverifiableReason = `preceding ${validated.op} operation has unspecified placement bounds`;
@@ -70384,7 +70397,8 @@ function registerV2Tools(server, options) {
                       left: validated.left,
                       top: validated.top,
                       width: validated.width,
-                      height: validated.height
+                      height: validated.height,
+                      rotationDeg: 0
                     });
                   } else {
                     proj.unverifiableReason = `preceding setGeometry on unknown shape "${validated.shapeId}" has partial bounds`;
@@ -70442,8 +70456,13 @@ function registerV2Tools(server, options) {
             };
           }
         }
-        return jsonOk({
+        const isHardTransportError = outcome.failed !== null && outcome.completed.length === 0 && (outcome.errorCode === "COMMAND_OUTCOME_UNKNOWN" || outcome.errorCode === "COMMAND_NEVER_STARTED" || outcome.errorCode === "STALE_REVISION");
+        const transportDetails = outcome.errorCode === "COMMAND_OUTCOME_UNKNOWN" ? { outcome: "unknown", safeToRetry: false, requiresFreshRead: true } : outcome.errorCode === "COMMAND_NEVER_STARTED" ? { outcome: "never-started", safeToRetry: true, requiresFreshRead: false } : outcome.errorCode === "STALE_REVISION" ? { safeToRetry: false, requiresFreshRead: true } : void 0;
+        const payload = {
           ok: !outcome.failed,
+          ...isHardTransportError && outcome.errorCode ? { code: outcome.errorCode } : {},
+          ...isHardTransportError && outcome.failed && typeof outcome.failed.message === "string" ? { message: outcome.failed.message } : {},
+          ...isHardTransportError && transportDetails ? { details: transportDetails } : {},
           presentationId: outcome.presentationId,
           revision: `live-r${outcome.revision}`,
           numericRevision: outcome.revision,
@@ -70457,7 +70476,11 @@ function registerV2Tools(server, options) {
           ...outcome.partiallyCompletedPublicOpIndices.length > 0 ? { partiallyCompletedPublicOpIndices: outcome.partiallyCompletedPublicOpIndices } : {},
           ...constraintsApplied.length > 0 ? { constraintsApplied } : {},
           ...lintSummary ? { lintSummary } : {}
-        });
+        };
+        return {
+          ...isHardTransportError ? { isError: true } : {},
+          content: [{ type: "text", text: JSON.stringify(payload) }]
+        };
       } catch (err) {
         const e = classifyError(err);
         return jsonError(e.code, e.message, e.details);
@@ -70545,8 +70568,13 @@ function registerV2Tools(server, options) {
           await options.bridge.invalidateVerdicts(`live:${outcome.presentationId}`);
           localVerdictStore.invalidate(`live:${outcome.presentationId}`);
         }
-        return jsonOk({
+        const isExecHardTransportError = outcome.failed !== null && outcome.completed.length === 0 && (outcome.errorCode === "COMMAND_OUTCOME_UNKNOWN" || outcome.errorCode === "COMMAND_NEVER_STARTED" || outcome.errorCode === "STALE_REVISION");
+        const execTransportDetails = outcome.errorCode === "COMMAND_OUTCOME_UNKNOWN" ? { outcome: "unknown", safeToRetry: false, requiresFreshRead: true } : outcome.errorCode === "COMMAND_NEVER_STARTED" ? { outcome: "never-started", safeToRetry: true, requiresFreshRead: false } : outcome.errorCode === "STALE_REVISION" ? { safeToRetry: false, requiresFreshRead: true } : void 0;
+        const execPayload = {
           ok: !outcome.failed,
+          ...isExecHardTransportError && outcome.errorCode ? { code: outcome.errorCode } : {},
+          ...isExecHardTransportError && outcome.failed && typeof outcome.failed.message === "string" ? { message: outcome.failed.message } : {},
+          ...isExecHardTransportError && execTransportDetails ? { details: execTransportDetails } : {},
           mode: "sdk",
           presentationId: outcome.presentationId,
           revision: `live-r${outcome.revision}`,
@@ -70560,7 +70588,11 @@ function registerV2Tools(server, options) {
           ...outcome.errorCode ? { errorCode: outcome.errorCode } : {},
           ...outcome.safeToRetry !== void 0 ? { safeToRetry: outcome.safeToRetry } : {},
           ...outcome.requiresFreshRead !== void 0 ? { requiresFreshRead: outcome.requiresFreshRead } : {}
-        });
+        };
+        return {
+          ...isExecHardTransportError ? { isError: true } : {},
+          content: [{ type: "text", text: JSON.stringify(execPayload) }]
+        };
       } catch (err) {
         const e = classifyError(err);
         return jsonError(e.code, e.message, e.details);

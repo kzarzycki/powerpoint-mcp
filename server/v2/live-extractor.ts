@@ -265,11 +265,11 @@ for (let i = 0; i < slides.items.length; i++) {
       id: String(sh.id),
       name: String(sh.name || ('Shape ' + (j + 1))),
       type: String(sh.type || 'GeometricShape'),
-      left: Number(sh.left || 0),
-      top: Number(sh.top || 0),
-      width: Number(sh.width || 0),
-      height: Number(sh.height || 0),
-      rotation: typeof sh.rotation === 'number' ? sh.rotation : null,
+      left: typeof sh.left === 'number' && Number.isFinite(sh.left) ? sh.left : null,
+      top: typeof sh.top === 'number' && Number.isFinite(sh.top) ? sh.top : null,
+      width: typeof sh.width === 'number' && Number.isFinite(sh.width) ? sh.width : null,
+      height: typeof sh.height === 'number' && Number.isFinite(sh.height) ? sh.height : null,
+      rotation: typeof sh.rotation === 'number' && Number.isFinite(sh.rotation) ? sh.rotation : null,
       placeholderType: phType,
       zOrder: j,
       fillColor,
@@ -367,10 +367,10 @@ interface RawLiveShape {
   id: string
   name: string
   type: string
-  left: number
-  top: number
-  width: number
-  height: number
+  left: number | null
+  top: number | null
+  width: number | null
+  height: number | null
   rotation?: number | null
   placeholderType?: string | null
   zOrder: number
@@ -639,10 +639,10 @@ export async function readLiveDeckModel(
         ...(sh.placeholderType ? { placeholder: { type: sh.placeholderType, idx: 0 } } : {}),
         bounds: boundsKnown
           ? {
-              left: sh.left,
-              top: sh.top,
-              width: Math.max(0, sh.width),
-              height: Math.max(0, sh.height),
+              left: sh.left as number,
+              top: sh.top as number,
+              width: Math.max(0, sh.width as number),
+              height: Math.max(0, sh.height as number),
             }
           : { left: 0, top: 0, width: 0, height: 0 },
         boundsResolved: boundsKnown,

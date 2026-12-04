@@ -582,7 +582,7 @@ describe('add-in getCapabilities & executeBatch', () => {
     expect(String(r3.data.failed.message)).toContain('IMAGE_INSERT_TARGET_MISMATCH')
   })
 
-  it('addTable applies validated font typography to live table cells (P1-E2)', async () => {
+  it('addTable passes uniformCellProperties, applies font via table.getCell/cell.body, and rejects hosts without table typography (P1-E2)', async () => {
     const h = harness()
     h.runTimer()
     const sock = h.sockets[0]!
@@ -590,25 +590,34 @@ describe('add-in getCapabilities & executeBatch', () => {
     ;(sock as unknown as { readyState: number }).readyState = 1
 
     const cellFonts: Array<{ size?: number; color?: string; name?: string }> = []
+    let capturedAddOptions: Record<string, unknown> | null = null
+    let tableMode: 'supported' | 'no-getCell' | 'no-cell-font' = 'supported'
     const slideList = [
       {
         id: 's-1',
         shapes: {
           items: [],
           load: () => undefined,
-          addTable: (rows: number, cols: number) => {
+          addTable: (rows: number, cols: number, options?: Record<string, unknown>) => {
+            capturedAddOptions = options ?? null
+            if (tableMode === 'no-getCell') {
+              return { id: 'tbl-2', name: 'Table 2', load: () => undefined, table: {} }
+            }
             const grid = Array.from({ length: rows }, () =>
               Array.from({ length: cols }, () => {
+                if (tableMode === 'no-cell-font') {
+                  return { isNullObject: false, load: () => undefined, body: { text: '' } }
+                }
                 const font: { size?: number; color?: string; name?: string } = {}
                 cellFonts.push(font)
-                return { isNullObject: false, load: () => undefined, text: { font } }
+                return { isNullObject: false, load: () => undefined, body: { text: '', font } }
               }),
             )
             return {
               id: 'tbl-1',
               name: 'Table 1',
               load: () => undefined,
-              table: { getCellOrNullObject: (r: number, c: number) => grid[r]![c]! },
+              table: { getCell: (r: number, c: number) => grid[r]![c]! },
             }
           },
         },
@@ -623,38 +632,66 @@ describe('add-in getCapabilities & executeBatch', () => {
     }
 
     sock.open()
-    sock.onmessage?.({
-      data: JSON.stringify({
-        type: 'command',
-        id: 'tbl-font',
-        action: 'executeBatch',
-        params: {
-          ops: [
-            {
-              op: 'addTable',
-              slide: 1,
-              rows: 2,
-              cols: 2,
-              left: 48,
-              top: 120,
-              width: 800,
-              height: 120,
-              values: [
-                ['H1', 'H2'],
-                ['A', 'B'],
-              ],
-              font: { size: 14, color: '#000000', name: 'Calibri' },
-            },
-          ],
-        },
-      }),
-    })
+    const sendTableOp = (id: string) =>
+      sock.onmessage?.({
+        data: JSON.stringify({
+          type: 'command',
+          id,
+          action: 'executeBatch',
+          params: {
+            ops: [
+              {
+                op: 'addTable',
+                slide: 1,
+                rows: 2,
+                cols: 2,
+                left: 48,
+                top: 120,
+                width: 800,
+                height: 120,
+                values: [
+                  ['H1', 'H2'],
+                  ['A', 'B'],
+                ],
+                font: { size: 14, color: '#000000', name: 'Calibri' },
+              },
+            ],
+          },
+        }),
+      })
+
+    // 1. Supported host: passes uniformCellProperties.font AND applies cell.body.font to all 4 cells
+    sendTableOp('tbl-font-ok')
     await new Promise((r) => setTimeout(r, 20))
     const reply = JSON.parse(sock.sent.at(-1)!)
     expect(reply.data.failed).toBeNull()
+    expect(reply.data.completed[0].fontApplied).toEqual({ size: 14, color: '#000000', name: 'Calibri' })
+    expect(
+      (capturedAddOptions as { uniformCellProperties?: { font?: unknown } } | null)?.uniformCellProperties?.font,
+    ).toEqual({
+      size: 14,
+      color: '#000000',
+      name: 'Calibri',
+    })
     expect(cellFonts).toHaveLength(4)
     for (const f of cellFonts) {
       expect(f).toEqual({ size: 14, color: '#000000', name: 'Calibri' })
     }
+
+    // 2. Host missing table.getCell -> MUST fail closed with UNSUPPORTED_TABLE_TYPOGRAPHY
+    tableMode = 'no-getCell'
+    sendTableOp('tbl-font-no-getcell')
+    await new Promise((r) => setTimeout(r, 20))
+    const replyNoGetCell = JSON.parse(sock.sent.at(-1)!)
+    expect(replyNoGetCell.data.completed).toHaveLength(0)
+    expect(String(replyNoGetCell.data.failed.message)).toContain('UNSUPPORTED_TABLE_TYPOGRAPHY')
+
+    // 3. Host exposing cells without font/body.font -> MUST fail closed with UNSUPPORTED_TABLE_TYPOGRAPHY
+    tableMode = 'no-cell-font'
+    sendTableOp('tbl-font-no-cell-font')
+    await new Promise((r) => setTimeout(r, 20))
+    const replyNoCellFont = JSON.parse(sock.sent.at(-1)!)
+    expect(replyNoCellFont.data.completed).toHaveLength(0)
+    expect(String(replyNoCellFont.data.failed.message)).toContain('UNSUPPORTED_TABLE_TYPOGRAPHY')
   })
 })

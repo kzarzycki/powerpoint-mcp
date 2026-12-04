@@ -1345,6 +1345,35 @@ describe('v2 E2E Suite 1: compose layout kernel, worker SDK, offline golden deck
     expect((segRes.unknownOutcome as Array<{ publicOpIndex: number }>).map((u) => u.publicOpIndex)).toEqual([1, 2, 3])
     expect((segRes.unattempted as Array<{ publicOpIndex: number }>).map((u) => u.publicOpIndex)).toEqual([4])
 
+    // P1-NEW-01 (first segment): Uncertain FIRST multi-op segment (completed.length === 0) MUST ALSO
+    // record all 3 dispatched ops in `unknownOutcome` and ONLY the undispatched later segment in `unattempted`!
+    const firstSegRaw = await segClient.callTool({
+      name: 'deck_edit',
+      arguments: {
+        target: { presentationId: 'seg-deck' },
+        expectedRevision: 12,
+        skipLint: true,
+        ops: [
+          { op: 'addTextBox', slide: 1, text: 'First Seg A', left: 48, top: 48, width: 200, height: 40 },
+          { op: 'addTextBox', slide: 1, text: 'First Seg B', left: 48, top: 100, width: 200, height: 40 },
+          { op: 'addTextBox', slide: 1, text: 'First Seg C', left: 48, top: 152, width: 200, height: 40 },
+          { op: 'setNotes', slide: 1, text: 'Undispatched Segment 2 notes' },
+        ],
+      },
+    })
+    expect(firstSegRaw.isError).toBe(true)
+    const firstSegRes = parseToolJson(firstSegRaw)
+    expect(firstSegRes.ok).toBe(false)
+    expect(firstSegRes.code).toBe('COMMAND_OUTCOME_UNKNOWN')
+    expect(firstSegRes.errorCode).toBe('COMMAND_OUTCOME_UNKNOWN')
+    expect(firstSegRes.safeToRetry).toBe(false)
+    expect(firstSegRes.requiresFreshRead).toBe(true)
+    expect((firstSegRes.completed as unknown[]).length).toBe(0)
+    expect((firstSegRes.unknownOutcome as Array<{ publicOpIndex: number }>).map((u) => u.publicOpIndex)).toEqual([
+      0, 1, 2,
+    ])
+    expect((firstSegRes.unattempted as Array<{ publicOpIndex: number }>).map((u) => u.publicOpIndex)).toEqual([3])
+
     await segClient.close()
     await clClient.close()
     await oxClient.close()
@@ -1563,6 +1592,93 @@ describe('v2 E2E Suite 1: compose layout kernel, worker SDK, offline golden deck
     )
     expect(boundCompose.ok).toBe(true)
     expect(capturedExpectedRevisions[0]).toBe(5)
+
+    // 5. P1-E1: Rotated shape (90 deg) resized via setGeometry BEFORE compose -> unrotated width
+    // increase extends VERTICALLY after rotation into title band and MUST reject with COMPOSE_LAYOUT_OVERFLOW!
+    deckShapes = [
+      {
+        id: 'sh-rot',
+        name: 'RotatedStrip',
+        type: 'GeometricShape',
+        left: 700,
+        top: 60,
+        width: 40,
+        height: 40,
+        rotation: 90,
+        zOrder: 0,
+      },
+    ]
+    const rotatedResizeCompose = await client.callTool({
+      name: 'deck_edit',
+      arguments: {
+        target: { presentationId: 'comp-deck' },
+        skipLint: true,
+        ops: [
+          { op: 'setGeometry', slide: 1, shapeId: 'sh-rot', width: 300 },
+          { op: 'compose', slide: 1, template: 'title', content: { title: 'Collides After 90deg Resize' } },
+        ],
+      },
+    })
+    expect(rotatedResizeCompose.isError).toBe(true)
+    expect(parseToolJson(rotatedResizeCompose).code).toBe('COMPOSE_LAYOUT_OVERFLOW')
+    expect(String(parseToolJson(rotatedResizeCompose).message)).toContain('RotatedStrip')
+
+    // 6. P1-E1: compose with `slideId` targets that exact existing slide without adding a new slide
+    const bySlideIdComposed = composeSlide({
+      template: 'title',
+      slideId: 's-1',
+      content: { title: 'Targets Existing Slide ID' },
+    })
+    expect(bySlideIdComposed.ops.some((o) => o.op === 'addSlide')).toBe(false)
+    expect(bySlideIdComposed.ops.every((o) => 'slideId' in o && o.slideId === 's-1')).toBe(true)
+
+    // 7. P1-E1: Missing geometry passing through ACTUAL LIVE_READ_DECK_CODE preserves null -> boundsResolved: false!
+    const liveMissingGeomBridge = Object.assign(Object.create(composeCheckBridge) as object, {
+      async sendCommand(_action: string, params: Record<string, unknown>) {
+        const code = String(params.code ?? '')
+        const mockCtx = {
+          presentation: {
+            pageSetup: { slideWidth: 960, slideHeight: 540, load() {} },
+            slideMasters: { items: [], load() {} },
+            slides: {
+              items: [
+                {
+                  id: 's-1',
+                  layout: { name: 'Blank', load() {} },
+                  background: { fill: { foregroundColor: '#FFFFFF', type: 'Solid', load() {} }, load() {} },
+                  shapes: {
+                    items: [
+                      {
+                        id: 'sh-missing',
+                        name: 'MissingGeomHostShape',
+                        type: 'GeometricShape',
+                        // Host omits left/top/width/height (undefined) — LIVE_READ_DECK_CODE MUST NOT coerce to 0!
+                        left: undefined,
+                        top: undefined,
+                        width: undefined,
+                        height: undefined,
+                        rotation: 0,
+                        load() {},
+                      },
+                    ],
+                    load() {},
+                  },
+                  load() {},
+                },
+              ],
+              load() {},
+            },
+            load() {},
+          },
+          async sync() {},
+        }
+        const result = await new AsyncFunction('context', 'Office', code)(mockCtx, {})
+        return { presentationId: 'comp-deck', revision: deckRev, data: result }
+      },
+    }) as unknown as BridgeClient
+
+    const liveExtracted = await readLiveDeckModel(liveMissingGeomBridge, 'comp-deck')
+    expect(liveExtracted.deck.slides[0]!.shapes[0]!.boundsResolved).toBe(false)
 
     await client.close()
   })

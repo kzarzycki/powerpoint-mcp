@@ -439,55 +439,79 @@ function executeBatch(ops, requestId) {
           opResult.name = shape.name
         } else if (op.op === 'addTable') {
           const tblSlide = await resolveSlide(op.slide, op.slideId)
-          const tblShape = tblSlide.slide.shapes.addTable(op.rows, op.cols, {
+          const tableAddOptions = {
             left: op.left,
             top: op.top,
             width: op.width,
             height: op.height,
             values: op.values,
-          })
+          }
+          // P1-E2: Pass official PowerPointApi 1.8 uniformCellProperties.font at creation time
+          if (op.font) {
+            const cellFontProps = {}
+            if (op.font.size !== undefined) cellFontProps.size = op.font.size
+            if (op.font.color) cellFontProps.color = op.font.color
+            if (op.font.name) cellFontProps.name = op.font.name
+            if (op.font.bold !== undefined) cellFontProps.bold = op.font.bold
+            if (op.font.italic !== undefined) cellFontProps.italic = op.font.italic
+            tableAddOptions.uniformCellProperties = { font: cellFontProps }
+          }
+          const tblShape = tblSlide.slide.shapes.addTable(op.rows, op.cols, tableAddOptions)
           tblShape.load('id,name')
           await context.sync()
-          // P1-E2: Apply validated table cell typography so live PowerPoint cells match estimator assumptions
-          if (op.font && tblShape.table) {
-            const tbl = tblShape.table
-            if (typeof tbl.getCellOrNullObject === 'function') {
-              const cells = []
-              for (let r = 0; r < op.rows; r++) {
-                for (let c = 0; c < op.cols; c++) {
-                  const cell = tbl.getCellOrNullObject(r, c)
-                  cell.load('isNullObject')
-                  cells.push(cell)
-                }
-              }
-              await context.sync()
-              for (const cell of cells) {
-                if (!cell.isNullObject && cell.text) {
-                  const targetFont = cell.text.font || cell.text.textRange?.font
-                  if (targetFont) applyFont(targetFont, op.font)
-                } else if (!cell.isNullObject && cell.textRange?.font) {
-                  applyFont(cell.textRange.font, op.font)
-                }
-              }
-              await context.sync()
-            } else if (tbl.rows) {
-              tbl.rows.load('items')
-              await context.sync()
-              for (const row of tbl.rows.items || []) {
-                if (row.cells) row.cells.load('items')
-              }
-              await context.sync()
-              for (const row of tbl.rows.items || []) {
-                for (const cell of row.cells?.items || []) {
-                  const targetFont = cell.text?.font || cell.textRange?.font
-                  if (targetFont) applyFont(targetFont, op.font)
-                }
-              }
-              await context.sync()
+          let fontApplied = false
+          // P1-E2: Apply & verify cell typography via PowerPointApi 1.8 table.getCell() / cell.body;
+          // fail closed if requested typography cannot be applied on this host.
+          if (op.font) {
+            const tbl = tblShape.table || (typeof tblShape.getTable === 'function' ? tblShape.getTable() : null)
+            const getCellFn =
+              tbl && typeof tbl.getCell === 'function'
+                ? (r, c) => tbl.getCell(r, c)
+                : tbl && typeof tbl.getCellOrNullObject === 'function'
+                  ? (r, c) => tbl.getCellOrNullObject(r, c)
+                  : null
+            if (!getCellFn) {
+              throw new Error(
+                'UNSUPPORTED_TABLE_TYPOGRAPHY: Live PowerPoint host does not expose table.getCell() to apply requested table font typography',
+              )
             }
+            const cells = []
+            for (let r = 0; r < op.rows; r++) {
+              for (let c = 0; c < op.cols; c++) {
+                const cell = getCellFn(r, c)
+                if (typeof cell?.load === 'function') cell.load('isNullObject')
+                cells.push({ r, c, cell })
+              }
+            }
+            await context.sync()
+            let appliedCells = 0
+            for (const entry of cells) {
+              const cell = entry.cell
+              if (!cell || cell.isNullObject) {
+                throw new Error(
+                  `UNSUPPORTED_TABLE_TYPOGRAPHY: Table cell (${entry.r},${entry.c}) was null/unavailable on this PowerPoint host`,
+                )
+              }
+              const targetFont =
+                cell.font || cell.body?.font || cell.body?.textRange?.font || cell.textFrame?.textRange?.font
+              if (!targetFont) {
+                throw new Error(
+                  `UNSUPPORTED_TABLE_TYPOGRAPHY: Table cell (${entry.r},${entry.c}) does not expose a writable font object on this PowerPoint host`,
+                )
+              }
+              applyFont(targetFont, op.font)
+              appliedCells++
+            }
+            if (appliedCells !== op.rows * op.cols) {
+              throw new Error(
+                `UNSUPPORTED_TABLE_TYPOGRAPHY: Applied table font to only ${appliedCells}/${op.rows * op.cols} cells`,
+              )
+            }
+            await context.sync()
+            fontApplied = true
           }
           opResult.shapeId = tblShape.id
-          if (op.font) opResult.fontApplied = op.font
+          if (fontApplied) opResult.fontApplied = op.font
         } else if (op.op === 'setText') {
           const stSlide = await resolveSlide(op.slide, op.slideId)
           const stShape = await findShape(stSlide.slide, op.shapeId)
