@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import {
   alphaCompositeHex,
@@ -38,6 +38,7 @@ export interface QualityFinding {
 export interface QualityReport {
   revision: string
   profile: string
+  profileFingerprint: string
   passed: boolean
   summary: {
     slidesChecked: number
@@ -47,6 +48,33 @@ export interface QualityReport {
     unevaluated: number
   }
   findings: QualityFinding[]
+}
+
+function canonicalizeValue(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(canonicalizeValue)
+  }
+  if (value !== null && typeof value === 'object') {
+    const out: Record<string, unknown> = {}
+    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+      const v = (value as Record<string, unknown>)[key]
+      if (v !== undefined) {
+        out[key] = canonicalizeValue(v)
+      }
+    }
+    return out
+  }
+  return value
+}
+
+/**
+ * Deterministic SHA-256 fingerprint of a resolved `QualityProfile`, binding every
+ * numeric threshold, palette/font rule, and per-rule severity override so visual
+ * review bundles cannot be satisfied under weaker Tier-1 requirements.
+ */
+export function computeProfileFingerprint(profile: QualityProfile): string {
+  const canonical = JSON.stringify(canonicalizeValue(profile))
+  return createHash('sha256').update(canonical).digest('hex')
 }
 
 const DEFAULT_SEVERITIES: Record<QualityRuleId, Exclude<RuleSeverity, 'off'>> = {
@@ -97,7 +125,7 @@ function area(b: Bounds): number {
   return Math.max(0, b.width) * Math.max(0, b.height)
 }
 
-function effectiveBounds(sh: ShapeModel): Bounds {
+export function effectiveBounds(sh: ShapeModel): Bounds {
   const b = sh.bounds
   const rot = sh.rotationDeg ?? 0
   if (Math.abs(rot % 360) < 0.01) return b
@@ -829,10 +857,10 @@ export function lintDeckModel(
             findings.push({
               ruleId: 'alignment',
               severity: alignSev,
-              confidence: rotationUncertain ? 'suspected' : 'confirmed',
+              confidence: canvasKnown && !rotationUncertain ? 'confirmed' : 'suspected',
               slide: slide.slide,
               shapeIds: [a.id, b.id],
-              message: `"${a.name}" and "${b.name}" are near-aligned on ${drift.axis} (off by ${Math.round(drift.value * 10) / 10}pt)`,
+              message: `"${a.name}" and "${b.name}" are near-aligned on ${drift.axis} (off by ${Math.round(drift.value * 10) / 10}pt)${!canvasKnown ? ' [canvas unresolved]' : rotationUncertain ? ' [rotation unresolved]' : ''}`,
               measured: Math.round(drift.value * 10) / 10,
               threshold: profile.alignmentMinDriftPt,
             })
@@ -856,6 +884,7 @@ export function lintDeckModel(
   return {
     revision: deck.revision,
     profile: profile.name,
+    profileFingerprint: computeProfileFingerprint(profile),
     passed: errors === 0,
     summary: {
       slidesChecked: targetSlides.length,
@@ -951,6 +980,7 @@ export interface IssuedReviewBundle {
   rubricIds: string[]
   passThreshold: number
   profileName?: string
+  profileFingerprint?: string
   issuedAt: string
 }
 
@@ -961,6 +991,7 @@ export interface IssueReviewBundleOptions {
   rubricIds?: string[]
   passThreshold?: number
   profileName?: string
+  profileFingerprint?: string
 }
 
 export interface CombinedGateResult {
@@ -1051,6 +1082,7 @@ export class VerdictStore {
       rubricIds,
       passThreshold: opts.passThreshold ?? 0.85,
       ...(opts.profileName ? { profileName: opts.profileName } : {}),
+      ...(opts.profileFingerprint ? { profileFingerprint: opts.profileFingerprint } : {}),
       issuedAt: new Date().toISOString(),
     }
     this.bundles.set(bundle.bundleId, bundle)
@@ -1087,6 +1119,11 @@ export class VerdictStore {
     if (parsed.authorModelFamily !== issuedBundle.authorModelFamily) {
       throw new Error(
         `AUTHOR_FAMILY_MISMATCH: Submitted authorModelFamily "${parsed.authorModelFamily}" does not match issued bundle authorModelFamily "${issuedBundle.authorModelFamily}".`,
+      )
+    }
+    if (issuedBundle.profileFingerprint && tier1Report.profileFingerprint !== issuedBundle.profileFingerprint) {
+      throw new Error(
+        `PROFILE_MISMATCH: Submitted Tier-1 quality profile (${tier1Report.profileFingerprint}) does not match the quality profile bound to review bundle "${parsed.bundleId}" (${issuedBundle.profileFingerprint}). Re-run deck_check with the same profile or issue a new bundle.`,
       )
     }
     const effectiveThreshold = issuedBundle.passThreshold ?? passThreshold

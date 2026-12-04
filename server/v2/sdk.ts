@@ -123,6 +123,7 @@ export const AddTableOpSchema = z
     width: z.number().positive().finite(),
     height: z.number().positive().finite(),
     values: z.array(z.array(z.string())).optional(),
+    font: FontSpecSchema.optional(),
   })
   .strict()
   .refine(hasSlideRef, SLIDE_REF_MSG)
@@ -683,6 +684,18 @@ try {
 }
 `
 
+/**
+ * Compile an untrusted `deck` SDK JavaScript script into a validated `BatchOp[]` plan.
+ *
+ * Execution & timeout bounds (two-stage):
+ * 1. Interruptible worker stage (`node:worker_threads`): runs the user script inside an isolated
+ *    `vm.Context` and serializes both `rawOps` (capped at `MAX_SERIALIZED_PLAN_BYTES` = 4 MiB)
+ *    and the script return value (capped at `maxResultBytes`) under a hard wall-clock timer
+ *    that calls `worker.terminate()` if exceeded.
+ * 2. Bounded host validation stage: parses the ≤ 4 MiB JSON payload and validates it against
+ *    `BatchPlanSchema` in the host process, then enforces a cumulative elapsed-time check
+ *    against `timeoutMs` (this stage is input-size-bounded rather than worker-interruptible).
+ */
 export async function compileDeckSdkScript(script: string, options: CompileSdkOptions = {}): Promise<CompiledSdkPlan> {
   if (typeof script !== 'string' || script.trim().length === 0) {
     throw new Error('INVALID_SCRIPT: script must be a non-empty string')

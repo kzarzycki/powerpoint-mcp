@@ -622,19 +622,30 @@ export async function readLiveDeckModel(
             }
           : undefined
 
+      const boundsKnown =
+        typeof sh.left === 'number' &&
+        Number.isFinite(sh.left) &&
+        typeof sh.top === 'number' &&
+        Number.isFinite(sh.top) &&
+        typeof sh.width === 'number' &&
+        Number.isFinite(sh.width) &&
+        typeof sh.height === 'number' &&
+        Number.isFinite(sh.height)
       const rotationKnown = typeof sh.rotation === 'number' && Number.isFinite(sh.rotation)
       return {
         id: sh.id,
         name: sh.name,
         type: mapLiveShapeType(sh.type),
         ...(sh.placeholderType ? { placeholder: { type: sh.placeholderType, idx: 0 } } : {}),
-        bounds: {
-          left: sh.left,
-          top: sh.top,
-          width: Math.max(0, sh.width),
-          height: Math.max(0, sh.height),
-        },
-        boundsResolved: true,
+        bounds: boundsKnown
+          ? {
+              left: sh.left,
+              top: sh.top,
+              width: Math.max(0, sh.width),
+              height: Math.max(0, sh.height),
+            }
+          : { left: 0, top: 0, width: 0, height: 0 },
+        boundsResolved: boundsKnown,
         rotationDeg: rotationKnown ? sh.rotation! : 0,
         rotationResolved: rotationKnown,
         zOrder: typeof sh.zOrder === 'number' ? sh.zOrder : sIdx,

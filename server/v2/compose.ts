@@ -1110,6 +1110,14 @@ export function composeSlide(input: ComposeSlideInput): ComposedSlideResult {
         `COMPOSE_LAYOUT_OVERFLOW: Table cell (${fitCheck.row},${fitCheck.col}) requires ~${fitCheck.needed}pt height at ${tableFontSize}pt, exceeding cell height ${Math.round(cellH)}pt (cell width ${Math.round(cellW)}pt)`,
       )
     }
+    const resolvedTableFontSize = clampFontSize(tableFontSize, floor, constraintsApplied, 'Data Table')
+    const resolvedTableColor = ensureAccessibleColor(
+      palette.text,
+      palette.surface,
+      4.5,
+      constraintsApplied,
+      'Data Table',
+    )
     ops.push({
       op: 'addTable',
       ...slideRef,
@@ -1117,6 +1125,11 @@ export function composeSlide(input: ComposeSlideInput): ComposedSlideResult {
       cols: headers.length,
       ...rect,
       values: allRows,
+      font: {
+        size: resolvedTableFontSize,
+        color: resolvedTableColor,
+        ...(palette.fontBody ? { name: palette.fontBody } : {}),
+      },
     })
     synthShapes.push({
       id: String(nextShapeId++),
@@ -1124,8 +1137,8 @@ export function composeSlide(input: ComposeSlideInput): ComposedSlideResult {
       ...rect,
       fillHex: palette.surface,
       text: allRows.map((r) => r.join('  |  ')).join('\n'),
-      fontSizePt: clampFontSize(tableFontSize, floor, constraintsApplied, 'Data Table'),
-      fontColorHex: ensureAccessibleColor(palette.text, palette.surface, 4.5, constraintsApplied, 'Data Table'),
+      fontSizePt: resolvedTableFontSize,
+      fontColorHex: resolvedTableColor,
       ...(palette.fontBody ? { fontFamily: palette.fontBody } : {}),
     })
     trackedBoxes.push({ name: 'Data Table', rect })

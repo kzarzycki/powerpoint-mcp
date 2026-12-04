@@ -214,69 +214,214 @@ function attachMockLivePool(pool: ConnectionPool, pptxFilePath: string): { slide
           }
           return
         }
-        if (code.includes('slideWidth') && !code.includes('outSlides')) {
+        if (
+          code.includes('slideWidth') &&
+          !code.includes('outSlides') &&
+          !code.includes('requestedIndices') &&
+          !code.includes('slides.load')
+        ) {
           pool.handleResponse(msg.id, 'response', { slideWidth: 960, slideHeight: 540 })
           return
         }
-        // Legacy execute_code / inspect_slide / manage_slides / format_shapes / edit_text
-        if (code.includes('slides.add(')) {
-          const id = `slide-${nextSlideId++}`
-          slides.push({
-            id,
-            bgColor: '#FFFFFF',
-            shapes: [
-              {
-                id: `shape-${nextShapeId++}`,
-                name: 'Title',
-                type: 'TextBox',
-                left: 48,
-                top: 48,
-                width: 864,
-                height: 48,
-                fillColor: null,
-                fillType: 'none',
-                text: 'Slide Title',
-                font: { size: 28, bold: true, color: '#000000', name: 'Calibri' },
+        // P2-D: Execute real legacy Office.js code against a faithful mock PowerPoint context so
+        // BOTH v0.6 and v2 actually create the exact requested titles, cards, bullets, and text revisions!
+        type BenchShapeState = BenchSlideState['shapes'][number]
+        const wrapShape = (sh: BenchShapeState) => ({
+          get id() {
+            return sh.id
+          },
+          get name() {
+            return sh.name
+          },
+          set name(v: string) {
+            sh.name = v
+          },
+          get type() {
+            return sh.type
+          },
+          get left() {
+            return sh.left
+          },
+          set left(v: number) {
+            sh.left = v
+          },
+          get top() {
+            return sh.top
+          },
+          set top(v: number) {
+            sh.top = v
+          },
+          get width() {
+            return sh.width
+          },
+          set width(v: number) {
+            sh.width = v
+          },
+          get height() {
+            return sh.height
+          },
+          set height(v: number) {
+            sh.height = v
+          },
+          fill: {
+            get type() {
+              return sh.fillType
+            },
+            get foregroundColor() {
+              return sh.fillColor
+            },
+            setSolidColor(c: string) {
+              sh.fillType = 'solid'
+              sh.fillColor = c
+            },
+            clear() {
+              sh.fillType = 'none'
+              sh.fillColor = null
+            },
+            load() {},
+          },
+          lineFormat: { visible: false, color: '#000000', weight: 1, load() {} },
+          textFrame: {
+            hasText: Boolean(sh.text),
+            textRange: {
+              get text() {
+                return sh.text ?? ''
               },
-              {
-                id: `shape-${nextShapeId++}`,
-                name: 'Body',
-                type: 'TextBox',
-                left: 48,
-                top: 120,
-                width: 864,
-                height: 300,
-                fillColor: null,
-                fillType: 'none',
-                text: 'Slide Body',
-                font: { size: 16, bold: false, color: '#44546A', name: 'Calibri' },
+              set text(v: string) {
+                sh.text = v
               },
-            ],
-          })
-          pool.handleResponse(msg.id, 'response', {
-            slideIndex: slides.length - 1,
-            slideId: id,
-            slideCount: slides.length,
-          })
-          return
-        }
-        // Return realistic inspect_slide / generic execute_code summary
-        const targetSlide = slides[slides.length - 1]!
-        pool.handleResponse(msg.id, 'response', {
-          slideCount: slides.length,
-          slideId: targetSlide.id,
-          shapes: targetSlide.shapes.map((sh) => ({
-            id: sh.id,
-            name: sh.name,
-            type: sh.type,
-            left: sh.left,
-            top: sh.top,
-            width: sh.width,
-            height: sh.height,
-            text: sh.text,
-            font: sh.font,
-          })),
+              font: {
+                get size() {
+                  return sh.font?.size ?? 16
+                },
+                set size(v: number) {
+                  sh.font = { ...(sh.font ?? {}), size: v }
+                },
+                get color() {
+                  return sh.font?.color ?? '#000000'
+                },
+                set color(v: string) {
+                  sh.font = { ...(sh.font ?? {}), color: v }
+                },
+                get name() {
+                  return sh.font?.name ?? 'Calibri'
+                },
+                set name(v: string) {
+                  sh.font = { ...(sh.font ?? {}), name: v }
+                },
+                get bold() {
+                  return sh.font?.bold ?? false
+                },
+                set bold(v: boolean) {
+                  sh.font = { ...(sh.font ?? {}), bold: v }
+                },
+                load() {},
+              },
+              load() {},
+            },
+            load() {},
+          },
+          load() {},
         })
+
+        const wrapSlide = (s: BenchSlideState) => ({
+          get id() {
+            return s.id
+          },
+          layout: { name: 'Blank', load() {} },
+          shapes: {
+            get items() {
+              return s.shapes.map(wrapShape)
+            },
+            getCount() {
+              return { value: s.shapes.length }
+            },
+            addTextBox(text: string, geom?: { left?: number; top?: number; width?: number; height?: number }) {
+              const sh: BenchShapeState = {
+                id: `shape-${nextShapeId++}`,
+                name: 'TextBox',
+                type: 'TextBox',
+                left: geom?.left ?? 48,
+                top: geom?.top ?? 48,
+                width: geom?.width ?? 400,
+                height: geom?.height ?? 48,
+                fillColor: null,
+                fillType: 'none',
+                text,
+                font: { size: 16, bold: false, color: '#000000', name: 'Calibri' },
+              }
+              s.shapes.push(sh)
+              return wrapShape(sh)
+            },
+            addGeometricShape(
+              _shapeType: string,
+              geom?: { left?: number; top?: number; width?: number; height?: number },
+            ) {
+              const sh: BenchShapeState = {
+                id: `shape-${nextShapeId++}`,
+                name: 'Rectangle',
+                type: 'GeometricShape',
+                left: geom?.left ?? 48,
+                top: geom?.top ?? 120,
+                width: geom?.width ?? 200,
+                height: geom?.height ?? 100,
+                fillColor: '#FFFFFF',
+                fillType: 'solid',
+                text: null,
+                font: null,
+              }
+              s.shapes.push(sh)
+              return wrapShape(sh)
+            },
+            load() {},
+          },
+          load() {},
+        })
+
+        const mockContext = {
+          presentation: {
+            title: 'Benchmark Deck',
+            pageSetup: { slideWidth: 960, slideHeight: 540, load() {} },
+            slides: {
+              get items() {
+                return slides.map(wrapSlide)
+              },
+              getCount() {
+                return { value: slides.length }
+              },
+              getItemAt(idx: number) {
+                return wrapSlide(slides[idx]!)
+              },
+              add() {
+                const s: BenchSlideState = { id: `slide-${nextSlideId++}`, bgColor: '#FFFFFF', shapes: [] }
+                slides.push(s)
+                return wrapSlide(s)
+              },
+              load() {},
+            },
+            slideMasters: {
+              items: [{ name: 'Default', layouts: { items: [{ name: 'Blank' }], load() {} }, load() {} }],
+              load() {},
+            },
+            load() {},
+          },
+          async sync() {},
+        }
+
+        const AsyncFn = Object.getPrototypeOf(async () => {}).constructor as new (
+          ...args: string[]
+        ) => (ctx: unknown) => Promise<unknown>
+        void new AsyncFn('context', code)(mockContext)
+          .then((result) => {
+            pool.handleResponse(
+              msg.id,
+              'response',
+              result === undefined ? { ok: true, slideCount: slides.length } : result,
+            )
+          })
+          .catch((err: unknown) => {
+            pool.handleResponse(msg.id, 'error', err instanceof Error ? err.message : String(err))
+          })
       }
     },
   } as unknown as WebSocket
@@ -301,6 +446,7 @@ async function runTimedCall(client: Client, name: string, args: Record<string, u
   stats.calls += 1
   stats.requestBytes += Buffer.byteLength(JSON.stringify({ name, arguments: args }), 'utf8')
   const res = await client.callTool({ name, arguments: args })
+  expect(res.isError, `Benchmark tool call "${name}" failed: ${JSON.stringify(res.content)}`).not.toBe(true)
   const items = (res.content ?? []) as Array<{ type: string; text?: string; data?: string }>
   for (const item of items) {
     if (item.type === 'text' && item.text) {
@@ -332,7 +478,7 @@ describe('v2 measured token benchmark (executed v0.6 27-tool vs executed v2 7-to
       // 1. Executed v0.6 Legacy 27-tool workflow
       // ---------------------------------------------------------------------
       const legacyPool = new ConnectionPool()
-      attachMockLivePool(legacyPool, dummyPptx)
+      const legacyState = attachMockLivePool(legacyPool, dummyPptx)
       const legacyServer = new McpServer({ name: 'powerpoint-mcp-v06', version: '0.6.0' })
       registerTools(
         legacyServer,
@@ -381,7 +527,7 @@ describe('v2 measured token benchmark (executed v0.6 27-tool vs executed v2 7-to
       const sharedRevisionTargets = [2, 3, 4] as const // 1-based slides 2, 3, 4 (0-based indices 1, 2, 3)
 
       await runTimedCall(legacyClient, 'list_presentations', {}, legacyStats)
-      await runTimedCall(legacyClient, 'get_presentation_info', { presentationId: 'bench-deck' }, legacyStats)
+      await runTimedCall(legacyClient, 'inspect_deck', { presentationId: 'bench-deck' }, legacyStats)
 
       // Build the EXACT same 10-slide outline in legacy v0.6 style (manual shapes + inspect + screenshot per slide)
       for (let i = 0; i < sharedOutline.length; i++) {
@@ -395,11 +541,11 @@ describe('v2 measured token benchmark (executed v0.6 27-tool vs executed v2 7-to
         } else {
           code = `const s = context.presentation.slides.add(); await context.sync(); s.shapes.addTextBox(${JSON.stringify(spec.title)}, { left: 48, top: 48, width: 864, height: 44 }); s.shapes.addTextBox(${JSON.stringify(spec.bullets.map((b) => `• ${b}`).join('\n'))}, { left: 48, top: 120, width: 864, height: 300 }); await context.sync();`
         }
-        await runTimedCall(legacyClient, 'execute_code', { presentationId: 'bench-deck', code }, legacyStats)
+        await runTimedCall(legacyClient, 'execute_officejs', { presentationId: 'bench-deck', code }, legacyStats)
         await runTimedCall(
           legacyClient,
           'inspect_slide',
-          { presentationId: 'bench-deck', slideIndex: slideIdx0 },
+          { presentationId: 'bench-deck', slideRange: String(slideIdx0) },
           legacyStats,
         )
         await runTimedCall(
@@ -415,12 +561,12 @@ describe('v2 measured token benchmark (executed v0.6 27-tool vs executed v2 7-to
         await runTimedCall(
           legacyClient,
           'inspect_slide',
-          { presentationId: 'bench-deck', slideIndex: sIdx0 },
+          { presentationId: 'bench-deck', slideRange: String(sIdx0) },
           legacyStats,
         )
         await runTimedCall(
           legacyClient,
-          'execute_code',
+          'execute_officejs',
           {
             presentationId: 'bench-deck',
             code: `const s = context.presentation.slides.items[${sIdx0}]; s.shapes.items[0].textFrame.textRange.text = ${JSON.stringify(`Revised Slide ${slideNum1}`)}; await context.sync();`,
@@ -480,11 +626,11 @@ describe('v2 measured token benchmark (executed v0.6 27-tool vs executed v2 7-to
         v2Stats,
       )
 
-      // Same 3-slide surgical revision targeting 1-based slides 2, 3, 4 in ONE batched deck_edit call
+      // Same 3-slide surgical revision targeting the title text shape on 1-based slides 2, 3, 4 in ONE batched deck_edit call
       const revisionOps = sharedRevisionTargets.map((slideNum) => ({
         op: 'setText',
         slide: slideNum,
-        shapeId: v2State.slides[slideNum - 1]!.shapes[0]!.id,
+        shapeId: v2State.slides[slideNum - 1]!.shapes.find((s) => s.text !== null)!.id,
         text: `Revised Slide ${slideNum}`,
       }))
       await runTimedCall(
@@ -533,6 +679,25 @@ describe('v2 measured token benchmark (executed v0.6 27-tool vs executed v2 7-to
         v2Stats,
       )
       await v2Client.close()
+
+      // ---------------------------------------------------------------------
+      // 2.5 P2-D: Assert IDENTICAL final presentation state & revisions between v0.6 and v2!
+      // ---------------------------------------------------------------------
+      expect(legacyState.slides.length).toBe(11)
+      expect(v2State.slides.length).toBe(legacyState.slides.length)
+      for (let idx = 0; idx < legacyState.slides.length; idx++) {
+        const legacyTexts = legacyState.slides[idx]!.shapes.map((s) => s.text).filter((t): t is string => Boolean(t))
+        const v2Texts = v2State.slides[idx]!.shapes.map((s) => s.text).filter((t): t is string => Boolean(t))
+        expect(legacyTexts).toEqual(v2Texts)
+      }
+      for (const slideNum1 of sharedRevisionTargets) {
+        expect(legacyState.slides[slideNum1 - 1]!.shapes.find((s) => s.text !== null)!.text).toBe(
+          `Revised Slide ${slideNum1}`,
+        )
+        expect(v2State.slides[slideNum1 - 1]!.shapes.find((s) => s.text !== null)!.text).toBe(
+          `Revised Slide ${slideNum1}`,
+        )
+      }
 
       // ---------------------------------------------------------------------
       // 3. Honest measured accounting (separating measured bytes, author est., reviewer cost)

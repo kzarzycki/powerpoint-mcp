@@ -352,6 +352,11 @@ function executeBatch(ops, requestId) {
               'UNSUPPORTED_HOST: Office.context.document.goToByIdAsync is required to guarantee image insertion targets the requested slide',
             )
           }
+          // P1-F: Snapshot target slide shapes BEFORE insertion so we can verify the image actually landed there
+          imgTarget.slide.shapes.load('items')
+          await context.sync()
+          const beforeShapeIds = new Set(imgTarget.slide.shapes.items.map((sh) => sh.id))
+
           const imgOpts = { coercionType: Office.CoercionType.Image }
           if (op.left !== undefined) imgOpts.imageLeft = op.left
           if (op.top !== undefined) imgOpts.imageTop = op.top
@@ -373,7 +378,18 @@ function executeBatch(ops, requestId) {
               })
             })
           })
+          // Verify the newly inserted image shape actually appeared on the requested target slide
+          imgTarget.slide.shapes.load('items')
+          await context.sync()
+          const insertedShapes = imgTarget.slide.shapes.items.filter((sh) => !beforeShapeIds.has(sh.id))
+          if (insertedShapes.length === 0) {
+            throw new Error(
+              `IMAGE_INSERT_TARGET_MISMATCH: setSelectedDataAsync succeeded, but no new shape appeared on target slide ${imgTarget.index + 1} (${imgTarget.slide.id}).`,
+            )
+          }
           opResult.slideId = imgTarget.slide.id
+          opResult.shapeId = insertedShapes[insertedShapes.length - 1].id
+          opResult.verifiedOnTargetSlide = true
           opResult.inserted = true
         } else if (op.op === 'deleteSlide') {
           const delTarget = await resolveSlide(op.slide, op.slideId)
@@ -432,7 +448,46 @@ function executeBatch(ops, requestId) {
           })
           tblShape.load('id,name')
           await context.sync()
+          // P1-E2: Apply validated table cell typography so live PowerPoint cells match estimator assumptions
+          if (op.font && tblShape.table) {
+            const tbl = tblShape.table
+            if (typeof tbl.getCellOrNullObject === 'function') {
+              const cells = []
+              for (let r = 0; r < op.rows; r++) {
+                for (let c = 0; c < op.cols; c++) {
+                  const cell = tbl.getCellOrNullObject(r, c)
+                  cell.load('isNullObject')
+                  cells.push(cell)
+                }
+              }
+              await context.sync()
+              for (const cell of cells) {
+                if (!cell.isNullObject && cell.text) {
+                  const targetFont = cell.text.font || cell.text.textRange?.font
+                  if (targetFont) applyFont(targetFont, op.font)
+                } else if (!cell.isNullObject && cell.textRange?.font) {
+                  applyFont(cell.textRange.font, op.font)
+                }
+              }
+              await context.sync()
+            } else if (tbl.rows) {
+              tbl.rows.load('items')
+              await context.sync()
+              for (const row of tbl.rows.items || []) {
+                if (row.cells) row.cells.load('items')
+              }
+              await context.sync()
+              for (const row of tbl.rows.items || []) {
+                for (const cell of row.cells?.items || []) {
+                  const targetFont = cell.text?.font || cell.textRange?.font
+                  if (targetFont) applyFont(targetFont, op.font)
+                }
+              }
+              await context.sync()
+            }
+          }
           opResult.shapeId = tblShape.id
+          if (op.font) opResult.fontApplied = op.font
         } else if (op.op === 'setText') {
           const stSlide = await resolveSlide(op.slide, op.slideId)
           const stShape = await findShape(stSlide.slide, op.shapeId)

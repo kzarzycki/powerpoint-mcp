@@ -487,6 +487,21 @@ async function connectSimulatedAddin(
                 )
               }
               const s = findSlide(op.slide, op.slideId)
+              const imgShapeId = `shape-${nextShapeNum++}`
+              s.shapes.push({
+                id: imgShapeId,
+                name: 'Picture',
+                type: 'Picture',
+                left: typeof op.left === 'number' ? op.left : 48,
+                top: typeof op.top === 'number' ? op.top : 48,
+                width: typeof op.width === 'number' ? op.width : 120,
+                height: typeof op.height === 'number' ? op.height : 80,
+                rotation: 0,
+                fillColor: null,
+                fillType: 'none',
+                text: null,
+                font: null,
+              })
               s.imagesInserted.push({
                 base64Length: String(op.base64Data ?? '').length,
                 left: typeof op.left === 'number' ? op.left : undefined,
@@ -494,7 +509,14 @@ async function connectSimulatedAddin(
                 width: typeof op.width === 'number' ? op.width : undefined,
                 height: typeof op.height === 'number' ? op.height : undefined,
               })
-              completed.push({ index: i, op: op.op, slideId: s.id, inserted: true })
+              completed.push({
+                index: i,
+                op: op.op,
+                slideId: s.id,
+                shapeId: imgShapeId,
+                inserted: true,
+                verifiedOnTargetSlide: true,
+              })
             } else if (op.op === 'setBackground') {
               const s = findSlide(op.slide, op.slideId)
               s.bgColor = String(op.color)
@@ -532,7 +554,7 @@ async function connectSimulatedAddin(
                 fillColor: null,
                 fillType: 'none',
                 text: null,
-                font: null,
+                font: (op.font as SimShape['font']) ?? null,
               })
               completed.push({ index: i, op: op.op, shapeId: id })
             } else if (op.op === 'setText') {
@@ -679,6 +701,25 @@ describe('v2 E2E Suite 1: compose layout kernel, worker SDK, offline golden deck
         },
       }),
     ).toThrow(/COMPOSE_LAYOUT_OVERFLOW/)
+
+    // P1-E2: Valid table compose carries the validated font specification onto the live `addTable` op
+    const validTable = composeSlide({
+      template: 'table',
+      content: {
+        title: 'Quarterly Metrics',
+        headers: ['Metric', 'Q1', 'Q2'],
+        rows: [
+          ['ARR', '$4.2M', '$5.1M'],
+          ['Retention', '118%', '121%'],
+        ],
+      },
+    })
+    const tableOp = validTable.ops.find((o) => o.op === 'addTable')
+    expect(tableOp).toBeDefined()
+    expect(tableOp && tableOp.op === 'addTable' ? tableOp.font?.size : undefined).toBe(
+      validTable.syntheticSlide.shapes.find((s) => s.name === 'Data Table')?.fontSizePt,
+    )
+    expect(tableOp && tableOp.op === 'addTable' ? tableOp.font?.color : undefined).toMatch(/^#[0-9A-F]{6}$/)
 
     // P1-E: Composing onto an existing slide with an overlapping shape -> MUST throw COMPOSE_LAYOUT_OVERFLOW
     expect(() =>
@@ -1188,10 +1229,342 @@ describe('v2 E2E Suite 1: compose layout kernel, worker SDK, offline golden deck
     )
     expect((oxRes.failed as { safeToRetry: boolean }).safeToRetry).toBe(false)
     expect((oxRes.failed as { requiresFreshRead: boolean }).requiresFreshRead).toBe(true)
+    expect((oxRes.unknownOutcome as Array<{ publicOpIndex: number }>).map((u) => u.publicOpIndex)).toEqual([0])
 
+    // P1-G1: Ordinary post-dispatch cleanup error during OOXML reimport MUST ALSO return
+    // COMMAND_OUTCOME_UNKNOWN, safeToRetry: false, requiresFreshRead: true, and bumped revision!
+    let cleanupRev = 7
+    const cleanupErrBridge = Object.assign(Object.create(dropBridge) as object, {
+      async listPresentations() {
+        return [{ presentationId: 'cleanup-deck', filePath: null, revision: cleanupRev }]
+      },
+      async getRevision() {
+        return cleanupRev
+      },
+      async sendCommand(_action: string, params: Record<string, unknown>) {
+        const code = String(params.code ?? '')
+        if (code.includes('slides.items.map((s) => String(s.id))')) {
+          return { presentationId: 'cleanup-deck', revision: cleanupRev, data: ['s-1'] }
+        }
+        const minBuf = await buildSyntheticPptx({ slides: [{ shapes: [] }] })
+        return {
+          presentationId: 'cleanup-deck',
+          revision: cleanupRev,
+          data: { slideId: 's-1', slideIndex: 0, base64: minBuf.toString('base64') },
+        }
+      },
+      async executeTransaction() {
+        cleanupRev += 1 // daemon bumped revision after post-insert cleanup failure
+        throw new Error('Atomic reimport cleanup failed: expected 1 slides, got 2')
+      },
+    }) as unknown as BridgeClient
+    const clServer = new McpServer({ name: 'cleanup-test', version: '2.0.0' })
+    registerV2Tools(clServer, { bridge: cleanupErrBridge, serverVersion: '2.0.0', transportMode: 'in-memory' })
+    const [clC, clS] = InMemoryTransport.createLinkedPair()
+    const clClient = new Client({ name: 'cleanup-client', version: '1.0.0' })
+    await Promise.all([clServer.connect(clS), clClient.connect(clC)])
+    const clRes = parseToolJson(
+      await clClient.callTool({
+        name: 'deck_edit',
+        arguments: {
+          target: { presentationId: 'cleanup-deck' },
+          expectedRevision: 7,
+          skipLint: true,
+          ops: [{ op: 'setNotes', slide: 1, text: 'Notes with cleanup failure' }],
+        },
+      }),
+    )
+    expect(clRes.ok).toBe(false)
+    expect(clRes.errorCode).toBe('COMMAND_OUTCOME_UNKNOWN')
+    expect(clRes.safeToRetry).toBe(false)
+    expect(clRes.requiresFreshRead).toBe(true)
+    expect(clRes.numericRevision).toBe(8)
+    expect((clRes.unknownOutcome as Array<{ publicOpIndex: number }>).map((u) => u.publicOpIndex)).toEqual([0])
+
+    // P1-NEW-01: Multi-operation uncertain Office.js segment after an earlier completed segment:
+    // op 0 (setNotes) completes; ops 1, 2, 3 (addTextBox x3) are dispatched together and drop ->
+    // ALL of [1, 2, 3] MUST appear in `unknownOutcome`, and ONLY genuinely undispatched op [4] in `unattempted`!
+    let segRev = 10
+    const multiSegBridge = Object.assign(Object.create(dropBridge) as object, {
+      async listPresentations() {
+        return [{ presentationId: 'seg-deck', filePath: null, revision: segRev }]
+      },
+      async getRevision() {
+        return segRev
+      },
+      async sendCommand(_action: string, params: Record<string, unknown>) {
+        const code = String(params.code ?? '')
+        if (code.includes('slides.items.map((s) => String(s.id))')) {
+          return { presentationId: 'seg-deck', revision: segRev, data: ['s-1'] }
+        }
+        const minBuf = await buildSyntheticPptx({ slides: [{ shapes: [] }] })
+        return {
+          presentationId: 'seg-deck',
+          revision: segRev,
+          data: { slideId: 's-1', slideIndex: 0, base64: minBuf.toString('base64') },
+        }
+      },
+      async executeTransaction(req: { action: string }) {
+        segRev += 1
+        if (req.action === 'executeCode') {
+          // Segment 1 (op 0: setNotes) succeeds
+          return { presentationId: 'seg-deck', revision: segRev, data: { newSlideId: 's-1-new', slideCount: 1 } }
+        }
+        // Segment 2 (ops 1, 2, 3: executeBatch) drops mid-flight!
+        throw new CommandOutcomeError('unknown', 'Connection dropped mid-batch')
+      },
+    }) as unknown as BridgeClient
+    const segServer = new McpServer({ name: 'seg-test', version: '2.0.0' })
+    registerV2Tools(segServer, { bridge: multiSegBridge, serverVersion: '2.0.0', transportMode: 'in-memory' })
+    const [segC, segS] = InMemoryTransport.createLinkedPair()
+    const segClient = new Client({ name: 'seg-client', version: '1.0.0' })
+    await Promise.all([segServer.connect(segS), segClient.connect(segC)])
+    const segRes = parseToolJson(
+      await segClient.callTool({
+        name: 'deck_edit',
+        arguments: {
+          target: { presentationId: 'seg-deck' },
+          expectedRevision: 10,
+          skipLint: true,
+          ops: [
+            { op: 'setNotes', slide: 1, text: 'Segment 1 notes' },
+            { op: 'addTextBox', slide: 1, text: 'Box A', left: 48, top: 48, width: 200, height: 40 },
+            { op: 'addTextBox', slide: 1, text: 'Box B', left: 48, top: 100, width: 200, height: 40 },
+            { op: 'addTextBox', slide: 1, text: 'Box C', left: 48, top: 152, width: 200, height: 40 },
+            { op: 'setNotes', slide: 1, text: 'Undispatched Segment 3 notes' },
+          ],
+        },
+      }),
+    )
+    expect(segRes.ok).toBe(false)
+    expect(segRes.errorCode).toBe('COMMAND_OUTCOME_UNKNOWN')
+    expect(segRes.safeToRetry).toBe(false)
+    expect(segRes.requiresFreshRead).toBe(true)
+    expect(segRes.numericRevision).toBe(12)
+    expect((segRes.completed as Array<{ publicOpIndex: number }>).map((c) => c.publicOpIndex)).toEqual([0])
+    expect((segRes.unknownOutcome as Array<{ publicOpIndex: number }>).map((u) => u.publicOpIndex)).toEqual([1, 2, 3])
+    expect((segRes.unattempted as Array<{ publicOpIndex: number }>).map((u) => u.publicOpIndex)).toEqual([4])
+
+    await segClient.close()
+    await clClient.close()
     await oxClient.close()
     await dropClient.close()
     await nsClient.close()
+  })
+
+  it('rejects inconsistent atomic OOXML exports and falls back cleanly to officejs-only (P2-NEW-02)', async () => {
+    // Build a 2-slide OOXML archive while live Office.js reports only 1 slide -> slide-count mismatch!
+    const twoSlideBuf = await buildSyntheticPptx({
+      slides: [{ shapes: [] }, { shapes: [] }],
+    })
+    const makeInconsistentBridge = (payload: Record<string, unknown>) =>
+      ({
+        mode: 'in-process',
+        async listPresentations() {
+          return [{ presentationId: 'race-deck', filePath: null, revision: 3 }]
+        },
+        async sendCommand() {
+          return { presentationId: 'race-deck', revision: 3, data: payload }
+        },
+        async executeTransaction() {
+          throw new Error('unused')
+        },
+        async getRevision() {
+          return 3
+        },
+        async bumpRevision() {
+          return 4
+        },
+        async getDaemonInfo() {
+          return null
+        },
+        async issueReviewBundle() {
+          throw new Error('unused')
+        },
+        async submitVisualVerdict() {
+          throw new Error('unused')
+        },
+        async getValidVerdict() {
+          return null
+        },
+        async invalidateVerdicts() {},
+      }) as unknown as BridgeClient
+
+    // Case 1: ooxmlConsistent === false (slide ordering changed mid-export)
+    const inconsistentFlagBridge = makeInconsistentBridge({
+      slideWidth: 960,
+      slideHeight: 540,
+      canvasDimensionsResolved: true,
+      layouts: [{ index: 0, masterIndex: 0, layoutIndexInMaster: 0, name: 'Blank' }],
+      slides: [{ slide: 1, id: 's-1', layoutName: 'Blank', bgColor: '#FFFFFF', bgFillType: 'solid', shapes: [] }],
+      ooxmlConsistent: false,
+      ooxmlBase64: twoSlideBuf.toString('base64'),
+    })
+    const res1 = await readLiveDeckModel(inconsistentFlagBridge, 'race-deck')
+    expect(res1.extractionMode).toBe('officejs-only')
+    expect(res1.deck.slides).toHaveLength(1)
+
+    // Case 2: ooxmlConsistent === true, but exported archive has 2 slides while Office.js snapshot has 1 slide
+    const countMismatchBridge = makeInconsistentBridge({
+      slideWidth: 960,
+      slideHeight: 540,
+      canvasDimensionsResolved: true,
+      layouts: [{ index: 0, masterIndex: 0, layoutIndexInMaster: 0, name: 'Blank' }],
+      slides: [{ slide: 1, id: 's-1', layoutName: 'Blank', bgColor: '#FFFFFF', bgFillType: 'solid', shapes: [] }],
+      ooxmlConsistent: true,
+      ooxmlBase64: twoSlideBuf.toString('base64'),
+    })
+    const res2 = await readLiveDeckModel(countMismatchBridge, 'race-deck')
+    expect(res2.extractionMode).toBe('officejs-only')
+    expect(res2.deck.slides).toHaveLength(1)
+  })
+
+  it('validates accumulated projected slide geometry, unresolved existing geometry, and CAS revision binding for compose (P1-E1)', async () => {
+    const capturedExpectedRevisions: Array<number | undefined> = []
+    let deckShapes: Array<Record<string, unknown>> = []
+    let deckRev = 5
+
+    const composeCheckBridge = {
+      mode: 'in-process',
+      async listPresentations() {
+        return [{ presentationId: 'comp-deck', filePath: null, revision: deckRev }]
+      },
+      async getRevision() {
+        return deckRev
+      },
+      async bumpRevision() {
+        return ++deckRev
+      },
+      async getDaemonInfo() {
+        return null
+      },
+      async issueReviewBundle() {
+        throw new Error('unused')
+      },
+      async submitVisualVerdict() {
+        throw new Error('unused')
+      },
+      async getValidVerdict() {
+        return null
+      },
+      async invalidateVerdicts() {},
+      async sendCommand(_action: string, params: Record<string, unknown>) {
+        const code = String(params.code ?? '')
+        if (code.includes('slides.items.map((s) => String(s.id))')) {
+          return { presentationId: 'comp-deck', revision: deckRev, data: ['s-1'] }
+        }
+        return {
+          presentationId: 'comp-deck',
+          revision: deckRev,
+          data: {
+            slideWidth: 960,
+            slideHeight: 540,
+            canvasDimensionsResolved: true,
+            layouts: [{ index: 0, masterIndex: 0, layoutIndexInMaster: 0, name: 'Blank' }],
+            slides: [
+              {
+                slide: 1,
+                id: 's-1',
+                layoutName: 'Blank',
+                bgColor: '#FFFFFF',
+                bgFillType: 'solid',
+                shapes: deckShapes,
+              },
+            ],
+            ooxmlConsistent: false,
+            ooxmlBase64: null,
+          },
+        }
+      },
+      async executeTransaction(req: { expectedRevision?: number }) {
+        capturedExpectedRevisions.push(req.expectedRevision)
+        deckRev += 1
+        return {
+          presentationId: 'comp-deck',
+          revision: deckRev,
+          data: { completed: [{ index: 0, op: 'setBackground' }], failed: null, unattempted: [] },
+        }
+      },
+    } as unknown as BridgeClient
+
+    const server = new McpServer({ name: 'compose-e1-test', version: '2.0.0' })
+    registerV2Tools(server, { bridge: composeCheckBridge, serverVersion: '2.0.0', transportMode: 'in-memory' })
+    const [cT, sT] = InMemoryTransport.createLinkedPair()
+    const client = new Client({ name: 'compose-e1-client', version: '1.0.0' })
+    await Promise.all([server.connect(sT), client.connect(cT)])
+
+    // 1. Two compose ops targeting the SAME initially blank slide -> MUST reject with COMPOSE_LAYOUT_OVERFLOW
+    const doubleCompose = await client.callTool({
+      name: 'deck_edit',
+      arguments: {
+        target: { presentationId: 'comp-deck' },
+        skipLint: true,
+        ops: [
+          { op: 'compose', slide: 1, template: 'bullets', content: { title: 'First', bullets: ['Point 1'] } },
+          { op: 'compose', slide: 1, template: 'bullets', content: { title: 'Second', bullets: ['Point 2'] } },
+        ],
+      },
+    })
+    expect(doubleCompose.isError).toBe(true)
+    expect(parseToolJson(doubleCompose).code).toBe('COMPOSE_LAYOUT_OVERFLOW')
+
+    // 2. Preceding addTextBox followed by compose on the same initially blank slide -> MUST reject!
+    const textThenCompose = await client.callTool({
+      name: 'deck_edit',
+      arguments: {
+        target: { presentationId: 'comp-deck' },
+        skipLint: true,
+        ops: [
+          { op: 'addTextBox', slide: 1, name: 'Banner', text: 'Header', left: 48, top: 48, width: 400, height: 60 },
+          { op: 'compose', slide: 1, template: 'bullets', content: { title: 'Overlaps Banner', bullets: ['Item'] } },
+        ],
+      },
+    })
+    expect(textThenCompose.isError).toBe(true)
+    expect(parseToolJson(textThenCompose).code).toBe('COMPOSE_LAYOUT_OVERFLOW')
+    expect(String(parseToolJson(textThenCompose).message)).toContain('Banner')
+
+    // 3. Existing slide with unresolved bounds -> MUST reject with COMPOSE_LAYOUT_UNVERIFIABLE
+    deckShapes = [
+      {
+        id: 'sh-u',
+        name: 'UnknownBoundsShape',
+        type: 'GeometricShape',
+        left: null,
+        top: null,
+        width: null,
+        height: null,
+        rotation: 0,
+        zOrder: 0,
+      },
+    ]
+    const unresolvedCompose = await client.callTool({
+      name: 'deck_edit',
+      arguments: {
+        target: { presentationId: 'comp-deck' },
+        skipLint: true,
+        ops: [{ op: 'compose', slide: 1, template: 'title', content: { title: 'Blocked' } }],
+      },
+    })
+    expect(unresolvedCompose.isError).toBe(true)
+    expect(parseToolJson(unresolvedCompose).code).toBe('COMPOSE_LAYOUT_UNVERIFIABLE')
+
+    // 4. Blank slide with caller omitting expectedRevision -> execution MUST CAS-bind the read snapshot revision (5)!
+    deckShapes = []
+    const boundCompose = parseToolJson(
+      await client.callTool({
+        name: 'deck_edit',
+        arguments: {
+          target: { presentationId: 'comp-deck' },
+          skipLint: true,
+          ops: [{ op: 'compose', slide: 1, template: 'title', content: { title: 'CAS Bound Title' } }],
+        },
+      }),
+    )
+    expect(boundCompose.ok).toBe(true)
+    expect(capturedExpectedRevisions[0]).toBe(5)
+
+    await client.close()
   })
 })
 
@@ -1510,14 +1883,43 @@ describe('v2 E2E Suite 2: real detached daemon, multi-client STDIO MCP & faithfu
             target: { presentationId: presId },
             includeVisualBundle: true,
             authorModelFamily: 'gemini',
+            profile: { name: 'default', minFontSizePt: 10 },
           },
         }),
       )
-      const c1Bundle = c1Check.visualReviewBundle as { bundleId: string; deckRevision: string }
+      const c1Bundle = c1Check.visualReviewBundle as {
+        bundleId: string
+        deckRevision: string
+        profileFingerprint?: string
+      }
       expect(c1Bundle.bundleId).toBeTruthy()
+      expect(c1Bundle.profileFingerprint).toBeTruthy()
 
       // Close Client 1 BEFORE Client 2 submits the verdict — proves review state lives in daemon, NOT Client 1!
       await client1.close()
+
+      // P1-B: Attempting to submit verdict with a weaker/different Tier-1 profile MUST fail with PROFILE_MISMATCH!
+      const c2WrongProfile = await client2.callTool({
+        name: 'deck_check',
+        arguments: {
+          mode: 'submitVerdict',
+          target: { presentationId: presId },
+          profile: { name: 'default', minFontSizePt: 6, ruleSeverities: { contrast: 'off' } },
+          verdict: {
+            bundleId: c1Bundle.bundleId,
+            deckRevision: c1Bundle.deckRevision,
+            authorModelFamily: 'gemini',
+            reviewerModelFamily: 'openai',
+            criteria: DEFAULT_VISUAL_RUBRIC.map((r) => ({
+              id: r.id,
+              passed: true,
+              evidence: 'Attempt under weaker profile must be rejected.',
+            })),
+          },
+        },
+      })
+      expect(c2WrongProfile.isError).toBe(true)
+      expect(parseToolJson(c2WrongProfile).code).toBe('PROFILE_MISMATCH')
 
       const c2Submit = parseToolJson(
         await client2.callTool({
@@ -1525,6 +1927,7 @@ describe('v2 E2E Suite 2: real detached daemon, multi-client STDIO MCP & faithfu
           arguments: {
             mode: 'submitVerdict',
             target: { presentationId: presId },
+            profile: { name: 'default', minFontSizePt: 10 },
             verdict: {
               bundleId: c1Bundle.bundleId,
               deckRevision: c1Bundle.deckRevision,

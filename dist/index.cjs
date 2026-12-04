@@ -9621,7 +9621,7 @@ var require_websocket = __commonJS({
     var net = require("net");
     var querystring = require("querystring");
     var tls = require("tls");
-    var { randomBytes, createHash: createHash4 } = require("crypto");
+    var { randomBytes, createHash: createHash5 } = require("crypto");
     var { Duplex, Readable: Readable2 } = require("stream");
     var { URL: URL2 } = require("url");
     var PerMessageDeflate2 = require_permessage_deflate();
@@ -10318,7 +10318,7 @@ var require_websocket = __commonJS({
           abortHandshake(websocket, socket, "Invalid Upgrade header");
           return;
         }
-        const digest = createHash4("sha1").update(key + GUID).digest("base64");
+        const digest = createHash5("sha1").update(key + GUID).digest("base64");
         if (res.headers["sec-websocket-accept"] !== digest) {
           abortHandshake(websocket, socket, "Invalid Sec-WebSocket-Accept header");
           return;
@@ -10703,7 +10703,7 @@ var require_websocket_server = __commonJS({
     var EventEmitter = require("events");
     var http = require("http");
     var { Duplex } = require("stream");
-    var { createHash: createHash4 } = require("crypto");
+    var { createHash: createHash5 } = require("crypto");
     var extension2 = require_extension();
     var PerMessageDeflate2 = require_permessage_deflate();
     var subprotocol2 = require_subprotocol();
@@ -11013,7 +11013,7 @@ var require_websocket_server = __commonJS({
           );
         }
         if (this._state > RUNNING) return abortHandshake(socket, 503);
-        const digest = createHash4("sha1").update(key + GUID).digest("base64");
+        const digest = createHash5("sha1").update(key + GUID).digest("base64");
         const headers = [
           "HTTP/1.1 101 Switching Protocols",
           "Upgrade: websocket",
@@ -62512,6 +62512,26 @@ function resolveQualityProfile(input2) {
 }
 
 // server/v2/quality-engine.ts
+function canonicalizeValue(value) {
+  if (Array.isArray(value)) {
+    return value.map(canonicalizeValue);
+  }
+  if (value !== null && typeof value === "object") {
+    const out = {};
+    for (const key of Object.keys(value).sort()) {
+      const v = value[key];
+      if (v !== void 0) {
+        out[key] = canonicalizeValue(v);
+      }
+    }
+    return out;
+  }
+  return value;
+}
+function computeProfileFingerprint(profile) {
+  const canonical = JSON.stringify(canonicalizeValue(profile));
+  return (0, import_node_crypto2.createHash)("sha256").update(canonical).digest("hex");
+}
 var DEFAULT_SEVERITIES = {
   bounds: "error",
   margin: "warn",
@@ -63163,10 +63183,10 @@ function lintDeckModel(deck, profileInput, options) {
             findings.push({
               ruleId: "alignment",
               severity: alignSev,
-              confidence: rotationUncertain ? "suspected" : "confirmed",
+              confidence: canvasKnown && !rotationUncertain ? "confirmed" : "suspected",
               slide: slide.slide,
               shapeIds: [a.id, b.id],
-              message: `"${a.name}" and "${b.name}" are near-aligned on ${drift.axis} (off by ${Math.round(drift.value * 10) / 10}pt)`,
+              message: `"${a.name}" and "${b.name}" are near-aligned on ${drift.axis} (off by ${Math.round(drift.value * 10) / 10}pt)${!canvasKnown ? " [canvas unresolved]" : rotationUncertain ? " [rotation unresolved]" : ""}`,
               measured: Math.round(drift.value * 10) / 10,
               threshold: profile.alignmentMinDriftPt
             });
@@ -63188,6 +63208,7 @@ function lintDeckModel(deck, profileInput, options) {
   return {
     revision: deck.revision,
     profile: profile.name,
+    profileFingerprint: computeProfileFingerprint(profile),
     passed: errors === 0,
     summary: {
       slidesChecked: targetSlides.length,
@@ -63308,6 +63329,7 @@ var VerdictStore = class {
       rubricIds,
       passThreshold: opts.passThreshold ?? 0.85,
       ...opts.profileName ? { profileName: opts.profileName } : {},
+      ...opts.profileFingerprint ? { profileFingerprint: opts.profileFingerprint } : {},
       issuedAt: (/* @__PURE__ */ new Date()).toISOString()
     };
     this.bundles.set(bundle.bundleId, bundle);
@@ -63334,6 +63356,11 @@ var VerdictStore = class {
     if (parsed.authorModelFamily !== issuedBundle.authorModelFamily) {
       throw new Error(
         `AUTHOR_FAMILY_MISMATCH: Submitted authorModelFamily "${parsed.authorModelFamily}" does not match issued bundle authorModelFamily "${issuedBundle.authorModelFamily}".`
+      );
+    }
+    if (issuedBundle.profileFingerprint && tier1Report.profileFingerprint !== issuedBundle.profileFingerprint) {
+      throw new Error(
+        `PROFILE_MISMATCH: Submitted Tier-1 quality profile (${tier1Report.profileFingerprint}) does not match the quality profile bound to review bundle "${parsed.bundleId}" (${issuedBundle.profileFingerprint}). Re-run deck_check with the same profile or issue a new bundle.`
       );
     }
     const effectiveThreshold = issuedBundle.passThreshold ?? passThreshold;
@@ -64619,7 +64646,8 @@ var AddTableOpSchema = external_exports.object({
   top: external_exports.number().finite(),
   width: external_exports.number().positive().finite(),
   height: external_exports.number().positive().finite(),
-  values: external_exports.array(external_exports.array(external_exports.string())).optional()
+  values: external_exports.array(external_exports.array(external_exports.string())).optional(),
+  font: FontSpecSchema.optional()
 }).strict().refine(hasSlideRef, SLIDE_REF_MSG);
 var SetTextOpSchema = external_exports.object({
   op: external_exports.literal("setText"),
@@ -66125,13 +66153,26 @@ function composeSlide(input2) {
         `COMPOSE_LAYOUT_OVERFLOW: Table cell (${fitCheck.row},${fitCheck.col}) requires ~${fitCheck.needed}pt height at ${tableFontSize}pt, exceeding cell height ${Math.round(cellH)}pt (cell width ${Math.round(cellW)}pt)`
       );
     }
+    const resolvedTableFontSize = clampFontSize(tableFontSize, floor, constraintsApplied, "Data Table");
+    const resolvedTableColor = ensureAccessibleColor(
+      palette.text,
+      palette.surface,
+      4.5,
+      constraintsApplied,
+      "Data Table"
+    );
     ops.push({
       op: "addTable",
       ...slideRef,
       rows: allRows.length,
       cols: headers.length,
       ...rect,
-      values: allRows
+      values: allRows,
+      font: {
+        size: resolvedTableFontSize,
+        color: resolvedTableColor,
+        ...palette.fontBody ? { name: palette.fontBody } : {}
+      }
     });
     synthShapes.push({
       id: String(nextShapeId++),
@@ -66139,8 +66180,8 @@ function composeSlide(input2) {
       ...rect,
       fillHex: palette.surface,
       text: allRows.map((r) => r.join("  |  ")).join("\n"),
-      fontSizePt: clampFontSize(tableFontSize, floor, constraintsApplied, "Data Table"),
-      fontColorHex: ensureAccessibleColor(palette.text, palette.surface, 4.5, constraintsApplied, "Data Table"),
+      fontSizePt: resolvedTableFontSize,
+      fontColorHex: resolvedTableColor,
       ...palette.fontBody ? { fontFamily: palette.fontBody } : {}
     });
     trackedBoxes.push({ name: "Data Table", rect });
@@ -67907,19 +67948,20 @@ async function readLiveDeckModel(bridge, presentationId) {
           ]
         }))
       } : void 0;
+      const boundsKnown = typeof sh.left === "number" && Number.isFinite(sh.left) && typeof sh.top === "number" && Number.isFinite(sh.top) && typeof sh.width === "number" && Number.isFinite(sh.width) && typeof sh.height === "number" && Number.isFinite(sh.height);
       const rotationKnown = typeof sh.rotation === "number" && Number.isFinite(sh.rotation);
       return {
         id: sh.id,
         name: sh.name,
         type: mapLiveShapeType(sh.type),
         ...sh.placeholderType ? { placeholder: { type: sh.placeholderType, idx: 0 } } : {},
-        bounds: {
+        bounds: boundsKnown ? {
           left: sh.left,
           top: sh.top,
           width: Math.max(0, sh.width),
           height: Math.max(0, sh.height)
-        },
-        boundsResolved: true,
+        } : { left: 0, top: 0, width: 0, height: 0 },
+        boundsResolved: boundsKnown,
         rotationDeg: rotationKnown ? sh.rotation : 0,
         rotationResolved: rotationKnown,
         zOrder: typeof sh.zOrder === "number" ? sh.zOrder : sIdx,
@@ -69210,7 +69252,12 @@ function classifyError(err) {
   const msg = err instanceof Error ? err.message : String(err);
   const prefixMatch = /^([A-Z][A-Z0-9_]{2,}):\s*(.*)$/.exec(msg);
   if (prefixMatch) {
-    return { code: prefixMatch[1], message: prefixMatch[2] || msg };
+    const code = prefixMatch[1];
+    const message = prefixMatch[2] || msg;
+    if (code === "STALE_REVISION") {
+      return { code, message, details: { safeToRetry: false, requiresFreshRead: true } };
+    }
+    return { code, message };
   }
   return { code: "TOOL_ERROR", message: msg };
 }
@@ -69355,6 +69402,9 @@ if (reqSlideId) {
 if (typeof slide.exportAsBase64 !== 'function') {
   throw new Error('UNSUPPORTED_HOST_CAPABILITY: PowerPointApi 1.8 slide.exportAsBase64 is not supported on this host');
 }
+if (typeof context.presentation.insertSlidesFromBase64 !== 'function') {
+  throw new Error('UNSUPPORTED_HOST_CAPABILITY: PowerPointApi 1.8 insertSlidesFromBase64 is not supported on this host');
+}
 const exported = slide.exportAsBase64();
 await context.sync();
 return { base64: exported.value, slideId: slide.id, slideIndex };
@@ -69419,18 +69469,28 @@ if (slides.items.length !== countBefore) {
 }
 return { newSlideId, slideCount: slides.items.length };
 `;
-  const tx = await bridge.executeTransaction({
-    action: "executeCode",
-    params: { code },
-    presentationId,
-    ...expectedRevision !== void 0 ? { expectedRevision } : {},
-    mutating: true
-  });
-  const data = tx.data ?? {};
-  return {
-    newSlideId: data.newSlideId ?? originalSlideId,
-    revision: tx.revision
-  };
+  try {
+    const tx = await bridge.executeTransaction({
+      action: "executeCode",
+      params: { code },
+      presentationId,
+      ...expectedRevision !== void 0 ? { expectedRevision } : {},
+      mutating: true
+    });
+    const data = tx.data ?? {};
+    return {
+      newSlideId: data.newSlideId ?? originalSlideId,
+      revision: tx.revision
+    };
+  } catch (err) {
+    if (err instanceof CommandOutcomeError) throw err;
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg.startsWith("STALE_REVISION:")) throw err;
+    throw new CommandOutcomeError(
+      "unknown",
+      `OOXML slide reimport failed after dispatch (slide state may have partially mutated): ${msg}`
+    );
+  }
 }
 async function applyOoxmlOpOnLiveSlide(bridge, presentationId, op, resolvedRef, expectedRevision) {
   const exported = await exportSingleLiveSlideForOoxml(bridge, presentationId, resolvedRef);
@@ -69523,6 +69583,7 @@ async function executeValidatedPlan(params) {
   let outcomeRequiresFreshRead;
   const completed = [];
   let failed = null;
+  const unknownOutcome = [];
   const unattempted = [];
   const followAlias = (id) => {
     let cur = id;
@@ -69579,6 +69640,15 @@ async function executeValidatedPlan(params) {
   const markRangeUnattempted = (fromIdx, toExclusive) => {
     for (let u = fromIdx; u < toExclusive; u++) {
       unattempted.push({
+        batchIndex: u,
+        publicOpIndex: opIndexMap[u] ?? u,
+        op: ops[u].op
+      });
+    }
+  };
+  const markRangeUnknownOutcome = (fromIdx, toExclusive) => {
+    for (let u = fromIdx; u < toExclusive; u++) {
+      unknownOutcome.push({
         batchIndex: u,
         publicOpIndex: opIndexMap[u] ?? u,
         op: ops[u].op
@@ -69647,19 +69717,23 @@ async function executeValidatedPlan(params) {
       } catch (err) {
         const classified = classifyError(err);
         await refreshAuthoritativeRevision();
-        const safeToRetry = typeof classified.details?.safeToRetry === "boolean" ? classified.details.safeToRetry : void 0;
-        const requiresFreshRead = typeof classified.details?.requiresFreshRead === "boolean" ? classified.details.requiresFreshRead : void 0;
+        const isUnknownOutcome = err instanceof CommandOutcomeError && err.outcome === "unknown";
+        const safeToRetry = typeof classified.details?.safeToRetry === "boolean" ? classified.details.safeToRetry : !isUnknownOutcome;
+        const requiresFreshRead = typeof classified.details?.requiresFreshRead === "boolean" ? classified.details.requiresFreshRead : isUnknownOutcome;
         outcomeErrorCode = classified.code;
         outcomeSafeToRetry = safeToRetry;
         outcomeRequiresFreshRead = requiresFreshRead;
+        if (isUnknownOutcome) {
+          markRangeUnknownOutcome(cursor, cursor + 1);
+        }
         failed = {
           batchIndex: cursor,
           publicOpIndex: opIndexMap[cursor] ?? cursor,
           op: current.op,
           code: classified.code,
           message: classified.message,
-          ...safeToRetry !== void 0 ? { safeToRetry } : {},
-          ...requiresFreshRead !== void 0 ? { requiresFreshRead } : {}
+          safeToRetry,
+          requiresFreshRead
         };
         markRemainingUnattempted(cursor + 1);
         break;
@@ -69710,21 +69784,42 @@ async function executeValidatedPlan(params) {
       if (completed.length === 0) throw txErr;
       const classified = classifyError(txErr);
       await refreshAuthoritativeRevision();
-      const safeToRetry = typeof classified.details?.safeToRetry === "boolean" ? classified.details.safeToRetry : false;
-      const requiresFreshRead = typeof classified.details?.requiresFreshRead === "boolean" ? classified.details.requiresFreshRead : true;
-      outcomeErrorCode = classified.code;
-      outcomeSafeToRetry = safeToRetry;
-      outcomeRequiresFreshRead = requiresFreshRead;
-      failed = {
-        batchIndex: segStart,
-        publicOpIndex: opIndexMap[segStart] ?? segStart,
-        op: segOps[0].op,
-        code: classified.code,
-        message: classified.message,
-        safeToRetry,
-        requiresFreshRead
-      };
-      markRemainingUnattempted(segStart + 1);
+      const isNeverStarted = txErr instanceof CommandOutcomeError && txErr.outcome === "never-started";
+      const isPreDispatch = isNeverStarted || txErr instanceof Error && txErr.message.startsWith("STALE_REVISION:");
+      if (isPreDispatch) {
+        const safeToRetry = isNeverStarted;
+        const requiresFreshRead = !isNeverStarted;
+        outcomeErrorCode = classified.code;
+        outcomeSafeToRetry = safeToRetry;
+        outcomeRequiresFreshRead = requiresFreshRead;
+        failed = {
+          batchIndex: segStart,
+          publicOpIndex: opIndexMap[segStart] ?? segStart,
+          op: segOps[0].op,
+          code: classified.code,
+          message: classified.message,
+          safeToRetry,
+          requiresFreshRead
+        };
+        markRemainingUnattempted(segStart + 1);
+      } else {
+        const errorCode = classified.code === "TOOL_ERROR" ? "COMMAND_OUTCOME_UNKNOWN" : classified.code;
+        outcomeErrorCode = errorCode;
+        outcomeSafeToRetry = false;
+        outcomeRequiresFreshRead = true;
+        markRangeUnknownOutcome(segStart, segStart + segOps.length);
+        failed = {
+          batchIndex: segStart,
+          publicOpIndex: opIndexMap[segStart] ?? segStart,
+          op: segOps[0].op,
+          segmentEndBatchIndex: segStart + segOps.length - 1,
+          code: errorCode,
+          message: classified.message,
+          safeToRetry: false,
+          requiresFreshRead: true
+        };
+        markRemainingUnattempted(segStart + segOps.length);
+      }
       break;
     }
     activePresentationId = tx.presentationId;
@@ -69762,7 +69857,10 @@ async function executeValidatedPlan(params) {
     }
   }
   const completedPublicSet = new Set(completed.map((c) => c.publicOpIndex));
-  const unattemptedOrFailedPublicSet = new Set(unattempted.map((u) => u.publicOpIndex));
+  const unattemptedOrFailedPublicSet = /* @__PURE__ */ new Set([
+    ...unattempted.map((u) => u.publicOpIndex),
+    ...unknownOutcome.map((u) => u.publicOpIndex)
+  ]);
   if (failed && typeof failed.publicOpIndex === "number") {
     unattemptedOrFailedPublicSet.add(failed.publicOpIndex);
   }
@@ -69772,6 +69870,7 @@ async function executeValidatedPlan(params) {
     revision: latestRevision,
     completed,
     failed,
+    unknownOutcome,
     unattempted,
     partiallyCompletedPublicOpIndices,
     ...outcomeErrorCode ? { errorCode: outcomeErrorCode } : {},
@@ -70076,8 +70175,11 @@ function registerV2Tools(server, options) {
           );
         }
         const expectedRevNum = parseExpectedLiveRevision(expectedRevision);
+        let effectiveExpectedRev = expectedRevNum;
         const hasComposeOp = ops.some((raw) => raw.op === "compose");
-        const hasComposeOnExistingSlide = ops.some((raw) => raw.op === "compose" && typeof raw.slide === "number");
+        const hasComposeOnExistingSlide = ops.some(
+          (raw) => raw.op === "compose" && (typeof raw.slide === "number" || typeof raw.slideId === "string")
+        );
         let targetPresentationId = target?.presentationId;
         let liveCanvas = null;
         let existingDeckForCompose = null;
@@ -70085,6 +70187,9 @@ function registerV2Tools(server, options) {
           const liveRead = await readLiveDeckModel(options.bridge, targetPresentationId);
           targetPresentationId = liveRead.presentationId;
           existingDeckForCompose = liveRead.deck;
+          if (effectiveExpectedRev === void 0) {
+            effectiveExpectedRev = parseExpectedLiveRevision(liveRead.deck.revision);
+          }
           if (liveRead.deck.canvasDimensionsResolved !== false) {
             liveCanvas = { slideWidth: liveRead.deck.slideWidth, slideHeight: liveRead.deck.slideHeight };
           } else {
@@ -70096,6 +70201,53 @@ function registerV2Tools(server, options) {
           targetPresentationId = dims.presentationId;
           liveCanvas = { slideWidth: dims.slideWidth, slideHeight: dims.slideHeight };
         }
+        const projectedSlides = /* @__PURE__ */ new Map();
+        let lastCreatedSlideKey = null;
+        if (existingDeckForCompose) {
+          for (const s of existingDeckForCompose.slides) {
+            const shapes = s.shapes.map((sh) => {
+              const b = effectiveBounds(sh);
+              const unresolvedReason = sh.boundsResolved === false ? `shape "${sh.name}" has unresolved bounds` : sh.rotationResolved === false ? `shape "${sh.name}" has unresolved rotation` : void 0;
+              return {
+                id: sh.id,
+                name: sh.name,
+                left: b.left,
+                top: b.top,
+                width: b.width,
+                height: b.height,
+                ...unresolvedReason ? { unresolvedReason } : {}
+              };
+            });
+            const firstUnresolved = shapes.find((sh) => sh.unresolvedReason)?.unresolvedReason;
+            const state = {
+              shapes,
+              ...firstUnresolved ? { unverifiableReason: firstUnresolved } : {}
+            };
+            projectedSlides.set(`num:${s.slide}`, state);
+            projectedSlides.set(`id:${s.id}`, state);
+          }
+        }
+        const getOrCreateProjectedSlide = (ref) => {
+          if (typeof ref.slide === "number") {
+            const key = `num:${ref.slide}`;
+            let s = projectedSlides.get(key);
+            if (!s) {
+              s = { shapes: [] };
+              projectedSlides.set(key, s);
+            }
+            return s;
+          }
+          if (typeof ref.slideId === "string") {
+            const key = ref.slideId === "$lastCreated" && lastCreatedSlideKey ? lastCreatedSlideKey : `id:${ref.slideId}`;
+            let s = projectedSlides.get(key);
+            if (!s) {
+              s = { shapes: [] };
+              projectedSlides.set(key, s);
+            }
+            return s;
+          }
+          return null;
+        };
         const expandedOps = [];
         const opIndexMap = [];
         const constraintsApplied = [];
@@ -70113,26 +70265,44 @@ function registerV2Tools(server, options) {
           }
           if (opName === "compose") {
             const { op: _ignored, ...composeArgs } = raw;
-            let existingShapes;
-            if (typeof composeArgs.slide === "number" && existingDeckForCompose) {
-              const targetSlide = existingDeckForCompose.slides.find((s) => s.slide === composeArgs.slide);
-              if (targetSlide) {
-                existingShapes = targetSlide.shapes.map((sh) => ({
-                  name: sh.name,
-                  left: sh.bounds.left,
-                  top: sh.bounds.top,
-                  width: sh.bounds.width,
-                  height: sh.bounds.height
-                }));
-              }
+            const targetProj = composeArgs.slide !== void 0 || composeArgs.slideId !== void 0 ? getOrCreateProjectedSlide(composeArgs) : null;
+            if (targetProj?.unverifiableReason) {
+              throw new Error(
+                `COMPOSE_LAYOUT_UNVERIFIABLE: Cannot safely compose onto target slide because existing geometry cannot be verified (${targetProj.unverifiableReason}).`
+              );
             }
+            const existingShapes = targetProj ? targetProj.shapes.map(({ name, left, top, width, height }) => ({ name, left, top, width, height })) : void 0;
+            const slideRefId = `$created:compose-${i}`;
             const composed = composeSlide({
               ...composeArgs,
               slideWidth: liveCanvas.slideWidth,
               slideHeight: liveCanvas.slideHeight,
-              slideRefId: `$created:compose-${i}`,
+              slideRefId,
               ...existingShapes && existingShapes.length > 0 ? { existingShapes } : {}
             });
+            const composedShapes = composed.syntheticSlide.shapes.map((sh) => ({
+              name: sh.name,
+              left: sh.left,
+              top: sh.top,
+              width: sh.width,
+              height: sh.height
+            }));
+            if (composed.syntheticSlide.chart) {
+              composedShapes.push({
+                name: composed.syntheticSlide.chart.name,
+                left: composed.syntheticSlide.chart.left,
+                top: composed.syntheticSlide.chart.top,
+                width: composed.syntheticSlide.chart.width,
+                height: composed.syntheticSlide.chart.height
+              });
+            }
+            if (targetProj) {
+              targetProj.shapes.push(...composedShapes);
+            } else {
+              const createdKey = `id:${slideRefId}`;
+              projectedSlides.set(createdKey, { shapes: composedShapes });
+              lastCreatedSlideKey = createdKey;
+            }
             for (const cOp of composed.ops) {
               expandedOps.push(cOp);
               opIndexMap.push(i);
@@ -70142,6 +70312,96 @@ function registerV2Tools(server, options) {
             else lintAllSlides = true;
           } else {
             const validated = BatchOpSchema.parse(raw);
+            if (hasComposeOp) {
+              if (validated.op === "addSlide") {
+                const key = `id:${validated.refId ?? `$created:op-${i}`}`;
+                projectedSlides.set(key, { shapes: [] });
+                lastCreatedSlideKey = key;
+              } else if (validated.op === "duplicateSlide") {
+                const src = getOrCreateProjectedSlide(validated);
+                const key = `id:${validated.refId ?? `$created:op-${i}`}`;
+                projectedSlides.set(key, {
+                  shapes: src ? src.shapes.map((sh) => ({ ...sh })) : [],
+                  ...src?.unverifiableReason ? { unverifiableReason: src.unverifiableReason } : {}
+                });
+                lastCreatedSlideKey = key;
+              } else if (validated.op === "addTextBox" || validated.op === "addShape" || validated.op === "addTable") {
+                const proj = getOrCreateProjectedSlide(validated);
+                if (proj) {
+                  proj.shapes.push({
+                    name: "name" in validated && validated.name || validated.op,
+                    left: validated.left,
+                    top: validated.top,
+                    width: validated.width,
+                    height: validated.height
+                  });
+                }
+              } else if (validated.op === "insertChart") {
+                const proj = getOrCreateProjectedSlide(validated);
+                if (proj) {
+                  const emu = resolveChartPosition({
+                    ...validated.left !== void 0 ? { left: validated.left } : {},
+                    ...validated.top !== void 0 ? { top: validated.top } : {},
+                    ...validated.width !== void 0 ? { width: validated.width } : {},
+                    ...validated.height !== void 0 ? { height: validated.height } : {}
+                  });
+                  proj.shapes.push({
+                    name: validated.title || "Chart",
+                    left: emu.x / 12700,
+                    top: emu.y / 12700,
+                    width: emu.cx / 12700,
+                    height: emu.cy / 12700
+                  });
+                }
+              } else if (validated.op === "insertImage" || validated.op === "insertIcon") {
+                const proj = getOrCreateProjectedSlide(validated);
+                if (proj) {
+                  if (validated.left !== void 0 && validated.top !== void 0 && validated.width !== void 0 && validated.height !== void 0) {
+                    proj.shapes.push({
+                      name: validated.op,
+                      left: validated.left,
+                      top: validated.top,
+                      width: validated.width,
+                      height: validated.height
+                    });
+                  } else {
+                    proj.unverifiableReason = `preceding ${validated.op} operation has unspecified placement bounds`;
+                  }
+                }
+              } else if (validated.op === "setGeometry") {
+                const proj = getOrCreateProjectedSlide(validated);
+                if (proj) {
+                  const existing = proj.shapes.find((sh) => sh.id === validated.shapeId);
+                  if (existing) {
+                    if (validated.left !== void 0) existing.left = validated.left;
+                    if (validated.top !== void 0) existing.top = validated.top;
+                    if (validated.width !== void 0) existing.width = validated.width;
+                    if (validated.height !== void 0) existing.height = validated.height;
+                  } else if (validated.left !== void 0 && validated.top !== void 0 && validated.width !== void 0 && validated.height !== void 0) {
+                    proj.shapes.push({
+                      id: validated.shapeId,
+                      name: validated.shapeId,
+                      left: validated.left,
+                      top: validated.top,
+                      width: validated.width,
+                      height: validated.height
+                    });
+                  } else {
+                    proj.unverifiableReason = `preceding setGeometry on unknown shape "${validated.shapeId}" has partial bounds`;
+                  }
+                }
+              } else if (validated.op === "deleteShapes") {
+                const proj = getOrCreateProjectedSlide(validated);
+                if (proj) {
+                  const delSet = new Set(validated.shapeIds);
+                  proj.shapes = proj.shapes.filter((sh) => !sh.id || !delSet.has(sh.id));
+                  const remainingUnresolved = proj.shapes.find((sh) => sh.unresolvedReason)?.unresolvedReason;
+                  if (!remainingUnresolved && proj.unverifiableReason?.startsWith("shape ")) {
+                    delete proj.unverifiableReason;
+                  }
+                }
+              }
+            }
             expandedOps.push(validated);
             opIndexMap.push(i);
             if ("slide" in validated && typeof validated.slide === "number") {
@@ -70157,7 +70417,7 @@ function registerV2Tools(server, options) {
           ops: validatedPlan,
           opIndexMap,
           ...targetPresentationId ? { presentationId: targetPresentationId } : {},
-          ...expectedRevNum !== void 0 ? { expectedRevision: expectedRevNum } : {}
+          ...effectiveExpectedRev !== void 0 ? { expectedRevision: effectiveExpectedRev } : {}
         });
         if (outcome.presentationId) {
           await options.bridge.invalidateVerdicts(`live:${outcome.presentationId}`);
@@ -70189,6 +70449,7 @@ function registerV2Tools(server, options) {
           numericRevision: outcome.revision,
           completed: outcome.completed,
           failed: outcome.failed,
+          ...outcome.unknownOutcome.length > 0 ? { unknownOutcome: outcome.unknownOutcome } : {},
           unattempted: outcome.unattempted,
           ...outcome.errorCode ? { errorCode: outcome.errorCode } : {},
           ...outcome.safeToRetry !== void 0 ? { safeToRetry: outcome.safeToRetry } : {},
@@ -70294,6 +70555,7 @@ function registerV2Tools(server, options) {
           result: compiled.result,
           completed: outcome.completed,
           failed: outcome.failed,
+          ...outcome.unknownOutcome.length > 0 ? { unknownOutcome: outcome.unknownOutcome } : {},
           unattempted: outcome.unattempted,
           ...outcome.errorCode ? { errorCode: outcome.errorCode } : {},
           ...outcome.safeToRetry !== void 0 ? { safeToRetry: outcome.safeToRetry } : {},
@@ -70455,7 +70717,8 @@ function registerV2Tools(server, options) {
               totalSlides: loaded.deck.slides.length,
               rubricIds: DEFAULT_VISUAL_RUBRIC.map((r) => r.id),
               passThreshold: resolvedProfile.visualPassThreshold,
-              profileName: resolvedProfile.name
+              profileName: resolvedProfile.name,
+              profileFingerprint: tier1.profileFingerprint
             });
             visualReviewBundle = {
               bundleId: issued.bundleId,
@@ -70468,6 +70731,7 @@ function registerV2Tools(server, options) {
               totalSlides: issued.totalSlides,
               passThreshold: issued.passThreshold,
               ...issued.profileName ? { profileName: issued.profileName } : {},
+              ...issued.profileFingerprint ? { profileFingerprint: issued.profileFingerprint } : {},
               rubric: DEFAULT_VISUAL_RUBRIC,
               verdictSchema: VISUAL_VERDICT_JSON_SCHEMA,
               images: images.map(({ base64: _b64, ...meta3 }) => meta3)

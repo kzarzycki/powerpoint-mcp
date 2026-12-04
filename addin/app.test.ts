@@ -481,4 +481,180 @@ describe('add-in getCapabilities & executeBatch', () => {
     expect(String(reply.data.failed.message)).toContain('UNSUPPORTED_HOST')
     expect(insertedCalls).toHaveLength(0)
   })
+
+  it('insertImage handles navigation failure, verified non-selected target slide insertion, and target mismatch (P1-F)', async () => {
+    const h = harness()
+    h.runTimer()
+    const sock = h.sockets[0]!
+    ;(h.context.WebSocket as unknown as { OPEN: number }).OPEN = 1
+    ;(sock as unknown as { readyState: number }).readyState = 1
+
+    let activeSlideIndex = 1 // currently on slide 1, NOT slide 2
+    let navShouldFail = true
+    let wrongSlideBug = false
+    const slide1Shapes: Array<{ id: string }> = []
+    const slide2Shapes: Array<{ id: string }> = []
+    const slideList = [
+      { id: 's-1', shapes: { items: slide1Shapes, load: () => undefined } },
+      { id: 's-2', shapes: { items: slide2Shapes, load: () => undefined } },
+    ]
+    h.context.Office = {
+      CoercionType: { Image: 'image' },
+      GoToType: { Index: 'index' },
+      AsyncResultStatus: { Succeeded: 'succeeded', Failed: 'failed' },
+      context: {
+        document: {
+          goToByIdAsync: (idx: number, _type: string, cb: (r: unknown) => void) => {
+            if (navShouldFail) {
+              cb({ status: 'failed', error: { message: 'Slide navigation denied' } })
+              return
+            }
+            activeSlideIndex = idx
+            cb({ status: 'succeeded' })
+          },
+          setSelectedDataAsync: (_b64: string, _opts: unknown, cb: (r: unknown) => void) => {
+            if (wrongSlideBug) {
+              slide1Shapes.push({ id: `pic-wrong-${slide1Shapes.length + 1}` })
+            } else if (activeSlideIndex === 2) {
+              slide2Shapes.push({ id: `pic-s2-${slide2Shapes.length + 1}` })
+            } else {
+              slide1Shapes.push({ id: `pic-s1-${slide1Shapes.length + 1}` })
+            }
+            cb({ status: 'succeeded' })
+          },
+        },
+      },
+    }
+    h.context.PowerPoint = {
+      run: async (fn: (ctx: unknown) => Promise<unknown>) =>
+        fn({
+          presentation: { slides: { items: slideList, load: () => undefined } },
+          sync: async () => undefined,
+        }),
+    }
+
+    sock.open()
+
+    // 1. Navigation failure -> TARGET_SLIDE_NAVIGATION_FAILED (no insertion)
+    sock.onmessage?.({
+      data: JSON.stringify({
+        type: 'command',
+        id: 'img-nav-fail',
+        action: 'executeBatch',
+        params: { ops: [{ op: 'insertImage', slide: 2, base64Data: 'AAAA' }] },
+      }),
+    })
+    await new Promise((r) => setTimeout(r, 20))
+    const r1 = JSON.parse(sock.sent.at(-1)!)
+    expect(String(r1.data.failed.message)).toContain('TARGET_SLIDE_NAVIGATION_FAILED')
+    expect(slide1Shapes).toHaveLength(0)
+    expect(slide2Shapes).toHaveLength(0)
+
+    // 2. Successful navigation + verified insertion on non-selected slide 2
+    navShouldFail = false
+    sock.onmessage?.({
+      data: JSON.stringify({
+        type: 'command',
+        id: 'img-ok',
+        action: 'executeBatch',
+        params: { ops: [{ op: 'insertImage', slide: 2, base64Data: 'AAAA' }] },
+      }),
+    })
+    await new Promise((r) => setTimeout(r, 20))
+    const r2 = JSON.parse(sock.sent.at(-1)!)
+    expect(r2.data.failed).toBeNull()
+    expect(r2.data.completed[0].slideId).toBe('s-2')
+    expect(r2.data.completed[0].shapeId).toBe('pic-s2-1')
+    expect(r2.data.completed[0].verifiedOnTargetSlide).toBe(true)
+
+    // 3. Selection-based insertion lands on wrong slide -> IMAGE_INSERT_TARGET_MISMATCH
+    wrongSlideBug = true
+    sock.onmessage?.({
+      data: JSON.stringify({
+        type: 'command',
+        id: 'img-mismatch',
+        action: 'executeBatch',
+        params: { ops: [{ op: 'insertImage', slide: 2, base64Data: 'AAAA' }] },
+      }),
+    })
+    await new Promise((r) => setTimeout(r, 20))
+    const r3 = JSON.parse(sock.sent.at(-1)!)
+    expect(String(r3.data.failed.message)).toContain('IMAGE_INSERT_TARGET_MISMATCH')
+  })
+
+  it('addTable applies validated font typography to live table cells (P1-E2)', async () => {
+    const h = harness()
+    h.runTimer()
+    const sock = h.sockets[0]!
+    ;(h.context.WebSocket as unknown as { OPEN: number }).OPEN = 1
+    ;(sock as unknown as { readyState: number }).readyState = 1
+
+    const cellFonts: Array<{ size?: number; color?: string; name?: string }> = []
+    const slideList = [
+      {
+        id: 's-1',
+        shapes: {
+          items: [],
+          load: () => undefined,
+          addTable: (rows: number, cols: number) => {
+            const grid = Array.from({ length: rows }, () =>
+              Array.from({ length: cols }, () => {
+                const font: { size?: number; color?: string; name?: string } = {}
+                cellFonts.push(font)
+                return { isNullObject: false, load: () => undefined, text: { font } }
+              }),
+            )
+            return {
+              id: 'tbl-1',
+              name: 'Table 1',
+              load: () => undefined,
+              table: { getCellOrNullObject: (r: number, c: number) => grid[r]![c]! },
+            }
+          },
+        },
+      },
+    ]
+    h.context.PowerPoint = {
+      run: async (fn: (ctx: unknown) => Promise<unknown>) =>
+        fn({
+          presentation: { slides: { items: slideList, load: () => undefined } },
+          sync: async () => undefined,
+        }),
+    }
+
+    sock.open()
+    sock.onmessage?.({
+      data: JSON.stringify({
+        type: 'command',
+        id: 'tbl-font',
+        action: 'executeBatch',
+        params: {
+          ops: [
+            {
+              op: 'addTable',
+              slide: 1,
+              rows: 2,
+              cols: 2,
+              left: 48,
+              top: 120,
+              width: 800,
+              height: 120,
+              values: [
+                ['H1', 'H2'],
+                ['A', 'B'],
+              ],
+              font: { size: 14, color: '#000000', name: 'Calibri' },
+            },
+          ],
+        },
+      }),
+    })
+    await new Promise((r) => setTimeout(r, 20))
+    const reply = JSON.parse(sock.sent.at(-1)!)
+    expect(reply.data.failed).toBeNull()
+    expect(cellFonts).toHaveLength(4)
+    for (const f of cellFonts) {
+      expect(f).toEqual({ size: 14, color: '#000000', name: 'Calibri' })
+    }
+  })
 })

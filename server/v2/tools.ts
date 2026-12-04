@@ -28,6 +28,7 @@ import {
 } from './patcher.ts'
 import {
   DEFAULT_VISUAL_RUBRIC,
+  effectiveBounds,
   lintDeckModel,
   ModelFamilySchema,
   recommendedReviewerFamilies,
@@ -163,7 +164,12 @@ function classifyError(err: unknown): { code: string; message: string; details?:
   const msg = err instanceof Error ? err.message : String(err)
   const prefixMatch = /^([A-Z][A-Z0-9_]{2,}):\s*(.*)$/.exec(msg)
   if (prefixMatch) {
-    return { code: prefixMatch[1]!, message: prefixMatch[2] || msg }
+    const code = prefixMatch[1]!
+    const message = prefixMatch[2] || msg
+    if (code === 'STALE_REVISION') {
+      return { code, message, details: { safeToRetry: false, requiresFreshRead: true } }
+    }
+    return { code, message }
   }
   return { code: 'TOOL_ERROR', message: msg }
 }
@@ -330,6 +336,9 @@ if (reqSlideId) {
 if (typeof slide.exportAsBase64 !== 'function') {
   throw new Error('UNSUPPORTED_HOST_CAPABILITY: PowerPointApi 1.8 slide.exportAsBase64 is not supported on this host');
 }
+if (typeof context.presentation.insertSlidesFromBase64 !== 'function') {
+  throw new Error('UNSUPPORTED_HOST_CAPABILITY: PowerPointApi 1.8 insertSlidesFromBase64 is not supported on this host');
+}
 const exported = slide.exportAsBase64();
 await context.sync();
 return { base64: exported.value, slideId: slide.id, slideIndex };
@@ -407,17 +416,32 @@ if (slides.items.length !== countBefore) {
 }
 return { newSlideId, slideCount: slides.items.length };
 `
-  const tx = await bridge.executeTransaction({
-    action: 'executeCode',
-    params: { code },
-    presentationId,
-    ...(expectedRevision !== undefined ? { expectedRevision } : {}),
-    mutating: true,
-  })
-  const data = (tx.data ?? {}) as { newSlideId?: string }
-  return {
-    newSlideId: data.newSlideId ?? originalSlideId,
-    revision: tx.revision,
+  try {
+    const tx = await bridge.executeTransaction({
+      action: 'executeCode',
+      params: { code },
+      presentationId,
+      ...(expectedRevision !== undefined ? { expectedRevision } : {}),
+      mutating: true,
+    })
+    const data = (tx.data ?? {}) as { newSlideId?: string }
+    return {
+      newSlideId: data.newSlideId ?? originalSlideId,
+      revision: tx.revision,
+    }
+  } catch (err) {
+    // P1-G1: Distinguish pre-mutation rejections from potentially applied OOXML mutations.
+    // `bridge.executeTransaction(..., mutating: true)` conservatively advances the revision
+    // on ANY failure that is not definitely never-started or a pre-dispatch STALE_REVISION.
+    // Wrap ordinary post-dispatch errors (e.g. cleanup failure after replacement slide insert)
+    // in CommandOutcomeError('unknown') so recovery metadata is ALWAYS populated.
+    if (err instanceof CommandOutcomeError) throw err
+    const msg = err instanceof Error ? err.message : String(err)
+    if (msg.startsWith('STALE_REVISION:')) throw err
+    throw new CommandOutcomeError(
+      'unknown',
+      `OOXML slide reimport failed after dispatch (slide state may have partially mutated): ${msg}`,
+    )
   }
 }
 
@@ -515,6 +539,7 @@ interface PlanExecutionOutcome {
   revision: number
   completed: Array<Record<string, unknown>>
   failed: Record<string, unknown> | null
+  unknownOutcome: Array<{ batchIndex: number; publicOpIndex: number; op: string }>
   unattempted: Array<{ batchIndex: number; publicOpIndex: number; op: string }>
   partiallyCompletedPublicOpIndices: number[]
   errorCode?: string
@@ -559,6 +584,7 @@ async function executeValidatedPlan(params: {
 
   const completed: Array<Record<string, unknown>> = []
   let failed: Record<string, unknown> | null = null
+  const unknownOutcome: Array<{ batchIndex: number; publicOpIndex: number; op: string }> = []
   const unattempted: Array<{ batchIndex: number; publicOpIndex: number; op: string }> = []
 
   const followAlias = (id: string): string => {
@@ -622,6 +648,16 @@ async function executeValidatedPlan(params: {
   const markRangeUnattempted = (fromIdx: number, toExclusive: number) => {
     for (let u = fromIdx; u < toExclusive; u++) {
       unattempted.push({
+        batchIndex: u,
+        publicOpIndex: opIndexMap[u] ?? u,
+        op: ops[u]!.op,
+      })
+    }
+  }
+
+  const markRangeUnknownOutcome = (fromIdx: number, toExclusive: number) => {
+    for (let u = fromIdx; u < toExclusive; u++) {
+      unknownOutcome.push({
         batchIndex: u,
         publicOpIndex: opIndexMap[u] ?? u,
         op: ops[u]!.op,
@@ -696,24 +732,30 @@ async function executeValidatedPlan(params: {
         })
         cursor++
       } catch (err) {
-        // P1-G: Preserve structured retry-safety metadata and fetch authoritative revision
+        // P1-G / P1-G1: Preserve structured retry-safety metadata and fetch authoritative revision
         const classified = classifyError(err)
         await refreshAuthoritativeRevision()
+        const isUnknownOutcome = err instanceof CommandOutcomeError && err.outcome === 'unknown'
         const safeToRetry =
-          typeof classified.details?.safeToRetry === 'boolean' ? classified.details.safeToRetry : undefined
+          typeof classified.details?.safeToRetry === 'boolean' ? classified.details.safeToRetry : !isUnknownOutcome
         const requiresFreshRead =
-          typeof classified.details?.requiresFreshRead === 'boolean' ? classified.details.requiresFreshRead : undefined
+          typeof classified.details?.requiresFreshRead === 'boolean'
+            ? classified.details.requiresFreshRead
+            : isUnknownOutcome
         outcomeErrorCode = classified.code
         outcomeSafeToRetry = safeToRetry
         outcomeRequiresFreshRead = requiresFreshRead
+        if (isUnknownOutcome) {
+          markRangeUnknownOutcome(cursor, cursor + 1)
+        }
         failed = {
           batchIndex: cursor,
           publicOpIndex: opIndexMap[cursor] ?? cursor,
           op: current.op,
           code: classified.code,
           message: classified.message,
-          ...(safeToRetry !== undefined ? { safeToRetry } : {}),
-          ...(requiresFreshRead !== undefined ? { requiresFreshRead } : {}),
+          safeToRetry,
+          requiresFreshRead,
         }
         markRemainingUnattempted(cursor + 1)
         break
@@ -772,22 +814,45 @@ async function executeValidatedPlan(params: {
       if (completed.length === 0) throw txErr
       const classified = classifyError(txErr)
       await refreshAuthoritativeRevision()
-      const safeToRetry = typeof classified.details?.safeToRetry === 'boolean' ? classified.details.safeToRetry : false
-      const requiresFreshRead =
-        typeof classified.details?.requiresFreshRead === 'boolean' ? classified.details.requiresFreshRead : true
-      outcomeErrorCode = classified.code
-      outcomeSafeToRetry = safeToRetry
-      outcomeRequiresFreshRead = requiresFreshRead
-      failed = {
-        batchIndex: segStart,
-        publicOpIndex: opIndexMap[segStart] ?? segStart,
-        op: segOps[0]!.op,
-        code: classified.code,
-        message: classified.message,
-        safeToRetry,
-        requiresFreshRead,
+      const isNeverStarted = txErr instanceof CommandOutcomeError && txErr.outcome === 'never-started'
+      const isPreDispatch = isNeverStarted || (txErr instanceof Error && txErr.message.startsWith('STALE_REVISION:'))
+      if (isPreDispatch) {
+        const safeToRetry = isNeverStarted
+        const requiresFreshRead = !isNeverStarted
+        outcomeErrorCode = classified.code
+        outcomeSafeToRetry = safeToRetry
+        outcomeRequiresFreshRead = requiresFreshRead
+        failed = {
+          batchIndex: segStart,
+          publicOpIndex: opIndexMap[segStart] ?? segStart,
+          op: segOps[0]!.op,
+          code: classified.code,
+          message: classified.message,
+          safeToRetry,
+          requiresFreshRead,
+        }
+        markRemainingUnattempted(segStart + 1)
+      } else {
+        // P1-NEW-01: Every operation in an uncertain dispatched segment may have executed on the host.
+        // Mark the entire dispatched segment as `unknownOutcome` and ONLY genuinely undispatched later
+        // segments as `unattempted`!
+        const errorCode = classified.code === 'TOOL_ERROR' ? 'COMMAND_OUTCOME_UNKNOWN' : classified.code
+        outcomeErrorCode = errorCode
+        outcomeSafeToRetry = false
+        outcomeRequiresFreshRead = true
+        markRangeUnknownOutcome(segStart, segStart + segOps.length)
+        failed = {
+          batchIndex: segStart,
+          publicOpIndex: opIndexMap[segStart] ?? segStart,
+          op: segOps[0]!.op,
+          segmentEndBatchIndex: segStart + segOps.length - 1,
+          code: errorCode,
+          message: classified.message,
+          safeToRetry: false,
+          requiresFreshRead: true,
+        }
+        markRemainingUnattempted(segStart + segOps.length)
       }
-      markRemainingUnattempted(segStart + 1)
       break
     }
     activePresentationId = tx.presentationId
@@ -834,7 +899,10 @@ async function executeValidatedPlan(params: {
 
   // Identify any public op (e.g. a `compose` op) that partially completed before failing
   const completedPublicSet = new Set(completed.map((c) => c.publicOpIndex as number))
-  const unattemptedOrFailedPublicSet = new Set(unattempted.map((u) => u.publicOpIndex))
+  const unattemptedOrFailedPublicSet = new Set([
+    ...unattempted.map((u) => u.publicOpIndex),
+    ...unknownOutcome.map((u) => u.publicOpIndex),
+  ])
   if (failed && typeof failed.publicOpIndex === 'number') {
     unattemptedOrFailedPublicSet.add(failed.publicOpIndex)
   }
@@ -847,6 +915,7 @@ async function executeValidatedPlan(params: {
     revision: latestRevision,
     completed,
     failed,
+    unknownOutcome,
     unattempted,
     partiallyCompletedPublicOpIndices,
     ...(outcomeErrorCode ? { errorCode: outcomeErrorCode } : {}),
@@ -1200,11 +1269,15 @@ export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptio
         }
 
         const expectedRevNum = parseExpectedLiveRevision(expectedRevision)
+        let effectiveExpectedRev = expectedRevNum
         const hasComposeOp = ops.some((raw) => raw.op === 'compose')
-        const hasComposeOnExistingSlide = ops.some((raw) => raw.op === 'compose' && typeof raw.slide === 'number')
+        const hasComposeOnExistingSlide = ops.some(
+          (raw) => raw.op === 'compose' && (typeof raw.slide === 'number' || typeof raw.slideId === 'string'),
+        )
 
-        // P1-02 & P1-E: Resolve actual target presentation canvas dimensions (and existing slide
-        // shapes when composing onto an existing slide) BEFORE compiling compose ops.
+        // P1-02 & P1-E1: Resolve actual target presentation canvas dimensions (and existing slide
+        // shapes when composing onto an existing slide) BEFORE compiling compose ops, and CAS-bind
+        // the read revision to execution if the caller did not supply expectedRevision.
         let targetPresentationId = target?.presentationId
         let liveCanvas: { slideWidth: number; slideHeight: number } | null = null
         let existingDeckForCompose: Awaited<ReturnType<typeof readLiveDeckModel>>['deck'] | null = null
@@ -1212,6 +1285,9 @@ export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptio
           const liveRead = await readLiveDeckModel(options.bridge, targetPresentationId)
           targetPresentationId = liveRead.presentationId
           existingDeckForCompose = liveRead.deck
+          if (effectiveExpectedRev === undefined) {
+            effectiveExpectedRev = parseExpectedLiveRevision(liveRead.deck.revision)
+          }
           if (liveRead.deck.canvasDimensionsResolved !== false) {
             liveCanvas = { slideWidth: liveRead.deck.slideWidth, slideHeight: liveRead.deck.slideHeight }
           } else {
@@ -1222,6 +1298,78 @@ export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptio
           const dims = await queryLiveCanvasDimensions(options.bridge, targetPresentationId)
           targetPresentationId = dims.presentationId
           liveCanvas = { slideWidth: dims.slideWidth, slideHeight: dims.slideHeight }
+        }
+
+        // P1-E1: Maintain projected per-slide geometry across the ENTIRE plan so preceding
+        // compose / addTextBox / addShape / addTable / setGeometry / deleteShapes ops are
+        // reflected when validating subsequent compose ops targeting the same slide.
+        interface ProjectedShape {
+          id?: string
+          name: string
+          left: number
+          top: number
+          width: number
+          height: number
+          unresolvedReason?: string
+        }
+        interface ProjectedSlide {
+          shapes: ProjectedShape[]
+          unverifiableReason?: string
+        }
+        const projectedSlides = new Map<string, ProjectedSlide>()
+        let lastCreatedSlideKey: string | null = null
+
+        if (existingDeckForCompose) {
+          for (const s of existingDeckForCompose.slides) {
+            const shapes: ProjectedShape[] = s.shapes.map((sh) => {
+              const b = effectiveBounds(sh)
+              const unresolvedReason =
+                sh.boundsResolved === false
+                  ? `shape "${sh.name}" has unresolved bounds`
+                  : sh.rotationResolved === false
+                    ? `shape "${sh.name}" has unresolved rotation`
+                    : undefined
+              return {
+                id: sh.id,
+                name: sh.name,
+                left: b.left,
+                top: b.top,
+                width: b.width,
+                height: b.height,
+                ...(unresolvedReason ? { unresolvedReason } : {}),
+              }
+            })
+            const firstUnresolved = shapes.find((sh) => sh.unresolvedReason)?.unresolvedReason
+            const state: ProjectedSlide = {
+              shapes,
+              ...(firstUnresolved ? { unverifiableReason: firstUnresolved } : {}),
+            }
+            projectedSlides.set(`num:${s.slide}`, state)
+            projectedSlides.set(`id:${s.id}`, state)
+          }
+        }
+
+        const getOrCreateProjectedSlide = (ref: { slide?: unknown; slideId?: unknown }): ProjectedSlide | null => {
+          if (typeof ref.slide === 'number') {
+            const key = `num:${ref.slide}`
+            let s = projectedSlides.get(key)
+            if (!s) {
+              s = { shapes: [] }
+              projectedSlides.set(key, s)
+            }
+            return s
+          }
+          if (typeof ref.slideId === 'string') {
+            const key =
+              ref.slideId === '$lastCreated' && lastCreatedSlideKey ? lastCreatedSlideKey : `id:${ref.slideId}`
+            let s = projectedSlides.get(key)
+            if (!s) {
+              s = { shapes: [] }
+              projectedSlides.set(key, s)
+            }
+            return s
+          }
+          return null
         }
 
         const expandedOps: BatchOp[] = []
@@ -1242,29 +1390,53 @@ export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptio
           }
           if (opName === 'compose') {
             const { op: _ignored, ...composeArgs } = raw
-            let existingShapes:
-              | Array<{ name: string; left: number; top: number; width: number; height: number }>
-              | undefined
-            if (typeof composeArgs.slide === 'number' && existingDeckForCompose) {
-              const targetSlide = existingDeckForCompose.slides.find((s) => s.slide === composeArgs.slide)
-              if (targetSlide) {
-                existingShapes = targetSlide.shapes.map((sh) => ({
-                  name: sh.name,
-                  left: sh.bounds.left,
-                  top: sh.bounds.top,
-                  width: sh.bounds.width,
-                  height: sh.bounds.height,
-                }))
-              }
+            const targetProj =
+              composeArgs.slide !== undefined || composeArgs.slideId !== undefined
+                ? getOrCreateProjectedSlide(composeArgs)
+                : null
+            if (targetProj?.unverifiableReason) {
+              throw new Error(
+                `COMPOSE_LAYOUT_UNVERIFIABLE: Cannot safely compose onto target slide because existing geometry cannot be verified (${targetProj.unverifiableReason}).`,
+              )
             }
-            // Enforce actual target canvas dimensions and existing-shape non-overlap (P1-02, P1-E)
+            const existingShapes = targetProj
+              ? targetProj.shapes.map(({ name, left, top, width, height }) => ({ name, left, top, width, height }))
+              : undefined
+
+            // Enforce actual target canvas dimensions and accumulated existing-shape non-overlap (P1-02, P1-E1)
+            const slideRefId = `$created:compose-${i}`
             const composed = composeSlide({
               ...(composeArgs as ComposeSlideInput),
               slideWidth: liveCanvas!.slideWidth,
               slideHeight: liveCanvas!.slideHeight,
-              slideRefId: `$created:compose-${i}`,
+              slideRefId,
               ...(existingShapes && existingShapes.length > 0 ? { existingShapes } : {}),
             })
+
+            const composedShapes: ProjectedShape[] = composed.syntheticSlide.shapes.map((sh) => ({
+              name: sh.name,
+              left: sh.left,
+              top: sh.top,
+              width: sh.width,
+              height: sh.height,
+            }))
+            if (composed.syntheticSlide.chart) {
+              composedShapes.push({
+                name: composed.syntheticSlide.chart.name,
+                left: composed.syntheticSlide.chart.left,
+                top: composed.syntheticSlide.chart.top,
+                width: composed.syntheticSlide.chart.width,
+                height: composed.syntheticSlide.chart.height,
+              })
+            }
+            if (targetProj) {
+              targetProj.shapes.push(...composedShapes)
+            } else {
+              const createdKey = `id:${slideRefId}`
+              projectedSlides.set(createdKey, { shapes: composedShapes })
+              lastCreatedSlideKey = createdKey
+            }
+
             for (const cOp of composed.ops) {
               expandedOps.push(cOp)
               opIndexMap.push(i)
@@ -1274,6 +1446,106 @@ export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptio
             else lintAllSlides = true
           } else {
             const validated = BatchOpSchema.parse(raw)
+            if (hasComposeOp) {
+              if (validated.op === 'addSlide') {
+                const key = `id:${validated.refId ?? `$created:op-${i}`}`
+                projectedSlides.set(key, { shapes: [] })
+                lastCreatedSlideKey = key
+              } else if (validated.op === 'duplicateSlide') {
+                const src = getOrCreateProjectedSlide(validated)
+                const key = `id:${validated.refId ?? `$created:op-${i}`}`
+                projectedSlides.set(key, {
+                  shapes: src ? src.shapes.map((sh) => ({ ...sh })) : [],
+                  ...(src?.unverifiableReason ? { unverifiableReason: src.unverifiableReason } : {}),
+                })
+                lastCreatedSlideKey = key
+              } else if (validated.op === 'addTextBox' || validated.op === 'addShape' || validated.op === 'addTable') {
+                const proj = getOrCreateProjectedSlide(validated)
+                if (proj) {
+                  proj.shapes.push({
+                    name: ('name' in validated && validated.name) || validated.op,
+                    left: validated.left,
+                    top: validated.top,
+                    width: validated.width,
+                    height: validated.height,
+                  })
+                }
+              } else if (validated.op === 'insertChart') {
+                const proj = getOrCreateProjectedSlide(validated)
+                if (proj) {
+                  const emu = resolveChartPosition({
+                    ...(validated.left !== undefined ? { left: validated.left } : {}),
+                    ...(validated.top !== undefined ? { top: validated.top } : {}),
+                    ...(validated.width !== undefined ? { width: validated.width } : {}),
+                    ...(validated.height !== undefined ? { height: validated.height } : {}),
+                  })
+                  proj.shapes.push({
+                    name: validated.title || 'Chart',
+                    left: emu.x / 12700,
+                    top: emu.y / 12700,
+                    width: emu.cx / 12700,
+                    height: emu.cy / 12700,
+                  })
+                }
+              } else if (validated.op === 'insertImage' || validated.op === 'insertIcon') {
+                const proj = getOrCreateProjectedSlide(validated)
+                if (proj) {
+                  if (
+                    validated.left !== undefined &&
+                    validated.top !== undefined &&
+                    validated.width !== undefined &&
+                    validated.height !== undefined
+                  ) {
+                    proj.shapes.push({
+                      name: validated.op,
+                      left: validated.left,
+                      top: validated.top,
+                      width: validated.width,
+                      height: validated.height,
+                    })
+                  } else {
+                    proj.unverifiableReason = `preceding ${validated.op} operation has unspecified placement bounds`
+                  }
+                }
+              } else if (validated.op === 'setGeometry') {
+                const proj = getOrCreateProjectedSlide(validated)
+                if (proj) {
+                  const existing = proj.shapes.find((sh) => sh.id === validated.shapeId)
+                  if (existing) {
+                    if (validated.left !== undefined) existing.left = validated.left
+                    if (validated.top !== undefined) existing.top = validated.top
+                    if (validated.width !== undefined) existing.width = validated.width
+                    if (validated.height !== undefined) existing.height = validated.height
+                  } else if (
+                    validated.left !== undefined &&
+                    validated.top !== undefined &&
+                    validated.width !== undefined &&
+                    validated.height !== undefined
+                  ) {
+                    proj.shapes.push({
+                      id: validated.shapeId,
+                      name: validated.shapeId,
+                      left: validated.left,
+                      top: validated.top,
+                      width: validated.width,
+                      height: validated.height,
+                    })
+                  } else {
+                    proj.unverifiableReason = `preceding setGeometry on unknown shape "${validated.shapeId}" has partial bounds`
+                  }
+                }
+              } else if (validated.op === 'deleteShapes') {
+                const proj = getOrCreateProjectedSlide(validated)
+                if (proj) {
+                  const delSet = new Set(validated.shapeIds)
+                  proj.shapes = proj.shapes.filter((sh) => !sh.id || !delSet.has(sh.id))
+                  const remainingUnresolved = proj.shapes.find((sh) => sh.unresolvedReason)?.unresolvedReason
+                  if (!remainingUnresolved && proj.unverifiableReason?.startsWith('shape ')) {
+                    delete proj.unverifiableReason
+                  }
+                }
+              }
+            }
             expandedOps.push(validated)
             opIndexMap.push(i)
             if ('slide' in validated && typeof validated.slide === 'number') {
@@ -1290,7 +1562,7 @@ export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptio
           ops: validatedPlan,
           opIndexMap,
           ...(targetPresentationId ? { presentationId: targetPresentationId } : {}),
-          ...(expectedRevNum !== undefined ? { expectedRevision: expectedRevNum } : {}),
+          ...(effectiveExpectedRev !== undefined ? { expectedRevision: effectiveExpectedRev } : {}),
         })
 
         if (outcome.presentationId) {
@@ -1328,6 +1600,7 @@ export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptio
           numericRevision: outcome.revision,
           completed: outcome.completed,
           failed: outcome.failed,
+          ...(outcome.unknownOutcome.length > 0 ? { unknownOutcome: outcome.unknownOutcome } : {}),
           unattempted: outcome.unattempted,
           ...(outcome.errorCode ? { errorCode: outcome.errorCode } : {}),
           ...(outcome.safeToRetry !== undefined ? { safeToRetry: outcome.safeToRetry } : {}),
@@ -1446,6 +1719,7 @@ export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptio
           result: compiled.result,
           completed: outcome.completed,
           failed: outcome.failed,
+          ...(outcome.unknownOutcome.length > 0 ? { unknownOutcome: outcome.unknownOutcome } : {}),
           unattempted: outcome.unattempted,
           ...(outcome.errorCode ? { errorCode: outcome.errorCode } : {}),
           ...(outcome.safeToRetry !== undefined ? { safeToRetry: outcome.safeToRetry } : {}),
@@ -1630,7 +1904,7 @@ export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptio
             const reviewedSlides =
               selectedNumbers ?? Array.from({ length: loaded.deck.slides.length }, (_, idx) => idx + 1)
 
-            // P1-09, P1-10, P1-B: Issue bundle via shared authoritative store binding author, slides, rubric & pass threshold
+            // P1-09, P1-10, P1-B: Issue bundle via shared authoritative store binding author, slides, rubric, pass threshold & profile fingerprint
             const issued = await options.bridge.issueReviewBundle(loaded.deckKey, loaded.deck.revision, {
               authorModelFamily: author,
               reviewedSlides,
@@ -1638,6 +1912,7 @@ export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptio
               rubricIds: DEFAULT_VISUAL_RUBRIC.map((r) => r.id),
               passThreshold: resolvedProfile.visualPassThreshold,
               profileName: resolvedProfile.name,
+              profileFingerprint: tier1.profileFingerprint,
             })
 
             visualReviewBundle = {
@@ -1651,6 +1926,7 @@ export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptio
               totalSlides: issued.totalSlides,
               passThreshold: issued.passThreshold,
               ...(issued.profileName ? { profileName: issued.profileName } : {}),
+              ...(issued.profileFingerprint ? { profileFingerprint: issued.profileFingerprint } : {}),
               rubric: DEFAULT_VISUAL_RUBRIC,
               verdictSchema: VISUAL_VERDICT_JSON_SCHEMA,
               images: images.map(({ base64: _b64, ...meta }) => meta),

@@ -11,8 +11,8 @@ import {
   wcagContrastRatio,
 } from './deck-model.ts'
 import { buildSyntheticPptx, extractDeckModelFromZip } from './offline-extractor.ts'
-import { DEFAULT_VISUAL_RUBRIC, lintDeckModel, VerdictStore } from './quality-engine.ts'
-import { QualityProfileSchema } from './quality-profile.ts'
+import { computeProfileFingerprint, DEFAULT_VISUAL_RUBRIC, lintDeckModel, VerdictStore } from './quality-engine.ts'
+import { QualityProfileSchema, resolveQualityProfile } from './quality-profile.ts'
 
 function allPassingCriteria() {
   return DEFAULT_VISUAL_RUBRIC.map((c) => ({
@@ -409,9 +409,11 @@ describe('v2 offline-extractor + deterministic quality-engine', () => {
 })
 
 describe('v2 closed-loop Tier-2 VerdictStore', () => {
+  const defaultProfileFp = computeProfileFingerprint(resolveQualityProfile())
   const cleanTier1 = {
     revision: 'rev-1',
     profile: 'default',
+    profileFingerprint: defaultProfileFp,
     passed: true,
     summary: { slidesChecked: 1, errors: 0, warnings: 0, info: 0, unevaluated: 0 },
     findings: [],
@@ -614,6 +616,55 @@ describe('v2 closed-loop Tier-2 VerdictStore', () => {
     })
     expect(accepted.gateStatus).toBe('PASS')
     expect(accepted.bundleId).toBe(geminiBundle.bundleId)
+
+    // P1-B: Rejects submitting a Tier-1 report computed under a weaker profile than the issued bundle!
+    const strictProfile = resolveQualityProfile({
+      name: 'default',
+      minFontSizePt: 18,
+      ruleSeverities: { margin: 'error' },
+    })
+    const weakProfile = resolveQualityProfile({ name: 'default', minFontSizePt: 8, ruleSeverities: { margin: 'off' } })
+    const strictFp = computeProfileFingerprint(strictProfile)
+    const weakFp = computeProfileFingerprint(weakProfile)
+    expect(strictFp).not.toBe(weakFp)
+
+    const strictBundle = store.issueReviewBundle('deck-3', 'rev-1', {
+      authorModelFamily: 'gemini',
+      totalSlides: 1,
+      profileName: strictProfile.name,
+      profileFingerprint: strictFp,
+    })
+    expect(() =>
+      store.evaluateAndRecord(
+        'deck-3',
+        'rev-1',
+        { ...cleanTier1, profile: weakProfile.name, profileFingerprint: weakFp },
+        {
+          deckRevision: 'rev-1',
+          bundleId: strictBundle.bundleId,
+          authorModelFamily: 'gemini',
+          reviewerModelFamily: 'openai',
+          allowSameFamilyWaiver: false,
+          criteria: allPassingCriteria(),
+        },
+      ),
+    ).toThrow(/PROFILE_MISMATCH/)
+
+    // Accepts submission when Tier-1 report matches the issued strict profile fingerprint
+    const strictAccepted = store.evaluateAndRecord(
+      'deck-3',
+      'rev-1',
+      { ...cleanTier1, profile: strictProfile.name, profileFingerprint: strictFp },
+      {
+        deckRevision: 'rev-1',
+        bundleId: strictBundle.bundleId,
+        authorModelFamily: 'gemini',
+        reviewerModelFamily: 'openai',
+        allowSameFamilyWaiver: false,
+        criteria: allPassingCriteria(),
+      },
+    )
+    expect(strictAccepted.gateStatus).toBe('PASS')
   })
 
   it('downgrades overlap, bounds, and margin findings to suspected when rotation or canvas dimensions are unresolved (P1-D)', () => {
@@ -696,6 +747,56 @@ describe('v2 closed-loop Tier-2 VerdictStore', () => {
     const marginFinding = rep.findings.find((f) => f.ruleId === 'margin')
     expect(marginFinding).toBeDefined()
     expect(marginFinding?.confidence).toBe('suspected')
+
+    // P2-NEW-01: Alignment confidence MUST also be downgraded to 'suspected' when canvas dimensions are unresolved,
+    // even when shape rotations ARE resolved!
+    const canvasUncertainAlignDeck = DeckModelSchema.parse({
+      source: 'live',
+      revision: 'live-r2',
+      slideWidth: 960,
+      slideHeight: 540,
+      canvasDimensionsResolved: false,
+      themeResolved: true,
+      themes: [{ ...DEFAULT_THEME }],
+      theme: { ...DEFAULT_THEME },
+      layouts: [],
+      slides: [
+        {
+          slide: 1,
+          id: 's-1',
+          layout: 'Blank',
+          background: { kind: 'solid', color: { status: 'resolved', hex: '#FFFFFF', alpha: 1 } },
+          shapes: [
+            {
+              id: 'a-1',
+              name: 'Card 1',
+              type: 'shape',
+              bounds: { left: 60, top: 100, width: 200, height: 80 },
+              boundsResolved: true,
+              rotationDeg: 0,
+              rotationResolved: true,
+              zOrder: 0,
+              fill: { kind: 'solid', color: { status: 'resolved', hex: '#FFFFFF', alpha: 1 } },
+            },
+            {
+              id: 'a-2',
+              name: 'Card 2',
+              type: 'shape',
+              bounds: { left: 64, top: 220, width: 200, height: 80 },
+              boundsResolved: true,
+              rotationDeg: 0,
+              rotationResolved: true,
+              zOrder: 1,
+              fill: { kind: 'solid', color: { status: 'resolved', hex: '#FFFFFF', alpha: 1 } },
+            },
+          ],
+        },
+      ],
+    })
+    const alignRep = lintDeckModel(canvasUncertainAlignDeck)
+    const alignFinding = alignRep.findings.find((f) => f.ruleId === 'alignment')
+    expect(alignFinding).toBeDefined()
+    expect(alignFinding?.confidence).toBe('suspected')
   })
 })
 
