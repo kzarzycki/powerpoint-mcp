@@ -1374,6 +1374,86 @@ describe('v2 E2E Suite 1: compose layout kernel, worker SDK, offline golden deck
     ])
     expect((firstSegRes.unattempted as Array<{ publicOpIndex: number }>).map((u) => u.publicOpIndex)).toEqual([3])
 
+    // P1-NEW-01 (secondary IPC failure): If the daemon disconnects after an uncertain mutation AND
+    // subsequent `invalidateVerdicts` fails with CommandOutcomeError('never-started'), BOTH `deck_edit`
+    // and `deck_exec` MUST preserve COMMAND_OUTCOME_UNKNOWN, safeToRetry: false, and full accounting!
+    let deadDaemonRev = 20
+    const deadDaemonBridge = Object.assign(Object.create(dropBridge) as object, {
+      async listPresentations() {
+        return [{ presentationId: 'dead-daemon-deck', filePath: null, revision: deadDaemonRev }]
+      },
+      async getRevision() {
+        throw new CommandOutcomeError('never-started', 'Daemon socket closed during getRevision')
+      },
+      async invalidateVerdicts() {
+        throw new CommandOutcomeError('never-started', 'Daemon socket closed during invalidateVerdicts')
+      },
+      async sendCommand(_action: string, params: Record<string, unknown>) {
+        const code = String(params.code ?? '')
+        if (code.includes('slides.items.map((s) => String(s.id))')) {
+          return { presentationId: 'dead-daemon-deck', revision: deadDaemonRev, data: ['s-1'] }
+        }
+        if (code.includes('slideWidth')) {
+          return {
+            presentationId: 'dead-daemon-deck',
+            revision: deadDaemonRev,
+            data: { slideWidth: 960, slideHeight: 540 },
+          }
+        }
+        return { presentationId: 'dead-daemon-deck', revision: deadDaemonRev, data: null }
+      },
+      async executeTransaction() {
+        deadDaemonRev += 1
+        throw new CommandOutcomeError('unknown', 'Daemon disconnected mid-dispatch')
+      },
+    }) as unknown as BridgeClient
+    const ddServer = new McpServer({ name: 'dd-test', version: '2.0.0' })
+    registerV2Tools(ddServer, { bridge: deadDaemonBridge, serverVersion: '2.0.0', transportMode: 'in-memory' })
+    const [ddC, ddS] = InMemoryTransport.createLinkedPair()
+    const ddClient = new Client({ name: 'dd-client', version: '1.0.0' })
+    await Promise.all([ddServer.connect(ddS), ddClient.connect(ddC)])
+
+    const ddEditRaw = await ddClient.callTool({
+      name: 'deck_edit',
+      arguments: {
+        target: { presentationId: 'dead-daemon-deck' },
+        expectedRevision: 20,
+        ops: [
+          { op: 'addTextBox', slide: 1, text: 'A', left: 48, top: 48, width: 200, height: 40 },
+          { op: 'addTextBox', slide: 1, text: 'B', left: 48, top: 100, width: 200, height: 40 },
+          { op: 'setNotes', slide: 1, text: 'Later undispatched notes' },
+        ],
+      },
+    })
+    expect(ddEditRaw.isError).toBe(true)
+    const ddEdit = parseToolJson(ddEditRaw)
+    expect(ddEdit.code).toBe('COMMAND_OUTCOME_UNKNOWN')
+    expect(ddEdit.safeToRetry).toBe(false)
+    expect(ddEdit.requiresFreshRead).toBe(true)
+    expect((ddEdit.unknownOutcome as Array<{ publicOpIndex: number }>).map((u) => u.publicOpIndex)).toEqual([0, 1])
+    expect((ddEdit.unattempted as Array<{ publicOpIndex: number }>).map((u) => u.publicOpIndex)).toEqual([2])
+
+    const ddExecRaw = await ddClient.callTool({
+      name: 'deck_exec',
+      arguments: {
+        target: { presentationId: 'dead-daemon-deck' },
+        expectedRevision: 21,
+        script: `
+          const s = deck.addSlide();
+          s.addText('Hello', { left: 48, top: 48, width: 300, height: 40 });
+          s.setNotes('Undispatched notes');
+        `,
+      },
+    })
+    expect(ddExecRaw.isError).toBe(true)
+    const ddExec = parseToolJson(ddExecRaw)
+    expect(ddExec.code).toBe('COMMAND_OUTCOME_UNKNOWN')
+    expect(ddExec.safeToRetry).toBe(false)
+    expect(ddExec.requiresFreshRead).toBe(true)
+    expect((ddExec.unknownOutcome as Array<{ publicOpIndex: number }>).map((u) => u.publicOpIndex)).toEqual([0, 1])
+    expect((ddExec.unattempted as Array<{ publicOpIndex: number }>).map((u) => u.publicOpIndex)).toEqual([2])
+
+    await ddClient.close()
     await segClient.close()
     await clClient.close()
     await oxClient.close()

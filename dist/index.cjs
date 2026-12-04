@@ -69881,6 +69881,13 @@ async function executeValidatedPlan(params) {
 }
 function registerV2Tools(server, options) {
   const localVerdictStore = options.verdictStore ?? new VerdictStore();
+  const invalidateLiveVerdictsSafely = async (presentationId) => {
+    localVerdictStore.invalidate(`live:${presentationId}`);
+    try {
+      await options.bridge.invalidateVerdicts(`live:${presentationId}`);
+    } catch {
+    }
+  };
   server.registerTool(
     "deck_status",
     {
@@ -70434,11 +70441,10 @@ function registerV2Tools(server, options) {
           ...effectiveExpectedRev !== void 0 ? { expectedRevision: effectiveExpectedRev } : {}
         });
         if (outcome.presentationId) {
-          await options.bridge.invalidateVerdicts(`live:${outcome.presentationId}`);
-          localVerdictStore.invalidate(`live:${outcome.presentationId}`);
+          await invalidateLiveVerdictsSafely(outcome.presentationId);
         }
         let lintSummary = null;
-        if (!skipLint && outcome.presentationId) {
+        if (!skipLint && !outcome.failed && outcome.presentationId) {
           try {
             const fresh = await readLiveDeckModel(options.bridge, outcome.presentationId);
             const resolvedProfile = resolveQualityProfile(profile);
@@ -70524,8 +70530,7 @@ function registerV2Tools(server, options) {
             mutating: true,
             ...timeoutMs ? { timeoutMs } : {}
           });
-          await options.bridge.invalidateVerdicts(`live:${tx.presentationId}`);
-          localVerdictStore.invalidate(`live:${tx.presentationId}`);
+          await invalidateLiveVerdictsSafely(tx.presentationId);
           return jsonOk({
             ok: true,
             mode: "rawOfficeJs",
@@ -70565,8 +70570,7 @@ function registerV2Tools(server, options) {
           ...expectedRevNum !== void 0 ? { expectedRevision: expectedRevNum } : {}
         });
         if (outcome.presentationId) {
-          await options.bridge.invalidateVerdicts(`live:${outcome.presentationId}`);
-          localVerdictStore.invalidate(`live:${outcome.presentationId}`);
+          await invalidateLiveVerdictsSafely(outcome.presentationId);
         }
         const isExecHardTransportError = outcome.failed !== null && outcome.completed.length === 0 && (outcome.errorCode === "COMMAND_OUTCOME_UNKNOWN" || outcome.errorCode === "COMMAND_NEVER_STARTED" || outcome.errorCode === "STALE_REVISION");
         const execTransportDetails = outcome.errorCode === "COMMAND_OUTCOME_UNKNOWN" ? { outcome: "unknown", safeToRetry: false, requiresFreshRead: true } : outcome.errorCode === "COMMAND_NEVER_STARTED" ? { outcome: "never-started", safeToRetry: true, requiresFreshRead: false } : outcome.errorCode === "STALE_REVISION" ? { safeToRetry: false, requiresFreshRead: true } : void 0;

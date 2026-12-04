@@ -931,6 +931,19 @@ async function executeValidatedPlan(params: {
 export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptions): { verdictStore: VerdictStore } {
   const localVerdictStore = options.verdictStore ?? new VerdictStore()
 
+  // P1-NEW-01: Always invalidate local verdicts and attempt remote daemon invalidation
+  // without ever letting a secondary IPC disconnect mask an uncertain mutation outcome.
+  // (`runPoolTransaction` already invalidates daemon-side verdicts on both success and
+  // post-dispatch error, and a crashed daemon loses its in-memory verdicts automatically.)
+  const invalidateLiveVerdictsSafely = async (presentationId: string): Promise<void> => {
+    localVerdictStore.invalidate(`live:${presentationId}`)
+    try {
+      await options.bridge.invalidateVerdicts(`live:${presentationId}`)
+    } catch {
+      // Preserve primary mutation outcome and retry-safety metadata
+    }
+  }
+
   // -------------------------------------------------------------------------
   // 1. deck_status (readOnly)
   // -------------------------------------------------------------------------
@@ -1579,12 +1592,11 @@ export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptio
         })
 
         if (outcome.presentationId) {
-          await options.bridge.invalidateVerdicts(`live:${outcome.presentationId}`)
-          localVerdictStore.invalidate(`live:${outcome.presentationId}`)
+          await invalidateLiveVerdictsSafely(outcome.presentationId)
         }
 
         let lintSummary: unknown = null
-        if (!skipLint && outcome.presentationId) {
+        if (!skipLint && !outcome.failed && outcome.presentationId) {
           try {
             const fresh = await readLiveDeckModel(options.bridge, outcome.presentationId)
             const resolvedProfile = resolveQualityProfile(profile as Partial<QualityProfile> | undefined)
@@ -1696,8 +1708,7 @@ export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptio
             mutating: true,
             ...(timeoutMs ? { timeoutMs } : {}),
           })
-          await options.bridge.invalidateVerdicts(`live:${tx.presentationId}`)
-          localVerdictStore.invalidate(`live:${tx.presentationId}`)
+          await invalidateLiveVerdictsSafely(tx.presentationId)
           return jsonOk({
             ok: true,
             mode: 'rawOfficeJs',
@@ -1742,8 +1753,7 @@ export function registerV2Tools(server: McpServer, options: RegisterV2ToolsOptio
         })
 
         if (outcome.presentationId) {
-          await options.bridge.invalidateVerdicts(`live:${outcome.presentationId}`)
-          localVerdictStore.invalidate(`live:${outcome.presentationId}`)
+          await invalidateLiveVerdictsSafely(outcome.presentationId)
         }
 
         const isExecHardTransportError =
