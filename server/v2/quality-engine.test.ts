@@ -588,7 +588,7 @@ describe('v2 independent raw-XML OOXML fixtures & P1/P2 edge cases', () => {
         <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
       </Relationships>`,
     )
-    await expect(extractDeckModelFromZip(brokenZip)).rejects.toThrow(/No slide master rels found/i)
+    await expect(extractDeckModelFromZip(brokenZip)).rejects.toThrow(/no valid <p:sldMasterIdLst> slideMaster entries/i)
 
     // With valid master/layout but a missing referenced slide part -> throws Missing slide part
     const validBuf = await buildSyntheticPptx({

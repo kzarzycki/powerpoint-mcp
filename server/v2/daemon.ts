@@ -10,6 +10,7 @@ import {
   openSync,
   readFileSync,
   rmSync,
+  writeFileSync,
   writeSync,
 } from 'node:fs'
 import { createConnection, createServer, type Server, type Socket } from 'node:net'
@@ -817,6 +818,7 @@ export async function ensureDaemonRunning(options: {
 
   if (lock.acquired && lock.nonce) {
     let spawnError: Error | null = null
+    let releaseLock = true
     try {
       // Double-check after winning the lock in case another winner just finished
       const raced = await probeDaemon(socketPath, 500)
@@ -870,12 +872,29 @@ export async function ensureDaemonRunning(options: {
             await new Promise((r) => setTimeout(r, 50))
           }
         }
+        if (isPidAlive(child.pid)) {
+          // Child is still alive after SIGKILL; retain startup lock under child's PID so
+          // subsequent starters cannot spawn a racing second daemon while child lives.
+          releaseLock = false
+          try {
+            writeFileSync(lockPath, JSON.stringify({ pid: child.pid, nonce: lock.nonce, createdAt: Date.now() }), {
+              mode: 0o600,
+            })
+          } catch {
+            // Best-effort PID handoff; keeping lock still blocks racing starters
+          }
+          throw new Error(
+            `DAEMON_START_TIMEOUT: Bridge daemon child pid ${child.pid} remained alive after SIGKILL; startup lock retained`,
+          )
+        }
       }
       throw new Error(
         `DAEMON_START_TIMEOUT: Bridge daemon did not become ready at ${socketPath} within ${waitTimeoutMs}ms`,
       )
     } finally {
-      releaseOwnStartupLock(lockPath, lock.nonce)
+      if (releaseLock) {
+        releaseOwnStartupLock(lockPath, lock.nonce)
+      }
     }
   }
 

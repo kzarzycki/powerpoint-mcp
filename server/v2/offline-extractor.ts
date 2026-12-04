@@ -821,7 +821,7 @@ async function resolveOrderedSlidesStrict(
   return out
 }
 
-function resolveOrderedMasterPaths(presDoc: Document, presRels: RelEntry[], zip: JSZip): string[] {
+function resolveOrderedMasterPaths(presDoc: Document, presRels: RelEntry[], zip: JSZip, strict: boolean): string[] {
   const relById = new Map(presRels.map((r) => [r.id, r]))
   const masterIdLst = presDoc.getElementsByTagNameNS(NS_P, 'sldMasterIdLst')[0]
   const ordered: string[] = []
@@ -831,10 +831,24 @@ function resolveOrderedMasterPaths(presDoc: Document, presRels: RelEntry[], zip:
       const el = masterIds[i]!
       const rId = el.getAttributeNS(NS_R, 'id') ?? el.getAttribute('r:id') ?? ''
       const rel = relById.get(rId)
-      if (rel && rel.type === REL_TYPE_MASTER && !ordered.includes(rel.target)) {
+      if (!rel || rel.type !== REL_TYPE_MASTER) {
+        if (strict) {
+          throw new Error(
+            `Invalid PPTX package: <p:sldMasterId r:id="${rId}"> does not resolve to a slideMaster relationship`,
+          )
+        }
+        continue
+      }
+      if (!ordered.includes(rel.target)) {
         ordered.push(rel.target)
       }
     }
+  }
+  if (strict) {
+    if (ordered.length === 0) {
+      throw new Error('Invalid PPTX package: presentation.xml has no valid <p:sldMasterIdLst> slideMaster entries')
+    }
+    return ordered
   }
   if (ordered.length === 0) {
     for (const rel of presRels) {
@@ -1007,7 +1021,7 @@ export async function extractDeckModelFromZip(
 
   // 2. Discover masters & per-master themes in <p:sldMasterIdLst> order (consistent with extractLayoutsFromZip)
   const presRels = await readRels(zip, 'ppt/presentation.xml', parser)
-  const masterPaths = resolveOrderedMasterPaths(presDoc, presRels, zip)
+  const masterPaths = resolveOrderedMasterPaths(presDoc, presRels, zip, strict)
 
   const masterIndexByPath = new Map<string, number>()
   const masterDocs = new Map<string, { doc: Document; xml: string; phMap: Map<string, PlaceholderFallbackEntry> }>()
@@ -1136,7 +1150,7 @@ export async function extractDeckModelFromZip(
     const layoutType = layoutRoot?.getAttribute('type') ?? undefined
     const layoutName = layoutDoc?.getElementsByTagNameNS(NS_P, 'cSld')[0]?.getAttribute('name') ?? 'Unknown'
 
-    let masterPath = masterPaths[0]
+    let masterPath = strict ? undefined : masterPaths[0]
     if (layoutPartPath) {
       const lRels = await readRels(zip, layoutPartPath, parser)
       const mRel = lRels.find((r) => r.type === REL_TYPE_MASTER)
@@ -1151,10 +1165,19 @@ export async function extractDeckModelFromZip(
             `Invalid PPTX package: missing slideMaster part "${mRel.target}" referenced by "${layoutPartPath}"`,
           )
         }
+        if (!masterIndexByPath.has(mRel.target)) {
+          throw new Error(
+            `Invalid PPTX package: slideLayout "${layoutPartPath}" references slideMaster "${mRel.target}" not listed in <p:sldMasterIdLst>`,
+          )
+        }
       }
       if (mRel) masterPath = mRel.target
     }
-    const masterIndex = (masterPath ? masterIndexByPath.get(masterPath) : undefined) ?? 0
+    const resolvedMasterIdx = masterPath ? masterIndexByPath.get(masterPath) : undefined
+    if (strict && resolvedMasterIdx === undefined) {
+      throw new Error(`Invalid PPTX package: slide "${entry.slidePath}" could not resolve a declared slideMaster`)
+    }
+    const masterIndex = resolvedMasterIdx ?? 0
     const baseTheme = themes[masterIndex] ?? primaryTheme
     const masterThemeBundle = masterPath ? masterThemeBundles.get(masterPath) : undefined
     const masterDocEntry = masterPath ? masterDocs.get(masterPath) : undefined
