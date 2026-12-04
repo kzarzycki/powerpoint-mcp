@@ -738,6 +738,7 @@ export async function stopDaemon(socketPath = defaultDaemonSocketPath()): Promis
 
 interface StartupLockPayload {
   pid: number
+  phase: 'pre-spawn' | 'spawning' | 'spawned'
   childPid?: number
   nonce: string
   createdAt: number
@@ -768,7 +769,7 @@ function atomicUpdateStartupLock(lockPath: string, payload: StartupLockPayload):
 
 function tryAcquireStartupLock(lockPath: string): { acquired: boolean; nonce?: string } {
   const nonce = randomUUID()
-  const payload: StartupLockPayload = { pid: process.pid, nonce, createdAt: Date.now() }
+  const payload: StartupLockPayload = { pid: process.pid, phase: 'pre-spawn', nonce, createdAt: Date.now() }
   const attemptOpen = (): boolean => {
     try {
       const fd = openSync(lockPath, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600)
@@ -786,7 +787,10 @@ function tryAcquireStartupLock(lockPath: string): { acquired: boolean; nonce?: s
 
   if (attemptOpen()) return { acquired: true, nonce }
 
-  // Inspect existing lock: ONLY reclaim if BOTH starter PID and spawned childPid are genuinely dead
+  // Inspect existing lock:
+  // - phase === 'pre-spawn': no child was spawned yet; safe to reclaim once starter PID is dead.
+  // - phase === 'spawned': safe to reclaim only once BOTH starter PID and childPid are dead.
+  // - phase === 'spawning' (or unparseable): child may exist with unrecorded PID; NEVER auto-reclaim.
   try {
     const st = lstatSync(lockPath)
     if (st.isSymbolicLink() || !st.isFile()) {
@@ -799,20 +803,28 @@ function tryAcquireStartupLock(lockPath: string): { acquired: boolean; nonce?: s
     } catch {
       parsed = null
     }
-    const ageMs = Date.now() - st.mtimeMs
     if (!parsed || typeof parsed.pid !== 'number') {
-      // Never reclaim a freshly written/unparseable lock unless genuinely stale (>60s)
-      if (ageMs > 60_000) {
+      return { acquired: false }
+    }
+    if (parsed.phase === 'spawning') {
+      // Child may have been spawned without recording childPid — preserve exclusivity
+      return { acquired: false }
+    }
+    const ageMs = Date.now() - st.mtimeMs
+    const starterAlive = isPidAlive(parsed.pid)
+    if (parsed.phase === 'pre-spawn') {
+      if (!starterAlive && ageMs > 500) {
         rmSync(lockPath, { force: true })
         if (attemptOpen()) return { acquired: true, nonce }
       }
       return { acquired: false }
     }
-    const starterAlive = isPidAlive(parsed.pid)
-    const childAlive = typeof parsed.childPid === 'number' && parsed.childPid > 0 ? isPidAlive(parsed.childPid) : false
-    if (!starterAlive && !childAlive && ageMs > 500) {
-      rmSync(lockPath, { force: true })
-      if (attemptOpen()) return { acquired: true, nonce }
+    if (parsed.phase === 'spawned' && typeof parsed.childPid === 'number' && parsed.childPid > 0) {
+      const childAlive = isPidAlive(parsed.childPid)
+      if (!starterAlive && !childAlive && ageMs > 500) {
+        rmSync(lockPath, { force: true })
+        if (attemptOpen()) return { acquired: true, nonce }
+      }
     }
   } catch {
     // Another waiter may have raced us — fall through as waiter
@@ -865,33 +877,56 @@ export async function ensureDaemonRunning(options: {
         }
       }
 
+      // Transition lock atomically to 'spawning' BEFORE spawning so if a subsequent
+      // post-spawn lock update fails and the child survives, no competing starter can
+      // auto-reclaim the lock even after this starter exits.
+      atomicUpdateStartupLock(lockPath, {
+        pid: process.pid,
+        phase: 'spawning',
+        nonce: lock.nonce,
+        createdAt: Date.now(),
+      })
+
       const child = spawn(options.spawnCommand, options.spawnArgs, {
         detached: true,
         stdio: 'ignore',
         env: { ...process.env, ...options.env, POWERPOINT_MCP_RUNTIME_DIR: runtimeDir },
+      })
+      let childExited = false
+      child.once('exit', () => {
+        childExited = true
       })
       child.once('error', (err) => {
         spawnError = err
       })
       child.unref()
 
-      // Atomically record childPid in the startup lock immediately so even if the starter
-      // exits or fails to terminate the child, no competing starter can reclaim the lock
-      // while childPid remains alive.
+      const isChildStillAlive = (): boolean =>
+        !childExited && typeof child.pid === 'number' && child.pid > 0 && isPidAlive(child.pid)
+
+      // Atomically record childPid in the startup lock immediately after spawn
       if (typeof child.pid === 'number' && child.pid > 0) {
         try {
           atomicUpdateStartupLock(lockPath, {
             pid: process.pid,
+            phase: 'spawned',
             childPid: child.pid,
             nonce: lock.nonce,
             createdAt: Date.now(),
           })
         } catch (lockErr) {
-          // If atomic lock update fails, terminate child immediately before failing
+          // Kill child and confirm termination; if it survives, retain the 'spawning' lock
+          // permanently so exclusivity holds even after this starter exits.
           try {
             process.kill(child.pid, 'SIGKILL')
           } catch {}
-          if (isPidAlive(child.pid)) releaseLock = false
+          const killDeadline = Date.now() + 1_500
+          while (Date.now() < killDeadline && isChildStillAlive()) {
+            await new Promise((r) => setTimeout(r, 50))
+          }
+          if (isChildStillAlive()) {
+            releaseLock = false
+          }
           throw lockErr
         }
       }
@@ -912,24 +947,23 @@ export async function ensureDaemonRunning(options: {
           // Process already exited
         }
         const termDeadline = Date.now() + 1_500
-        while (Date.now() < termDeadline && isPidAlive(child.pid)) {
+        while (Date.now() < termDeadline && isChildStillAlive()) {
           await new Promise((r) => setTimeout(r, 50))
         }
-        if (isPidAlive(child.pid)) {
+        if (isChildStillAlive()) {
           try {
             process.kill(child.pid, 'SIGKILL')
           } catch {
             // Process already exited
           }
           const killDeadline = Date.now() + 1_500
-          while (Date.now() < killDeadline && isPidAlive(child.pid)) {
+          while (Date.now() < killDeadline && isChildStillAlive()) {
             await new Promise((r) => setTimeout(r, 50))
           }
         }
-        if (isPidAlive(child.pid)) {
-          // Child is still alive after SIGKILL; retain startup lock (which already holds
-          // childPid atomically via atomicUpdateStartupLock) so subsequent starters cannot
-          // spawn a racing second daemon while childPid remains alive.
+        if (isChildStillAlive()) {
+          // Child is still alive after SIGKILL; retain startup lock (which holds childPid
+          // atomically under phase: 'spawned') so subsequent starters cannot race it.
           releaseLock = false
           throw new Error(
             `DAEMON_START_TIMEOUT: Bridge daemon child pid ${child.pid} remained alive after SIGKILL; startup lock retained`,
