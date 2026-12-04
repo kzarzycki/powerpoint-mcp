@@ -9,8 +9,8 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  renameSync,
   rmSync,
-  writeFileSync,
   writeSync,
 } from 'node:fs'
 import { createConnection, createServer, type Server, type Socket } from 'node:net'
@@ -738,8 +738,32 @@ export async function stopDaemon(socketPath = defaultDaemonSocketPath()): Promis
 
 interface StartupLockPayload {
   pid: number
+  childPid?: number
   nonce: string
   createdAt: number
+}
+
+function atomicUpdateStartupLock(lockPath: string, payload: StartupLockPayload): void {
+  const tmpPath = `${lockPath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`
+  const fd = openSync(tmpPath, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600)
+  try {
+    writeSync(fd, JSON.stringify(payload))
+  } catch (err) {
+    try {
+      rmSync(tmpPath, { force: true })
+    } catch {}
+    throw err
+  } finally {
+    closeSync(fd)
+  }
+  try {
+    renameSync(tmpPath, lockPath)
+  } catch (err) {
+    try {
+      rmSync(tmpPath, { force: true })
+    } catch {}
+    throw err
+  }
 }
 
 function tryAcquireStartupLock(lockPath: string): { acquired: boolean; nonce?: string } {
@@ -762,7 +786,7 @@ function tryAcquireStartupLock(lockPath: string): { acquired: boolean; nonce?: s
 
   if (attemptOpen()) return { acquired: true, nonce }
 
-  // Inspect existing lock: ONLY reclaim if the owning PID is genuinely dead (or malformed + old)
+  // Inspect existing lock: ONLY reclaim if BOTH starter PID and spawned childPid are genuinely dead
   try {
     const st = lstatSync(lockPath)
     if (st.isSymbolicLink() || !st.isFile()) {
@@ -775,9 +799,18 @@ function tryAcquireStartupLock(lockPath: string): { acquired: boolean; nonce?: s
     } catch {
       parsed = null
     }
-    const ownerAlive = typeof parsed?.pid === 'number' ? isPidAlive(parsed.pid) : false
     const ageMs = Date.now() - st.mtimeMs
-    if (!ownerAlive && ageMs > 500) {
+    if (!parsed || typeof parsed.pid !== 'number') {
+      // Never reclaim a freshly written/unparseable lock unless genuinely stale (>60s)
+      if (ageMs > 60_000) {
+        rmSync(lockPath, { force: true })
+        if (attemptOpen()) return { acquired: true, nonce }
+      }
+      return { acquired: false }
+    }
+    const starterAlive = isPidAlive(parsed.pid)
+    const childAlive = typeof parsed.childPid === 'number' && parsed.childPid > 0 ? isPidAlive(parsed.childPid) : false
+    if (!starterAlive && !childAlive && ageMs > 500) {
       rmSync(lockPath, { force: true })
       if (attemptOpen()) return { acquired: true, nonce }
     }
@@ -842,6 +875,27 @@ export async function ensureDaemonRunning(options: {
       })
       child.unref()
 
+      // Atomically record childPid in the startup lock immediately so even if the starter
+      // exits or fails to terminate the child, no competing starter can reclaim the lock
+      // while childPid remains alive.
+      if (typeof child.pid === 'number' && child.pid > 0) {
+        try {
+          atomicUpdateStartupLock(lockPath, {
+            pid: process.pid,
+            childPid: child.pid,
+            nonce: lock.nonce,
+            createdAt: Date.now(),
+          })
+        } catch (lockErr) {
+          // If atomic lock update fails, terminate child immediately before failing
+          try {
+            process.kill(child.pid, 'SIGKILL')
+          } catch {}
+          if (isPidAlive(child.pid)) releaseLock = false
+          throw lockErr
+        }
+      }
+
       const deadline = Date.now() + waitTimeoutMs
       while (Date.now() < deadline) {
         if (spawnError) throw spawnError
@@ -873,16 +927,10 @@ export async function ensureDaemonRunning(options: {
           }
         }
         if (isPidAlive(child.pid)) {
-          // Child is still alive after SIGKILL; retain startup lock under child's PID so
-          // subsequent starters cannot spawn a racing second daemon while child lives.
+          // Child is still alive after SIGKILL; retain startup lock (which already holds
+          // childPid atomically via atomicUpdateStartupLock) so subsequent starters cannot
+          // spawn a racing second daemon while childPid remains alive.
           releaseLock = false
-          try {
-            writeFileSync(lockPath, JSON.stringify({ pid: child.pid, nonce: lock.nonce, createdAt: Date.now() }), {
-              mode: 0o600,
-            })
-          } catch {
-            // Best-effort PID handoff; keeping lock still blocks racing starters
-          }
           throw new Error(
             `DAEMON_START_TIMEOUT: Bridge daemon child pid ${child.pid} remained alive after SIGKILL; startup lock retained`,
           )
