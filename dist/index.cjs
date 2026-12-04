@@ -65642,7 +65642,8 @@ function composeSlide(input2) {
     const candidateCols = [preferredCols, ...[4, 3, 2, 1].filter((c) => c !== preferredCols && c <= cards.length)];
     const candidateConfigs = [];
     for (const cols of candidateCols) {
-      candidateConfigs.push({ cols, gapX: 20, gapY: 20, pad: 16, titleSize: 18, bodySize: Math.max(floor, 14) });
+      candidateConfigs.push({ cols, gapX: 20, gapY: 20, pad: 20, titleSize: 19, bodySize: Math.max(floor, 15) });
+      candidateConfigs.push({ cols, gapX: 16, gapY: 16, pad: 16, titleSize: 18, bodySize: Math.max(floor, 14) });
       candidateConfigs.push({ cols, gapX: 12, gapY: 12, pad: 12, titleSize: Math.max(floor, 16), bodySize: floor });
     }
     let chosen = null;
@@ -65667,9 +65668,9 @@ function composeSlide(input2) {
       let gridH = availH;
       let gridTop = bodyTop;
       if (rows === 1) {
-        const balancedH = Math.min(availH, Math.max(minCardH + 28, Math.min(230, Math.round(availH * 0.68))));
+        const balancedH = Math.min(availH, minCardH);
         gridH = balancedH;
-        gridTop = bodyTop + Math.round((availH - gridH) * 0.3);
+        gridTop = bodyTop + 12;
       }
       const cells = layoutGrid({
         left: M,
@@ -65746,7 +65747,7 @@ function composeSlide(input2) {
     if (availH < 120) {
       throw new Error(`COMPOSE_LAYOUT_OVERFLOW: Insufficient vertical space (${availH}pt) for stat-panel`);
     }
-    const preferredCols = Math.min(4, stats.length);
+    const preferredCols = stats.length <= 3 ? stats.length : stats.length === 4 ? 2 : 3;
     const candidateCols = [preferredCols, ...[4, 3, 2, 1].filter((c) => c !== preferredCols && c <= stats.length)];
     const candidateConfigs = [];
     for (const cols of candidateCols) {
@@ -65754,6 +65755,15 @@ function composeSlide(input2) {
         cols,
         gapX: 20,
         gapY: 20,
+        pad: 22,
+        valSize: 42,
+        labelSize: 18,
+        detailSize: Math.max(floor, 15)
+      });
+      candidateConfigs.push({
+        cols,
+        gapX: 16,
+        gapY: 16,
         pad: 18,
         valSize: 36,
         labelSize: 16,
@@ -65791,9 +65801,9 @@ function composeSlide(input2) {
       let gridH = availH;
       let gridTop = bodyTop;
       if (rows === 1) {
-        const balancedH = Math.min(availH, Math.max(minCardH + 28, Math.min(220, Math.round(availH * 0.65))));
+        const balancedH = Math.min(availH, minCardH);
         gridH = balancedH;
-        gridTop = bodyTop + Math.round((availH - gridH) * 0.3);
+        gridTop = bodyTop + 12;
       }
       const cells = layoutGrid({
         left: M,
@@ -65888,40 +65898,58 @@ function composeSlide(input2) {
     if (availH < 110) {
       throw new Error(`COMPOSE_LAYOUT_OVERFLOW: Insufficient vertical space (${availH}pt) for two-column layout`);
     }
+    const pad = 22;
+    const colW = (contentW - 24) / 2;
+    const innerW = colW - pad * 2;
+    const rawCols = [
+      { label: "Left", col: parsed.content.leftColumn },
+      { label: "Right", col: parsed.content.rightColumn }
+    ];
+    const headingHs = rawCols.map(
+      ({ col }) => Math.max(30, Math.ceil(estimateWrappedTextHeight(col.heading, innerW, 19)))
+    );
+    const sharedHeadingH = Math.max(...headingHs);
+    const maxBulletsH = availH - pad * 2 - sharedHeadingH - 12;
+    const airyTexts = rawCols.map(({ col }) => col.bullets.map((b) => `\u2022 ${b}`).join("\n\n"));
+    const compactTexts = rawCols.map(({ col }) => col.bullets.map((b) => `\u2022 ${b}`).join("\n"));
+    let bulletSize = 15;
+    const bothFitAiry = airyTexts.every((t) => estimateWrappedTextHeight(t, innerW, bulletSize) <= maxBulletsH);
+    const chosenTexts = bothFitAiry ? airyTexts : compactTexts;
+    if (!bothFitAiry) {
+      while (bulletSize > floor && chosenTexts.some((t) => estimateWrappedTextHeight(t, innerW, bulletSize) > maxBulletsH)) {
+        bulletSize -= 1;
+      }
+    }
+    const prepared = rawCols.map(({ label, col }, idx) => {
+      const bulletText = chosenTexts[idx];
+      const bulletsNeededH = Math.ceil(estimateWrappedTextHeight(bulletText, innerW, bulletSize));
+      const neededCardH = pad * 2 + sharedHeadingH + 12 + bulletsNeededH;
+      return { label, col, headingH: sharedHeadingH, bulletText, bulletSize, neededCardH };
+    });
+    const cardH = Math.min(availH, Math.max(...prepared.map((p) => p.neededCardH)));
     const cols = layoutSplit({
       left: M,
-      top: bodyTop,
+      top: bodyTop + 12,
       width: contentW,
-      height: availH,
+      height: cardH,
       ratios: [1, 1],
       direction: "horizontal",
       gap: 24
     });
-    const pairs = [
-      { label: "Left", col: parsed.content.leftColumn, rect: cols[0] },
-      { label: "Right", col: parsed.content.rightColumn, rect: cols[1] }
-    ];
-    for (const pair of pairs) {
-      const colName = `${pair.label} Column`;
-      const { rect, fillHex } = pushCardBox({ name: colName, ...pair.rect });
-      const pad = 18;
-      const innerW = rect.width - pad * 2;
-      const headingH = Math.max(32, Math.ceil(estimateWrappedTextHeight(pair.col.heading, innerW, 18)));
-      const bulletsTop = rect.top + pad + headingH + 8;
+    for (let i = 0; i < prepared.length; i++) {
+      const p = prepared[i];
+      const colName = `${p.label} Column`;
+      const { rect, fillHex } = pushCardBox({ name: colName, ...cols[i] });
+      const bulletsTop = rect.top + pad + p.headingH + 12;
       const bulletsH = rect.top + rect.height - pad - bulletsTop;
-      const bulletText = pair.col.bullets.map((b) => `\u2022 ${b}`).join("\n");
-      let bulletSize = 15;
-      while (bulletSize > floor && estimateWrappedTextHeight(bulletText, innerW, bulletSize) > bulletsH) {
-        bulletSize -= 1;
-      }
       pushText({
-        name: `${pair.label} Heading`,
-        text: pair.col.heading,
+        name: `${p.label} Heading`,
+        text: p.col.heading,
         left: rect.left + pad,
         top: rect.top + pad,
         width: innerW,
-        height: headingH,
-        fontSize: 18,
+        height: p.headingH,
+        fontSize: 19,
         bold: true,
         color: palette.text,
         fontName: palette.fontHeading,
@@ -65929,13 +65957,13 @@ function composeSlide(input2) {
         containerName: colName
       });
       pushText({
-        name: `${pair.label} Bullets`,
-        text: bulletText,
+        name: `${p.label} Bullets`,
+        text: p.bulletText,
         left: rect.left + pad,
         top: bulletsTop,
         width: innerW,
         height: bulletsH,
-        fontSize: bulletSize,
+        fontSize: p.bulletSize,
         color: palette.text,
         fontName: palette.fontBody,
         bgHex: fillHex,
