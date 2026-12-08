@@ -67642,18 +67642,19 @@ for (let i = 0; i < slides.items.length; i++) {
       tf?.load?.('isNullObject');
     } catch (_e) {}
     let phType = null;
-    try {
-      if (sh.placeholderFormat && typeof sh.placeholderFormat.load === 'function') {
-        sh.placeholderFormat.load('type');
-      }
-    } catch (_e) {}
     await context.sync();
 
-    try {
-      if (sh.placeholderFormat && typeof sh.placeholderFormat.type === 'string' && sh.placeholderFormat.type) {
-        phType = sh.placeholderFormat.type;
-      }
-    } catch (_e) {}
+    // placeholderFormat fails the whole batch for a shape that is not a placeholder (GeneralException on
+    // PowerPoint for Mac), so load it only for placeholders and in its own guarded sync.
+    if (String(sh.type) === 'Placeholder' && sh.placeholderFormat && typeof sh.placeholderFormat.load === 'function') {
+      try {
+        sh.placeholderFormat.load('type');
+        await context.sync();
+        if (typeof sh.placeholderFormat.type === 'string' && sh.placeholderFormat.type) {
+          phType = sh.placeholderFormat.type;
+        }
+      } catch (_e) {}
+    }
 
     try {
       if (sh.fill?.foregroundColor) {
