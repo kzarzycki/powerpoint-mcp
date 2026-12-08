@@ -1,0 +1,22 @@
+# Records the answers used to generate this project.
+# Do not edit by hand — `copier update` rewrites it. Edit the template instead.
+_commit: v0.19.0
+_src_path: gh:kzarzycki/project-templates
+author: Krzysztof Zarzycki
+default_branch: main
+description: A new ai/mcp project.
+email: krzysztof.zarzycki@xebia.com
+github_repository: kzarzycki/powerpoint-mcp
+include_agent_layer: true
+include_ci: false
+include_engineering_workflow: true
+include_example: false
+include_fnox: true
+include_mise: true
+language: node
+license: none
+loop: true
+merge_queue: false
+node_version: '24'
+project_name: powerpoint-mcp
+project_type: ai/mcp
