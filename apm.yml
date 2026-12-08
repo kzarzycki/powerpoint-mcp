@@ -1,0 +1,19 @@
+name: powerpoint-mcp
+version: 0.1.0
+description: "A new ai/mcp project."
+author: "Krzysztof Zarzycki"
+# Add each coding agent's APM mapping here. Claude Code and Codex are the
+# currently implemented and acceptance-tested integrations.
+targets:
+- claude
+- codex
+dependencies:
+
+  apm:
+
+    - kzarzycki/agent-skills/engineering
+
+
+  mcp: []
+includes: auto
+scripts: {}

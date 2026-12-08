@@ -1,0 +1,207 @@
+# Weekly automated Copier template update: normalizes local _src_path, runs
+# `copier update --defaults --trust --conflict inline`, and opens/updates a single rolling PR.
+# Clean updates open a ready PR; conflict markers keep it Draft with `template-sync`.
+# Setup: https://github.com/kzarzycki/project-templates#automated-weekly-copier-updates
+name: Copier Update
+
+on:
+  schedule:
+    - cron: "17 5 * * 1" # Monday morning UTC
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: copier-update
+  cancel-in-progress: false
+
+jobs:
+  update:
+    if: ${{ github.repository == 'kzarzycki/powerpoint-mcp' && true }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Check for .copier-answers.yml
+        id: answers
+        run: |
+          if [ ! -f .copier-answers.yml ]; then
+            echo "::notice title=Copier update skipped::No .copier-answers.yml found in repository root."
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "present=true" >> "$GITHUB_OUTPUT"
+
+      - name: Set up uv
+        if: steps.answers.outputs.present == 'true'
+        uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          version: "0.11.29"
+
+      - name: Install copier
+        if: steps.answers.outputs.present == 'true'
+        run: uv tool install copier==9.17.0
+
+      - name: Run copier update and classify conflicts
+        id: update
+        if: steps.answers.outputs.present == 'true'
+        env:
+          UPDATE_BRANCH: chore/copier-update
+          CANONICAL_SRC_PATH: gh:kzarzycki/project-templates
+          GH_TOKEN: ${{ secrets.COPIER_UPDATE_TOKEN || secrets.RENOVATE_TOKEN || github.token }}
+        run: |
+          set -euo pipefail
+          bot_name="github-actions[bot]"
+          bot_email="41898282+github-actions[bot]@users.noreply.github.com"
+          git config user.name "$bot_name"
+          git config user.email "$bot_email"
+
+          default_branch="$(git symbolic-ref --short HEAD)"
+
+          if git rev-parse --verify "origin/${UPDATE_BRANCH}" >/dev/null 2>&1; then
+            tip_email="$(git log -1 --format='%ae' "origin/${UPDATE_BRANCH}")"
+            if [ "$tip_email" != "$bot_email" ]; then
+              open_pr="$(gh pr list --head "$UPDATE_BRANCH" --state open --json number --jq '.[0].number // empty')"
+              if [ -n "$open_pr" ]; then
+                echo "::notice title=Copier update skipped::origin/${UPDATE_BRANCH} backs open PR #${open_pr} with non-bot commits (${tip_email}); leaving existing PR branch untouched."
+                echo "changed=false" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+            fi
+          fi
+
+          git checkout -B "$UPDATE_BRANCH"
+
+          python3 - "$CANONICAL_SRC_PATH" <<'PY'
+          import re
+          import sys
+          from pathlib import Path
+
+          canonical = sys.argv[1]
+          answers = Path(".copier-answers.yml")
+          text = answers.read_text()
+          match = re.search(r"(?m)^(_src_path:\s*)(.+?)\s*$", text)
+          if match:
+              current = match.group(2).strip().strip("'\"")
+              if not (current.startswith("gh:") or current.startswith("https://") or current.startswith("git@")):
+                  updated = text[: match.start(2)] + canonical + text[match.end(2) :]
+                  answers.write_text(updated)
+                  print(f"Normalized _src_path: {current} -> {canonical}")
+          PY
+
+          if ! git diff --quiet -- .copier-answers.yml; then
+            git add .copier-answers.yml
+            git commit --no-verify -m "chore(template): normalize _src_path to $CANONICAL_SRC_PATH"
+          fi
+
+          copier update --defaults --trust --conflict inline
+
+          if [ -z "$(git status --porcelain)" ] && [ "$(git rev-list --count "${default_branch}..HEAD")" -eq 0 ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "Already up to date."
+            exit 0
+          fi
+
+          version="$(python3 - <<'PY'
+          import re
+          from pathlib import Path
+
+          text = Path(".copier-answers.yml").read_text()
+          m = re.search(r"(?m)^_commit:\s*(.+?)\s*$", text)
+          print(m.group(1).strip().strip("'\"") if m else "latest")
+          PY
+          )"
+
+          git add -A
+          if ! git diff --cached --quiet; then
+            git commit --no-verify -m "chore(template): update project-templates to $version"
+          fi
+
+          conflicts="$(git grep -l -E '^<<<<<<< ' -- ':(exclude).github/workflows/copier-update.yml' || true)"
+          if [ -n "$conflicts" ]; then
+            echo "has_conflicts=true" >> "$GITHUB_OUTPUT"
+            {
+              echo "conflict_files<<EOF"
+              printf '%s\n' "$conflicts"
+              echo "EOF"
+            } >> "$GITHUB_OUTPUT"
+          else
+            echo "has_conflicts=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          {
+            echo "changed=true"
+            echo "version=$version"
+            echo "default_branch=$default_branch"
+          } >> "$GITHUB_OUTPUT"
+          auth_header="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth_header}" \
+            push --force-with-lease origin "$UPDATE_BRANCH"
+
+      - name: Open or update rolling pull request
+        if: steps.answers.outputs.present == 'true' && steps.update.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.COPIER_UPDATE_TOKEN || secrets.RENOVATE_TOKEN || github.token }}
+          UPDATE_BRANCH: chore/copier-update
+          CONFLICT_LABEL: template-sync
+          VERSION: ${{ steps.update.outputs.version }}
+          DEFAULT_BRANCH: ${{ steps.update.outputs.default_branch }}
+          HAS_CONFLICTS: ${{ steps.update.outputs.has_conflicts }}
+          CONFLICT_FILES: ${{ steps.update.outputs.conflict_files }}
+        run: |
+          set -euo pipefail
+          title="chore(template): update project-templates to ${VERSION}"
+
+          if [ "$HAS_CONFLICTS" = "true" ]; then
+            gh label create "$CONFLICT_LABEL" --color "d93f0b" --description "Template update has merge conflicts to resolve" 2>/dev/null || true
+            body=$(cat <<EOF
+          Automated \`copier update --defaults --trust --conflict inline\` to **${VERSION}** encountered inline merge conflict markers and has been left as a **Draft PR**.
+
+          ### Conflicted files
+          \`\`\`
+          ${CONFLICT_FILES}
+          \`\`\`
+
+          Resolve the \`<<<<<<<\` / \`=======\` / \`>>>>>>>\` markers on branch \`${UPDATE_BRANCH}\`, push, and mark this PR ready for review.
+          EOF
+            )
+          else
+            body=$(cat <<EOF
+          Automated \`copier update --defaults --trust --conflict inline\` to **${VERSION}** applied cleanly with **zero conflict markers**.
+
+          Once CI and required checks pass, this PR can land through the repository's normal merge queue.
+          EOF
+            )
+          fi
+
+          existing="$(gh pr list --head "$UPDATE_BRANCH" --state open --json number,isDraft --jq '.[0] // empty')"
+          if [ -n "$existing" ]; then
+            pr_num="$(printf '%s' "$existing" | python3 -c 'import json,sys; print(json.load(sys.stdin)["number"])')"
+            is_draft="$(printf '%s' "$existing" | python3 -c 'import json,sys; print("true" if json.load(sys.stdin)["isDraft"] else "false")')"
+            gh pr edit "$pr_num" --title "$title" --body "$body"
+            if [ "$HAS_CONFLICTS" = "true" ]; then
+              gh pr edit "$pr_num" --add-label "$CONFLICT_LABEL"
+              if [ "$is_draft" = "false" ]; then
+                gh pr ready "$pr_num" --undo
+              fi
+            else
+              gh pr edit "$pr_num" --remove-label "$CONFLICT_LABEL" 2>/dev/null || true
+              if [ "$is_draft" = "true" ]; then
+                gh pr ready "$pr_num"
+              fi
+            fi
+          else
+            if [ "$HAS_CONFLICTS" = "true" ]; then
+              gh pr create --base "$DEFAULT_BRANCH" --head "$UPDATE_BRANCH" --title "$title" --body "$body" --draft --label "$CONFLICT_LABEL"
+            else
+              gh pr create --base "$DEFAULT_BRANCH" --head "$UPDATE_BRANCH" --title "$title" --body "$body"
+            fi
+          fi
