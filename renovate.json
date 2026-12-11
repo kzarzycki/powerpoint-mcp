@@ -1,0 +1,82 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended",
+    "github>kzarzycki/agent-skills//renovate/dev",
+    ":semanticCommitTypeAll(chore)"
+  ],
+  "labels": [
+    "dependencies"
+  ],
+  "packageRules": [
+    {
+      "description": [
+        "Verify: a major update gets its own draft PR, which an agent reviews before it lands."
+      ],
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "addLabels": [
+        "verify"
+      ],
+      "draftPR": true,
+      "automerge": false
+    },
+    {
+      "description": [
+        "Verify: the template, its own draft PR (copier refuses a tree another manager already changed)."
+      ],
+      "matchManagers": [
+        "copier"
+      ],
+      "groupName": "template",
+      "minimumReleaseAge": null,
+      "addLabels": [
+        "verify"
+      ],
+      "draftPR": true,
+      "automerge": false,
+      "ignoreScripts": false,
+      "postUpgradeTasks": {
+        "commands": [
+          "mise run agent:sync -- --refresh"
+        ],
+        "executionMode": "branch"
+      }
+    },
+    {
+      "description": [
+        "Verify: the agent packages, as soon as a pack is released, with the lock and agent files refreshed."
+      ],
+      "matchManagers": [
+        "custom.regex"
+      ],
+      "groupName": "agent packages",
+      "minimumReleaseAge": null,
+      "addLabels": [
+        "verify"
+      ],
+      "draftPR": true,
+      "automerge": false,
+      "ignoreScripts": false,
+      "postUpgradeTasks": {
+        "commands": [
+          "mise run agent:sync -- --refresh"
+        ],
+        "executionMode": "branch"
+      }
+    },
+    {
+      "description": [
+        "Copier records gh:owner/repo, which Renovate's git-tags lookup cannot read."
+      ],
+      "matchManagers": [
+        "copier"
+      ],
+      "matchPackageNames": [
+        "/^gh:/"
+      ],
+      "overridePackageName": "https://github.com/{{{replace '^gh:' '' packageName}}}"
+    }
+  ]
+}
